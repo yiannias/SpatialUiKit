@@ -161,7 +161,7 @@ impl<'a> ThemedWindow<'a> {
         palette: &'a ThemePalette,
     ) -> Self {
         Self {
-            id: egui::Id::new(id_source),
+            id: egui::Id::unique(id_source),
             title: title.into(),
             palette,
             default_pos: None,
@@ -964,7 +964,7 @@ mod modal_tests {
             ..Default::default()
         });
         let result = f(ctx);
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
         result
     }
 
@@ -1007,7 +1007,7 @@ mod modal_tests {
     fn sheet_reveal_is_less_than_one_on_first_open_frame() {
         let ctx = egui::Context::default();
         let palette = ThemePalette::dark();
-        let id = egui::Id::new("modal_regression_a");
+        let id = egui::Id::unique("modal_regression_a");
         let mut open = true;
         show_sheet(&ctx, &palette, "modal_regression_a", &mut open, 0.0);
         assert!(reveal_of(&ctx, id, 0.0) < 1.0);
@@ -1017,7 +1017,7 @@ mod modal_tests {
     fn sheet_reveal_is_less_than_one_on_second_open_after_closing() {
         let ctx = egui::Context::default();
         let palette = ThemePalette::dark();
-        let id = egui::Id::new("modal_regression_b");
+        let id = egui::Id::unique("modal_regression_b");
         let mut open = true;
 
         // First open, then settle.
@@ -1068,7 +1068,7 @@ mod modal_tests {
         // presence stored for them.
         let ctx = egui::Context::default();
         let palette = ThemePalette::dark();
-        let id = egui::Id::new("non_modal_regression");
+        let id = egui::Id::unique("non_modal_regression");
         let mut open = true;
         step(&ctx, 0.0, |ctx| {
             ThemedWindow::new("non_modal_regression", "Test", &palette).show(
@@ -1117,15 +1117,14 @@ mod resize_tests {
         let palette = ThemePalette::dark();
         let frame = |t: f64, events: Vec<egui::Event>, mods: egui::Modifiers| -> f32 {
             let mut width = 0.0;
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(800.0, 600.0),
                     )),
                     time: Some(t),
-                    modifiers: mods,
-                    events,
+                    events: std::iter::once(egui::Event::ModifiersChanged(mods)).chain(events).collect(),
                     ..Default::default()
                 },
                 |ui| {
@@ -1140,7 +1139,8 @@ mod resize_tests {
                         });
                     width = r.map(|r| r.rect.width()).unwrap_or(0.0);
                 },
-            );
+            )
+            .drop_without_applying_deltas();
             width
         };
         let mut before = 0.0;
@@ -1176,7 +1176,7 @@ mod resize_tests {
         let palette = ThemePalette::dark();
         let mut size = egui::Vec2::ZERO;
         for t in 1..4 {
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1195,7 +1195,8 @@ mod resize_tests {
                         });
                     size = r.map(|r| r.rect.size()).unwrap_or_default();
                 },
-            );
+            )
+            .drop_without_applying_deltas();
         }
         assert!(
             (size.x - 400.0).abs() < 2.0 && (size.y - 300.0).abs() < 2.0,
@@ -1217,7 +1218,7 @@ mod constrain_tests {
         let palette = ThemePalette::dark();
         let mut rect = egui::Rect::ZERO;
         for t in 1..4 {
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1240,7 +1241,8 @@ mod constrain_tests {
                         });
                     rect = r.map(|r| r.rect).unwrap_or(egui::Rect::ZERO);
                 },
-            );
+            )
+            .drop_without_applying_deltas();
         }
         assert!(
             rect.left() >= 0.0

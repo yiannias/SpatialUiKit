@@ -17,7 +17,7 @@
 pub fn modal_scrim(ctx: &egui::Context, child_title: &str) {
     let rect = ctx.content_rect();
     let colors = crate::interface_tokens::interface_colors(ctx);
-    let area = egui::Area::new(egui::Id::new("spatial_ui_kit_modal_scrim"))
+    let area = egui::Area::new(egui::Id::unique("spatial_ui_kit_modal_scrim"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
         .interactable(true);
@@ -42,7 +42,7 @@ mod tests {
     use super::*;
 
     fn run(ctx: &egui::Context, events: Vec<egui::Event>, clicked: &mut u32) {
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 events,
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -57,11 +57,13 @@ mod tests {
                         *clicked += 1;
                     }
                 });
-                if ui.memory(|m| m.data.get_temp::<bool>(egui::Id::new("locked"))) == Some(true) {
+                if ui.memory(|m| m.data.get_temp::<bool>(egui::Id::unique("locked"))) == Some(true)
+                {
                     modal_scrim(ui.ctx(), "Pattern Editor");
                 }
             },
-        );
+        )
+        .drop_without_applying_deltas();
     }
 
     fn click_at(ctx: &egui::Context, at: egui::Pos2, clicked: &mut u32) {
@@ -90,13 +92,13 @@ mod tests {
         click_at(&ctx, at, &mut clicked);
         assert_eq!(clicked, 1, "the button works with no scrim");
 
-        ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new("locked"), true));
+        ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique("locked"), true));
         run(&ctx, Vec::new(), &mut clicked);
         run(&ctx, Vec::new(), &mut clicked);
         click_at(&ctx, at, &mut clicked);
         assert_eq!(clicked, 1, "the scrim must swallow the click");
 
-        ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new("locked"), false));
+        ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique("locked"), false));
         run(&ctx, Vec::new(), &mut clicked);
         run(&ctx, Vec::new(), &mut clicked);
         click_at(&ctx, at, &mut clicked);

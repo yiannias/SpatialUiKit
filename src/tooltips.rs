@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use egui::{Color32, Context, Id, Order, Rect, Response, ViewportId, WidgetText};
 
 fn enabled_id() -> Id {
-    Id::new("spatial_ui_kit_tooltips_enabled")
+    Id::unique("spatial_ui_kit_tooltips_enabled")
 }
 
 /// Switches hover hints on or off for the whole app. Held in egui's temporary
@@ -104,19 +104,19 @@ pub struct Anchor {
 struct Anchors(HashMap<String, (Rect, ViewportId, u64)>);
 
 fn anchors_id() -> Id {
-    Id::new("spatial_ui_kit_anchors")
+    Id::unique("spatial_ui_kit_anchors")
 }
 
 fn highlight_id() -> Id {
-    Id::new("spatial_ui_kit_anchor_highlight")
+    Id::unique("spatial_ui_kit_anchor_highlight")
 }
 
 fn show_me_keys_id() -> Id {
-    Id::new("spatial_ui_kit_show_me_keys")
+    Id::unique("spatial_ui_kit_show_me_keys")
 }
 
 fn show_me_request_id() -> Id {
-    Id::new("spatial_ui_kit_show_me_request")
+    Id::unique("spatial_ui_kit_show_me_request")
 }
 
 /// Records that the widget known by `key` is drawn at `rect` in the window
@@ -170,7 +170,7 @@ pub fn set_anchor_highlight(ctx: &Context, highlight: Option<AnchorHighlight>) {
 fn paint_ring(ctx: &Context, rect: Rect, h: &AnchorHighlight) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         h.order,
-        Id::new("spatial_ui_kit_anchor_ring"),
+        Id::unique("spatial_ui_kit_anchor_ring"),
     ));
     let ring = rect.expand(2.0);
     painter.rect_stroke(
@@ -231,12 +231,13 @@ mod tests {
         let ctx = Context::default();
         for on in [true, false] {
             set_enabled(&ctx, on);
-            let _ = ctx.run_ui(Default::default(), |ui| {
+            ctx.run_ui(Default::default(), |ui| {
                 let plain = ui.label("x");
                 let id = plain.id;
                 let hinted = plain.hover_hint("tip");
                 assert_eq!(hinted.id, id);
-            });
+            })
+            .drop_without_applying_deltas();
         }
     }
 
@@ -246,19 +247,21 @@ mod tests {
     fn anchors_are_fresh_while_drawn_and_stale_after() {
         let ctx = Context::default();
         let mut rect = Rect::NOTHING;
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        ctx.run_ui(Default::default(), |ui| {
             let r = ui.button("Line").anchored_hint("ribbon.line", "Line");
             rect = r.rect;
-        });
+        })
+        .drop_without_applying_deltas();
         // Read inside later frames, as an app does.
         let mut seen = Vec::new();
         for _ in 0..2 {
-            let _ = ctx.run_ui(Default::default(), |ui| {
+            ctx.run_ui(Default::default(), |ui| {
                 seen.push((
                     anchor(ui.ctx(), "ribbon.line"),
                     anchor(ui.ctx(), "ribbon.arc"),
                 ));
-            });
+            })
+            .drop_without_applying_deltas();
         }
         // The next frame still knows the last place; one more and it is stale.
         let found = seen[0].0.expect("recorded");
@@ -283,10 +286,10 @@ mod tests {
                     order: Order::Tooltip,
                 }),
             );
-            let out = ctx.run_ui(Default::default(), |ui| {
+            let out = crate::layout_output(ctx.run_ui(Default::default(), |ui| {
                 let r = ui.button("Line");
                 mark_anchor(ui.ctx(), "ribbon.line", r.rect);
-            });
+            }));
             out.shapes
                 .iter()
                 .filter(

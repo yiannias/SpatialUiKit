@@ -40,7 +40,7 @@
 
 use egui::{
     Align, Align2, Color32, CornerRadius, Event, EventFilter, FontId, Id, Key, Layout, Modifiers,
-    Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
+    Order, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 
 use crate::sketch::truncate_middle_with;
@@ -359,7 +359,7 @@ pub(crate) fn mark_open(ctx: &egui::Context) {
 }
 
 fn open_stamp_id(ctx: &egui::Context) -> Id {
-    Id::new(("spatial_ui_kit_dropdown_open", ctx.viewport_id()))
+    Id::unique(("spatial_ui_kit_dropdown_open", ctx.viewport_id()))
 }
 
 /// Corner radii for a row that may touch the box's top and/or bottom edge.
@@ -449,7 +449,7 @@ impl<'a> Dropdown<'a> {
     /// A dropdown with a unique id source.
     pub fn new(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
         Self {
-            id_salt: Id::new(id_salt),
+            id_salt: Id::unique(id_salt),
             text: None,
             italic_text: false,
             text_color: None,
@@ -749,7 +749,7 @@ impl<'a> Dropdown<'a> {
                 Sense::hover()
             },
         );
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, enabled, &text));
+        response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, enabled, &text));
         let mut chosen = None;
 
         let mut just_opened = false;
@@ -1133,12 +1133,7 @@ impl<'a> Dropdown<'a> {
                     };
                     paint_face(pui, header_rect, &face);
                     h_resp.widget_info(|| {
-                        WidgetInfo::selected(
-                            WidgetType::SelectableLabel,
-                            true,
-                            header_is_option,
-                            &text,
-                        )
+                        WidgetInfo::selected(Role::Button, true, header_is_option, &text)
                     });
                     if h_resp.clicked() {
                         close = true;
@@ -1234,12 +1229,7 @@ impl<'a> Dropdown<'a> {
                                         style.text,
                                     );
                                     row.widget_info(|| {
-                                        WidgetInfo::selected(
-                                            WidgetType::SelectableLabel,
-                                            true,
-                                            false,
-                                            &opt.text,
-                                        )
+                                        WidgetInfo::selected(Role::Button, true, false, &opt.text)
                                     });
                                     let row = if let Some(tip) = &opt.tooltip {
                                         row.on_hover_text(tip)
@@ -1328,12 +1318,7 @@ impl<'a> Dropdown<'a> {
                                         );
                                     }
                                     resp.widget_info(|| {
-                                        WidgetInfo::selected(
-                                            WidgetType::SelectableLabel,
-                                            true,
-                                            is_cur,
-                                            &opt.text,
-                                        )
+                                        WidgetInfo::selected(Role::Button, true, is_cur, &opt.text)
                                     });
                                     let resp = resp
                                         .on_hover_text(opt.tooltip.as_deref().unwrap_or(&opt.text));

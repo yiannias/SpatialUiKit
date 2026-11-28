@@ -109,9 +109,8 @@ pub fn off_on_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         response.mark_changed();
     }
     let value = *on;
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, value, label)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, value, label));
 
     if ui.is_rect_visible(rect) {
         let p = palette(ui);
@@ -170,7 +169,7 @@ mod tests {
 
     fn run(on: &mut bool, events: Vec<egui::Event>, ctx: &egui::Context) -> (egui::Rect, bool) {
         let mut out = (egui::Rect::NOTHING, false);
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 events,
                 ..Default::default()
@@ -179,7 +178,8 @@ mod tests {
                 let r = off_on_switch(ui, on, "Reveal hidden");
                 out = (r.rect, r.changed());
             },
-        );
+        )
+        .drop_without_applying_deltas();
         out
     }
 

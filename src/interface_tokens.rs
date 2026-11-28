@@ -550,7 +550,7 @@ impl InterfaceTokens {
 }
 
 fn store_id() -> egui::Id {
-    egui::Id::new("spatial_ui_kit::interface_colors")
+    egui::Id::unique("spatial_ui_kit::interface_colors")
 }
 
 /// Publishes the interface colours the paint path should use (for helpers

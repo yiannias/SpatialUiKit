@@ -459,12 +459,12 @@ pub fn pod_corner_radius(row_h: f32) -> f32 {
 
 /// egui temp-data key for the pod [`module_frame`] most recently drew.
 fn current_pod_rect_id() -> egui::Id {
-    egui::Id::new("spatial_ui_kit::ribbon::current_pod_rect")
+    egui::Id::unique("spatial_ui_kit::ribbon::current_pod_rect")
 }
 
 /// egui temp-data key for every pod drawn in the current frame.
 fn current_pod_rects_id() -> egui::Id {
-    egui::Id::new("spatial_ui_kit::ribbon::current_pod_rects")
+    egui::Id::unique("spatial_ui_kit::ribbon::current_pod_rects")
 }
 
 /// All pod outer rects drawn in the previous frame, in draw order.
@@ -500,7 +500,7 @@ fn remember_pod_rect(ui: &egui::Ui, rect: egui::Rect) {
 
 /// egui temp-data key for that pod's fill color.
 fn current_pod_fill_id() -> egui::Id {
-    egui::Id::new("spatial_ui_kit::ribbon::current_pod_fill")
+    egui::Id::unique("spatial_ui_kit::ribbon::current_pod_fill")
 }
 
 /// egui temp-data key for that pod's own corner radius -- read back by
@@ -509,7 +509,7 @@ fn current_pod_fill_id() -> egui::Id {
 /// from a possibly-different `row_h`. See [`flow_out_outline`]'s doc comment
 /// for why this consistency is the whole point of the 2026-09-24 rethink.
 fn current_pod_radius_id() -> egui::Id {
-    egui::Id::new("spatial_ui_kit::ribbon::current_pod_radius")
+    egui::Id::unique("spatial_ui_kit::ribbon::current_pod_radius")
 }
 
 fn module_frame(
@@ -571,7 +571,8 @@ fn module_frame_at(
         // controls drawn into it afterwards sit on top and still get theirs.
         ui.interact(
             outer_rect,
-            ui.id().with(("spatial_ui_kit::ribbon::tall_pod", label)),
+            ui.scope_id()
+                .with(("spatial_ui_kit::ribbon::tall_pod", label)),
             egui::Sense::click_and_drag(),
         );
     }
@@ -720,7 +721,7 @@ fn draw_button_row<A: Clone>(
 /// pops up over the flyout's own first item the moment the hold opens it --
 /// `docs/design/2026-09-24_ribbon-pods-spec.md`'s flyout-fixes item (a).
 pub fn is_holding(ctx: &egui::Context, key: &str) -> bool {
-    let id_root = egui::Id::new(("ribbon_flyout_button", key));
+    let id_root = egui::Id::unique(("ribbon_flyout_button", key));
     let held_open = ctx
         .data(|d| d.get_temp::<bool>(id_root.with("held_open")))
         .unwrap_or(false);
@@ -833,11 +834,11 @@ pub fn button_with_flyout_joined<A: Clone>(
     let mut actions: Vec<A> = Vec::new();
     let ctx = ui.ctx().clone();
     let now = ctx.input(|i| i.time);
-    let id_root = egui::Id::new(("ribbon_flyout_button", button.key));
+    let id_root = egui::Id::unique(("ribbon_flyout_button", button.key));
     let press_start_id = id_root.with("press_start");
     let held_open_id = id_root.with("held_open");
     let presence_id = id_root.with("presence");
-    let flash_id = egui::Id::new(("ribbon_flash", button.key));
+    let flash_id = egui::Id::unique(("ribbon_flash", button.key));
 
     let resp = host.icon_button(
         ui,
@@ -1586,7 +1587,7 @@ fn draw_flyout_column<A>(
         .data(|d| d.get_temp::<f32>(current_pod_radius_id()))
         .unwrap_or(r);
 
-    egui::Area::new(egui::Id::new(("ribbon_flyout_area", key)))
+    egui::Area::new(egui::Id::unique(("ribbon_flyout_area", key)))
         .fixed_pos(full_rect.left_top())
         .order(egui::Order::Foreground)
         .interactable(presence.interactive)
@@ -2043,7 +2044,7 @@ mod tests {
         under_clicked: &mut bool,
     ) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
         let mut area_rect = egui::Rect::NOTHING;
-        let output = ctx.run_ui(
+        let output = crate::layout_output(ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -2056,11 +2057,11 @@ mod tests {
                 // Something clickable under the whole window, as a canvas is.
                 let under = ui.interact(
                     ui.ctx().content_rect(),
-                    egui::Id::new("under"),
+                    egui::Id::unique("under"),
                     egui::Sense::click(),
                 );
                 *under_clicked |= under.clicked();
-                area_rect = egui::Area::new(egui::Id::new("row"))
+                area_rect = egui::Area::new(egui::Id::unique("row"))
                     .fixed_pos(egui::Pos2::ZERO)
                     .show(ui.ctx(), |ui| {
                         let modules: Vec<RibbonModule<i32>> = vec![
@@ -2077,7 +2078,7 @@ mod tests {
                         ];
                         ribbon_panel_modules_styled(
                             ui,
-                            egui::Id::new("row_anim"),
+                            egui::Id::unique("row_anim"),
                             modules,
                             &[],
                             pod_styles,
@@ -2087,7 +2088,7 @@ mod tests {
                     .response
                     .rect;
             },
-        );
+        ));
         (area_rect, output.shapes)
     }
 
@@ -2391,7 +2392,7 @@ mod tests {
     #[test]
     fn closing_keeps_rendering_then_stops() {
         let ctx = egui::Context::default();
-        let presence_id = egui::Id::new(("ribbon_flyout_button", "test_btn")).with("presence");
+        let presence_id = egui::Id::unique(("ribbon_flyout_button", "test_btn")).with("presence");
 
         // Open at t=0, then request closed a frame later (real usage always
         // has *some* elapsed time between frames -- a spring, unlike a
@@ -2409,7 +2410,7 @@ mod tests {
             crate::motion::Spring::BOUNCY,
             crate::motion::Spring::SMOOTH,
         );
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
         assert!(opened.render);
 
         ctx.begin_pass(egui::RawInput {
@@ -2423,7 +2424,7 @@ mod tests {
             crate::motion::Spring::BOUNCY,
             crate::motion::Spring::SMOOTH,
         );
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
         assert!(
             closing.render && !closing.interactive,
             "must still render, non-interactively, right as closing starts"
@@ -2443,7 +2444,7 @@ mod tests {
             crate::motion::Spring::BOUNCY,
             crate::motion::Spring::SMOOTH,
         );
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
         assert!(!settled.render, "must stop rendering once collapse settles");
     }
 
@@ -2472,7 +2473,7 @@ mod tests {
                 ..Default::default()
             });
             let mut measured_h = 0.0;
-            egui::Area::new(egui::Id::new("ribbon_test_area"))
+            egui::Area::new(egui::Id::unique("ribbon_test_area"))
                 .fixed_pos(egui::pos2(0.0, 0.0))
                 .show(ctx, |ui| {
                     let content_w = group_content_width_var(
@@ -2486,7 +2487,7 @@ mod tests {
                     measured_h = child.max_rect().height();
                     draw_button_row(&mut child, &group, &host, &mut Vec::new());
                 });
-            let _ = ctx.end_pass();
+            ctx.end_pass().drop_without_applying_deltas();
             measured_h
         };
 
@@ -2494,7 +2495,7 @@ mod tests {
 
         // Force the flyout open directly in temp data -- the same keys
         // `button_with_flyout` itself writes.
-        let id_root = egui::Id::new(("ribbon_flyout_button", "test_btn"));
+        let id_root = egui::Id::unique(("ribbon_flyout_button", "test_btn"));
         ctx.data_mut(|d| {
             d.insert_temp(id_root.with("press_start"), 0.0_f64);
             d.insert_temp(id_root.with("held_open"), true);
@@ -2740,7 +2741,7 @@ mod tests {
             time: Some(t),
             ..Default::default()
         });
-        egui::Area::new(egui::Id::new("pod_test_area"))
+        egui::Area::new(egui::Id::unique("pod_test_area"))
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(ctx, |ui| {
                 let host = TestHost;
@@ -2755,7 +2756,7 @@ mod tests {
                     .collect();
                 ribbon_panel_modules(ui, row_id, modules, &[], &host);
             });
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
     }
 
     fn anim_snapshot(ctx: &egui::Context, row_id: egui::Id) -> RibbonRowAnim {
@@ -2766,7 +2767,7 @@ mod tests {
     #[test]
     fn new_pod_width_grows_from_zero_then_settles() {
         let ctx = egui::Context::default();
-        let row_id = egui::Id::new("test_row_new_pod");
+        let row_id = egui::Id::unique("test_row_new_pod");
         run_row(&ctx, 0.0, row_id, &["FILE"]);
         let anim = anim_snapshot(&ctx, row_id);
         let pod = anim.pods.get("FILE").unwrap();
@@ -2784,7 +2785,7 @@ mod tests {
     #[test]
     fn leaving_pod_shrinks_then_is_dropped() {
         let ctx = egui::Context::default();
-        let row_id = egui::Id::new("test_row_leaving");
+        let row_id = egui::Id::unique("test_row_leaving");
         run_row(&ctx, 0.0, row_id, &["FILE", "CREATE"]);
         run_row(&ctx, 2.0, row_id, &["FILE", "CREATE"]);
 
@@ -2806,7 +2807,7 @@ mod tests {
     #[test]
     fn inserting_a_pod_retargets_a_later_pods_x_smoothly() {
         let ctx = egui::Context::default();
-        let row_id = egui::Id::new("test_row_rebalance");
+        let row_id = egui::Id::unique("test_row_rebalance");
         run_row(&ctx, 0.0, row_id, &["FILE", "MODIFY"]);
         run_row(&ctx, 2.0, row_id, &["FILE", "MODIFY"]);
         let modify_x_before = anim_snapshot(&ctx, row_id)
@@ -2844,7 +2845,7 @@ mod tests {
     #[test]
     fn morph_seeds_new_pod_from_old_pods_current_width() {
         let ctx = egui::Context::default();
-        let row_id = egui::Id::new("test_row_morph");
+        let row_id = egui::Id::unique("test_row_morph");
         run_row(&ctx, 0.0, row_id, &["CREATE"]);
         run_row(&ctx, 2.0, row_id, &["CREATE"]);
         let create_w = anim_snapshot(&ctx, row_id)
@@ -2859,7 +2860,7 @@ mod tests {
             time: Some(2.01),
             ..Default::default()
         });
-        egui::Area::new(egui::Id::new("pod_test_area"))
+        egui::Area::new(egui::Id::unique("pod_test_area"))
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(&ctx, |ui| {
                 let host = TestHost;
@@ -2869,7 +2870,7 @@ mod tests {
                 })];
                 ribbon_panel_modules(ui, row_id, modules, &[("LINE_TOOL", "CREATE")], &host);
             });
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
 
         let anim = anim_snapshot(&ctx, row_id);
         let morphed_w = anim.pods.get("LINE_TOOL").unwrap().w.value(2.01);
@@ -2893,7 +2894,7 @@ mod tests {
     /// (whichever put the morph consumer after its source in `placed`).
     fn morph_source_present_same_frame_does_not_panic(order: &[&'static str]) {
         let ctx = egui::Context::default();
-        let row_id = egui::Id::new(("test_row_morph_overlap", order));
+        let row_id = egui::Id::unique(("test_row_morph_overlap", order));
         run_row(&ctx, 0.0, row_id, &["CREATE"]);
         run_row(&ctx, 2.0, row_id, &["CREATE"]);
 
@@ -2901,7 +2902,7 @@ mod tests {
             time: Some(2.01),
             ..Default::default()
         });
-        egui::Area::new(egui::Id::new("pod_test_area"))
+        egui::Area::new(egui::Id::unique("pod_test_area"))
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(&ctx, |ui| {
                 let host = TestHost;
@@ -2917,7 +2918,7 @@ mod tests {
                 // Does not panic -- that's the regression this test guards.
                 ribbon_panel_modules(ui, row_id, modules, &[("FILL_TOOL", "CREATE")], &host);
             });
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
 
         let anim = anim_snapshot(&ctx, row_id);
         assert!(

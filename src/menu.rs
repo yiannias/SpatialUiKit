@@ -226,7 +226,7 @@ pub struct MenuBarVisibility {
 pub fn menu_bar_visibility(ctx: &egui::Context, hide_in_full_screen: bool) -> MenuBarVisibility {
     let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
     if !fullscreen || !hide_in_full_screen {
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(MENU_BAR_USED_ID), false));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(MENU_BAR_USED_ID), false));
         return MenuBarVisibility {
             visible: true,
             first_hidden_notice: false,
@@ -242,7 +242,7 @@ pub fn menu_bar_visibility(ctx: &egui::Context, hide_in_full_screen: bool) -> Me
         )
     });
     let popup_open = egui::Popup::is_any_open(ctx);
-    let used_id = egui::Id::new(MENU_BAR_USED_ID);
+    let used_id = egui::Id::unique(MENU_BAR_USED_ID);
     let used: bool = ctx.data(|d| d.get_temp(used_id)).unwrap_or(false);
     let used = if !edge_top && !alt_down && !popup_open {
         false
@@ -251,7 +251,7 @@ pub fn menu_bar_visibility(ctx: &egui::Context, hide_in_full_screen: bool) -> Me
     };
     ctx.data_mut(|d| d.insert_temp(used_id, used));
     let visible = !used && (edge_top || alt_down) || popup_open;
-    let notice_id = egui::Id::new(MENU_BAR_NOTICE_ID);
+    let notice_id = egui::Id::unique(MENU_BAR_NOTICE_ID);
     let notified: bool = ctx.data(|d| d.get_temp(notice_id)).unwrap_or(false);
     let first_hidden_notice = !visible && !notified;
     if first_hidden_notice {
@@ -266,7 +266,7 @@ pub fn menu_bar_visibility(ctx: &egui::Context, hide_in_full_screen: bool) -> Me
 /// Call after a menu selection to hide a revealed bar until the pointer
 /// leaves the top edge (or the user reveals it again with Alt).
 pub fn note_menu_bar_item_used(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(MENU_BAR_USED_ID), true));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(MENU_BAR_USED_ID), true));
 }
 
 fn colorize(label: &str, color: &MenuColor) -> egui::RichText {
@@ -780,10 +780,11 @@ mod visibility_tests {
             visible: false,
             first_hidden_notice: false,
         };
-        let _ = ctx.run_ui(input, |ui| {
+        ctx.run_ui(input, |ui| {
             visibility = menu_bar_visibility(ui.ctx(), true);
             draw(ui.ctx());
-        });
+        })
+        .drop_without_applying_deltas();
         visibility
     }
 
@@ -825,7 +826,8 @@ mod visibility_tests {
             visible: false,
             first_hidden_notice: false,
         };
-        let _ = ctx.run_ui(input, |ui| state = menu_bar_visibility(ui.ctx(), true));
+        ctx.run_ui(input, |ui| state = menu_bar_visibility(ui.ctx(), true))
+            .drop_without_applying_deltas();
         assert_eq!(
             state,
             MenuBarVisibility {
@@ -840,9 +842,10 @@ mod visibility_tests {
             .get_mut(&ViewportId::ROOT)
             .unwrap()
             .fullscreen = Some(true);
-        let _ = ctx.run_ui(input, |ui| {
+        ctx.run_ui(input, |ui| {
             assert!(menu_bar_visibility(ui.ctx(), false).visible)
-        });
+        })
+        .drop_without_applying_deltas();
     }
 }
 
@@ -908,7 +911,7 @@ mod title_menu_tests {
         let ctx = egui::Context::default();
         let bar = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 32.0));
         let mut measured = None;
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -939,7 +942,8 @@ mod title_menu_tests {
                     measured = Some((response.rect.width(), text));
                 });
             },
-        );
+        )
+        .drop_without_applying_deltas();
         let (button, text) = measured.expect("the title was drawn");
         let padding = (button - text) / 2.0;
         assert!(
@@ -987,7 +991,7 @@ mod title_menu_tests {
             (4.0, vec![]),
         ];
         for (t, events) in frames {
-            let output = ctx.run_ui(
+            let output = crate::layout_output(ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1010,7 +1014,7 @@ mod title_menu_tests {
                         ui.label("Edit");
                     });
                 },
-            );
+            ));
             found.clear();
             for clipped in &output.shapes {
                 texts(&clipped.shape, "File", &mut found);
@@ -1039,7 +1043,7 @@ mod title_menu_tests {
             (4.0, vec![]),
         ];
         for (t, events) in frames {
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1059,7 +1063,8 @@ mod title_menu_tests {
                         }
                     });
                 },
-            );
+            )
+            .drop_without_applying_deltas();
         }
         let top = card_top.expect("the menu opened");
         assert!(

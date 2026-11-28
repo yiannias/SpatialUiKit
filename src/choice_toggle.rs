@@ -6,8 +6,8 @@
 //! colour, so panel chrome never competes with the drawing.
 
 use egui::{
-    Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
-    WidgetInfo, WidgetType,
+    Align2, Color32, CornerRadius, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2,
+    WidgetInfo,
 };
 
 /// Padding between the track edge and the segments, in points.
@@ -136,9 +136,7 @@ pub fn choice_toggle<T: PartialEq + Clone>(
         };
         let seg = ui.interact(rect, response.id.with(("choice_segment", index)), sense);
         let selected = value == current;
-        seg.widget_info(|| {
-            WidgetInfo::selected(WidgetType::RadioButton, enabled, selected, *label)
-        });
+        seg.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, *label));
         if enabled && seg.clicked() {
             chosen = Some(value.clone());
         }
@@ -235,7 +233,7 @@ mod tests {
 
     fn frame(ctx: &egui::Context, value: &mut u8, events: Vec<egui::Event>) -> Response {
         let mut out = None;
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 events,
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 100.0))),
@@ -248,7 +246,8 @@ mod tests {
                     &[(0u8, "One"), (1u8, "Two"), (2u8, "Three")],
                 ));
             },
-        );
+        )
+        .drop_without_applying_deltas();
         out.expect("ran")
     }
 

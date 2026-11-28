@@ -660,7 +660,7 @@ pub fn panel_window(
     pending_pos: Option<(f32, f32)>,
 ) -> egui::Window<'static> {
     let mut window = egui::Window::new("command_status_panel")
-        .id(egui::Id::new("command_status_panel"))
+        .id(egui::Id::unique("command_status_panel"))
         .title_bar(false)
         .resizable(false)
         .movable(true)
@@ -808,7 +808,11 @@ pub fn resize_grip(
         ui.max_rect().max - egui::vec2(6.0, 6.0),
         egui::vec2(16.0, 16.0),
     );
-    let grip = ui.interact(grip_rect, ui.id().with("resize_grip"), egui::Sense::drag());
+    let grip = ui.interact(
+        grip_rect,
+        ui.scope_id().with("resize_grip"),
+        egui::Sense::drag(),
+    );
     let c = crate::interface_tokens::interface_colors(ui.ctx());
     let grip_color = if grip.hovered() || grip.dragged() {
         c.text_label

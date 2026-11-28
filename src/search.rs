@@ -213,7 +213,7 @@ pub fn render_field(
             .desired_width(text_width)
             .margin(egui::Margin::ZERO)
             .frame(egui::Frame::NONE)
-            .vertical_align(egui::Align::Center),
+            .align(egui::Align2::LEFT_CENTER),
     );
     let mut changed = text.changed();
     let mut action = None;
@@ -492,13 +492,13 @@ mod tests {
                 },
             );
         };
-        let out = ctx.run_ui(
+        let out = crate::layout_output(ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 200.0))),
                 ..Default::default()
             },
             &mut render,
-        );
+        ));
         let mut painted = Vec::new();
         for c in &out.shapes {
             walk(&c.shape, &mut painted);
@@ -587,7 +587,7 @@ mod tests {
             dim: true,
         };
         let mut enabled = false;
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -601,7 +601,8 @@ mod tests {
                 assert_eq!(ui.visuals().override_text_color, Some(expected));
                 enabled = ui.is_enabled();
             },
-        );
+        )
+        .drop_without_applying_deltas();
         assert!(enabled);
     }
 }

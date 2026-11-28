@@ -103,7 +103,7 @@ pub fn view_mode_switch(
             StyleListMode::Thumbnails => ("style_list_mode_thumbnails", "Thumbnails"),
         };
         let response = ui
-            .interact(rect, ui.id().with(id), Sense::click())
+            .interact(rect, ui.scope_id().with(id), Sense::click())
             .on_hover_text(tip);
         if response.clicked() && *mode != this {
             *mode = this;
@@ -338,11 +338,11 @@ impl RenameEdit {
 }
 
 fn rename_edit_id(key: &str) -> egui::Id {
-    egui::Id::new(("style_list_rename", key))
+    egui::Id::unique(("style_list_rename", key))
 }
 
 fn rename_menu_id(key: &str) -> egui::Id {
-    egui::Id::new(("style_list_menu", key))
+    egui::Id::unique(("style_list_menu", key))
 }
 
 /// Whether the right-click menu of the list identified by `key` is open. A
@@ -383,7 +383,7 @@ pub fn rename_is_open(ctx: &egui::Context, key: &str) -> bool {
 }
 
 fn rename_focus_stamp_id(ctx: &egui::Context) -> egui::Id {
-    egui::Id::new(("style_list_rename_focus_stamp", ctx.viewport_id()))
+    egui::Id::unique(("style_list_rename_focus_stamp", ctx.viewport_id()))
 }
 
 /// True while a style-list rename field (or right-click menu) of this window holds the keyboard: it
@@ -698,7 +698,7 @@ impl<'a> StyleList<'a> {
         // neither a second open list nor a global F2 (rename the active sheet)
         // also reacts to the same keystroke.
         let pointer_over = ui.rect_contains_pointer(frame);
-        let last_pressed_id = egui::Id::new("style_list_last_pressed");
+        let last_pressed_id = egui::Id::unique("style_list_last_pressed");
         if ui.input(|i| i.pointer.any_pressed()) {
             let mine = ui
                 .memory(|m| m.data.get_temp::<String>(last_pressed_id))
@@ -1035,7 +1035,7 @@ fn draw_thumbnails_with_editor(
                         );
                         let response = ui.interact(
                             cell_rect,
-                            ui.id().with(("style_thumb", index)),
+                            ui.scope_id().with(("style_thumb", index)),
                             Sense::click(),
                         );
                         if let Some(paint) = &row.thumbnail {
@@ -1142,7 +1142,7 @@ fn rename_field(
                 .frame(egui::Frame::NONE)
                 .desired_width(f32::INFINITY);
             response = Some(ui.add(if center {
-                text.horizontal_align(egui::Align::Center)
+                text.align(egui::Align2::CENTER_TOP)
             } else {
                 text
             }));

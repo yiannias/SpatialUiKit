@@ -17,7 +17,7 @@ impl Harness {
     }
     fn frame(&mut self, events: Vec<Event>, f: &mut dyn FnMut(&mut Ui)) -> egui::FullOutput {
         self.frame += 1;
-        self.ctx.run_ui(
+        crate::layout_output(self.ctx.run_ui(
             RawInput {
                 time: Some(self.frame as f64 / 60.0),
                 events,
@@ -25,7 +25,7 @@ impl Harness {
                 ..Default::default()
             },
             f,
-        )
+        ))
     }
     fn settle(&mut self, n: u32, f: &mut dyn FnMut(&mut Ui)) {
         for _ in 0..n {
@@ -309,7 +309,8 @@ fn the_open_box_is_opaque_and_holds_every_painted_row() {
 #[test]
 fn fitted_size_shrinks_a_wide_sample_to_its_area() {
     let ctx = egui::Context::default();
-    let _ = ctx.run_ui(RawInput::default(), |_| {});
+    ctx.run_ui(RawInput::default(), |_| {})
+        .drop_without_applying_deltas();
     let area = Vec2::new(60.0, 40.0);
     let size = fitted_size(
         &ctx,

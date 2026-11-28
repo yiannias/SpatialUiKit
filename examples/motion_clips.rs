@@ -257,28 +257,30 @@ fn apply_textures_delta(
     textures: &mut HashMap<egui::TextureId, egui::ColorImage>,
     delta: &egui::TexturesDelta,
 ) {
-    for (id, image_delta) in &delta.set {
-        let egui::ImageData::Color(new_img) = &image_delta.image;
-        if let Some(pos) = image_delta.pos {
-            if let Some(existing) = textures.get_mut(id) {
-                let [ew, _eh] = existing.size;
-                let [nw, nh] = new_img.size;
-                for row in 0..nh {
-                    for col in 0..nw {
-                        let dst_x = pos[0] + col;
-                        let dst_y = pos[1] + row;
-                        if dst_x < ew {
-                            let dst_idx = dst_y * ew + dst_x;
-                            if dst_idx < existing.pixels.len() {
-                                existing.pixels[dst_idx] = new_img.pixels[row * nw + col];
+    for (id, deltas) in &delta.set {
+        for image_delta in deltas {
+            let egui::ImageData::Color(new_img) = &image_delta.image;
+            if let Some(pos) = image_delta.pos {
+                if let Some(existing) = textures.get_mut(id) {
+                    let [ew, _eh] = existing.size;
+                    let [nw, nh] = new_img.size;
+                    for row in 0..nh {
+                        for col in 0..nw {
+                            let dst_x = pos[0] + col;
+                            let dst_y = pos[1] + row;
+                            if dst_x < ew {
+                                let dst_idx = dst_y * ew + dst_x;
+                                if dst_idx < existing.pixels.len() {
+                                    existing.pixels[dst_idx] = new_img.pixels[row * nw + col];
+                                }
                             }
                         }
                     }
+                    continue;
                 }
-                continue;
             }
+            textures.insert(*id, (**new_img).clone());
         }
-        textures.insert(*id, (**new_img).clone());
     }
     for id in &delta.free {
         textures.remove(id);
@@ -321,12 +323,13 @@ impl Recorder {
             ..Default::default()
         };
         let mut add_contents = Some(add_contents);
-        let out = self.ctx.run_ui(raw_input, |ui| {
+        let mut out = self.ctx.run_ui(raw_input, |ui| {
             if let Some(f) = add_contents.take() {
                 f(ui.ctx());
             }
         });
         apply_textures_delta(&mut self.textures, &out.textures_delta);
+        out.textures_delta.clear();
         let ppp = out.pixels_per_point;
         let primitives = self.ctx.tessellate(out.shapes, ppp);
         let mut canvas = Canvas::new(self.w, self.h, self.bg);
@@ -495,7 +498,7 @@ fn line_tool_group() -> RibbonGroup<i32> {
 /// Sets the `held_open` temp-data flag `button_with_flyout_joined` reads,
 /// bypassing real pointer simulation -- see this file's module doc comment.
 fn force_flyout(ctx: &egui::Context, key: &str, open: bool) {
-    let id_root = egui::Id::new(("ribbon_flyout_button", key));
+    let id_root = egui::Id::unique(("ribbon_flyout_button", key));
     ctx.data_mut(|d| d.insert_temp(id_root.with("held_open"), open));
 }
 
@@ -505,10 +508,10 @@ fn ribbon_row(
     modules: Vec<RibbonModule<i32>>,
     morphs: &[(&'static str, &'static str)],
 ) {
-    egui::Area::new(egui::Id::new("clip_ribbon_row"))
+    egui::Area::new(egui::Id::unique("clip_ribbon_row"))
         .fixed_pos(egui::pos2(24.0, 24.0))
         .show(ctx, |ui| {
-            ribbon_panel_modules(ui, egui::Id::new("clip_row"), modules, morphs, host);
+            ribbon_panel_modules(ui, egui::Id::unique("clip_row"), modules, morphs, host);
         });
 }
 

@@ -932,7 +932,8 @@ mod theme_palette_tests {
         apply_interface_scale(&ctx, InterfaceScale::new(115));
         apply_text_scale(&ctx, TextScale::new(115));
         // egui adopts a new zoom factor at the start of the next pass.
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        ctx.run_ui(Default::default(), |_| {})
+            .drop_without_applying_deltas();
         let body_points = ctx.global_style().text_styles[&egui::TextStyle::Body].size;
         // The baseline is 12 since 2026-11-09, not egui's default 14.
         let default_body = baseline_text_styles()[&egui::TextStyle::Body].size;

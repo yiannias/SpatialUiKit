@@ -169,7 +169,8 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(ppp);
         // The scale applies from the first frame on.
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
         let painter = ctx.layer_painter(egui::LayerId::background());
         (ctx, painter)
     }
@@ -205,10 +206,11 @@ mod tests {
     fn the_helpers_draw() {
         let (ctx, p) = painter(1.0);
         let rect = Rect::from_min_size(Pos2::new(3.3, 4.7), egui::vec2(18.0, 18.0));
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {
+        ctx.run_ui(egui::RawInput::default(), |_| {
             close_x(&p, rect, Color32::WHITE);
             chevron(&p, rect, Dir::Right, Color32::WHITE);
             magnifier(&p, rect, Color32::WHITE);
-        });
+        })
+        .drop_without_applying_deltas();
     }
 }

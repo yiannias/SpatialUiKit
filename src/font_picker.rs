@@ -28,8 +28,8 @@
 use crate::dropdown::{choose_direction, paint_arrow, paint_text, row_rounding, DropdownStyle};
 use crate::runtime_fonts::{self, FaceState, FontBytes};
 use egui::{
-    Align2, Color32, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, Vec2, WidgetInfo, WidgetType,
+    Align2, Color32, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Role, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 use std::sync::Arc;
 
@@ -137,7 +137,7 @@ struct State {
 }
 
 fn recent_id() -> Id {
-    Id::new("spatial_ui_kit_font_picker_recent")
+    Id::unique("spatial_ui_kit_font_picker_recent")
 }
 
 /// The session's recently picked faces, newest first.
@@ -261,7 +261,7 @@ impl<'a> FontPicker<'a> {
         load: &'a dyn Fn(&str) -> Option<FontBytes>,
     ) -> Self {
         Self {
-            id_salt: Id::new(id_salt),
+            id_salt: Id::unique(id_salt),
             selected_key: None,
             selected_label: String::new(),
             selected_face: None,
@@ -366,7 +366,7 @@ impl<'a> FontPicker<'a> {
             },
         );
         response.widget_info(|| {
-            let mut info = WidgetInfo::labeled(WidgetType::ComboBox, enabled, &self.label);
+            let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, &self.label);
             info.current_text_value = Some(self.selected_label.clone());
             info
         });
@@ -592,9 +592,9 @@ impl<'a> FontPicker<'a> {
                         .frame(egui::Frame::NONE)
                         .desired_width(field.width())
                         .show(&mut search_ui);
-                    edit.response.response.widget_info(|| {
-                        WidgetInfo::labeled(WidgetType::TextEdit, true, "Search fonts")
-                    });
+                    edit.response
+                        .response
+                        .widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Search fonts"));
                     if just_opened || !edit.response.response.has_focus() {
                         edit.response.response.request_focus();
                     }
@@ -708,12 +708,7 @@ impl<'a> FontPicker<'a> {
                                     );
                                 }
                                 row.widget_info(|| {
-                                    WidgetInfo::selected(
-                                        WidgetType::SelectableLabel,
-                                        true,
-                                        is_current,
-                                        &c.label,
-                                    )
+                                    WidgetInfo::selected(Role::Button, true, is_current, &c.label)
                                 });
                                 let row = if shown != c.label {
                                     row.on_hover_text(&c.label)

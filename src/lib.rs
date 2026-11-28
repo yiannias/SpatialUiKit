@@ -39,3 +39,10 @@ pub mod virtual_list;
 pub use theme::section_label;
 pub mod tokens;
 pub mod window_chrome;
+
+/// Keep shapes, interaction and viewport output from a headless layout pass.
+/// Without a renderer there is no GPU texture cache to update.
+pub fn layout_output(mut output: egui::FullOutput) -> egui::FullOutput {
+    output.textures_delta.clear();
+    output
+}

@@ -230,7 +230,7 @@ mod tests {
     fn run_frame(add: impl FnOnce(&mut egui::Ui)) {
         let ctx = egui::Context::default();
         let mut add = Some(add);
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -245,7 +245,8 @@ mod tests {
                     }
                 });
             },
-        );
+        )
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -300,10 +301,10 @@ mod tests {
         let mut without = 0;
         for (accented, count) in [(true, &mut with), (false, &mut without)] {
             let ctx = egui::Context::default();
-            let out = ctx.run_ui(Default::default(), |ui| {
+            let out = crate::layout_output(ctx.run_ui(Default::default(), |ui| {
                 let m = FormMetrics::default();
                 row_with_accent(ui, &m, "Size:", accented.then_some(accent), |_| {});
-            });
+            }));
             fn walk(shape: &egui::Shape, accent: egui::Color32, n: &mut usize) {
                 match shape {
                     egui::Shape::Rect(r) if r.fill == accent => *n += 1,

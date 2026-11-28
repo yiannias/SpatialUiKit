@@ -516,7 +516,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut used = egui::Rect::NOTHING;
         let mut ribbon = egui::Rect::NOTHING;
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let output = crate::layout_output(ctx.run_ui(egui::RawInput::default(), |ui| {
             let before = ui.cursor();
             let out = show_floating(
                 ui,
@@ -530,7 +530,7 @@ mod tests {
             );
             ribbon = out.rect;
             used = egui::Rect::from_min_max(before.min, ui.cursor().min);
-        });
+        }));
         let shown = text(&output);
         for word in ["line", "arc", "move", "CREATE", "MODIFY"] {
             assert!(shown.contains(word), "{word} missing from {shown}");
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn unknown_glyph_falls_back_to_letter() {
         let ctx = egui::Context::default();
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let output = crate::layout_output(ctx.run_ui(egui::RawInput::default(), |ui| {
             let _ = show_floating(
                 ui,
                 "test_mini_ribbon_fallback",
@@ -560,7 +560,7 @@ mod tests {
                 &theme(),
                 &no_glyphs,
             );
-        });
+        }));
         // With no glyph art, each button's first letter is drawn on its own
         // line in place of the icon: Line, Arc and Move.
         let shown = text(&output);
@@ -579,7 +579,7 @@ mod tests {
         let frame = |events: Vec<egui::Event>| {
             let mut actions = Vec::new();
             let mut rect = egui::Rect::NOTHING;
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -598,7 +598,8 @@ mod tests {
                     rect = out.rect;
                     actions = out.actions;
                 },
-            );
+            )
+            .drop_without_applying_deltas();
             (actions, rect)
         };
         let (_, rect) = frame(Vec::new());

@@ -45,13 +45,13 @@ fn state_id(key: Id) -> Id {
 /// popup closes itself on that Escape. Expires after one frame.
 pub fn popup_owns_escape(ctx: &Context) -> bool {
     let now = ctx.cumulative_frame_nr();
-    ctx.memory(|m| m.data.get_temp::<u64>(Id::new("sdb_popup_open_stamp")))
+    ctx.memory(|m| m.data.get_temp::<u64>(Id::unique("sdb_popup_open_stamp")))
         .is_some_and(|stamp| stamp.saturating_add(1) >= now)
 }
 
 fn stamp_open(ctx: &Context) {
     let now = ctx.cumulative_frame_nr();
-    ctx.memory_mut(|m| m.data.insert_temp(Id::new("sdb_popup_open_stamp"), now));
+    ctx.memory_mut(|m| m.data.insert_temp(Id::unique("sdb_popup_open_stamp"), now));
 }
 
 /// Call once per frame the popup is drawn, with the rectangle it occupies.
@@ -119,7 +119,7 @@ mod tests {
     use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Vec2};
 
     fn frame(ctx: &Context, time: f64, events: Vec<Event>, mut run: impl FnMut(&Context)) {
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
                 time: Some(time),
@@ -127,7 +127,8 @@ mod tests {
                 ..Default::default()
             },
             |ui| run(ui.ctx()),
-        );
+        )
+        .drop_without_applying_deltas();
     }
 
     fn press(pos: Pos2) -> Vec<Event> {
@@ -164,7 +165,7 @@ mod tests {
         let ctx = Context::default();
         let mut reason = Some(CloseReason::Escape);
         frame(&ctx, 1.0, press(Pos2::new(10.0, 10.0)), |ctx| {
-            reason = dismissal(ctx, Id::new(KEY), rect());
+            reason = dismissal(ctx, Id::unique(KEY), rect());
         });
         assert_eq!(reason, None);
     }
@@ -173,16 +174,16 @@ mod tests {
     fn escape_closes_and_a_press_inside_does_not() {
         let ctx = Context::default();
         frame(&ctx, 1.0, vec![], |ctx| {
-            dismissal(ctx, Id::new(KEY), rect());
+            dismissal(ctx, Id::unique(KEY), rect());
         });
         let mut inside = Some(CloseReason::Escape);
         frame(&ctx, 2.0, press(Pos2::new(120.0, 120.0)), |ctx| {
-            inside = dismissal(ctx, Id::new(KEY), rect());
+            inside = dismissal(ctx, Id::unique(KEY), rect());
         });
         assert_eq!(inside, None, "a press inside stays open");
         let mut esc = None;
         frame(&ctx, 3.0, escape(), |ctx| {
-            esc = dismissal(ctx, Id::new(KEY), rect());
+            esc = dismissal(ctx, Id::unique(KEY), rect());
         });
         assert_eq!(esc, Some(CloseReason::Escape));
     }
@@ -191,11 +192,11 @@ mod tests {
     fn a_press_outside_closes() {
         let ctx = Context::default();
         frame(&ctx, 1.0, vec![], |ctx| {
-            dismissal(ctx, Id::new(KEY), rect());
+            dismissal(ctx, Id::unique(KEY), rect());
         });
         let mut reason = None;
         frame(&ctx, 2.0, press(Pos2::new(350.0, 250.0)), |ctx| {
-            reason = dismissal(ctx, Id::new(KEY), rect());
+            reason = dismissal(ctx, Id::unique(KEY), rect());
         });
         assert_eq!(reason, Some(CloseReason::OutsideClick));
     }
@@ -207,7 +208,7 @@ mod tests {
         let mut before = true;
         frame(&ctx, 1.0, vec![], |ctx| {
             before = popup_owns_escape(ctx);
-            dismissal(ctx, Id::new(KEY), rect());
+            dismissal(ctx, Id::unique(KEY), rect());
         });
         assert!(!before, "nothing open yet");
         let mut owned = false;
@@ -222,17 +223,17 @@ mod tests {
     #[test]
     fn finish_returns_focus_and_resets() {
         let ctx = Context::default();
-        let trigger = Id::new("trigger");
+        let trigger = Id::unique("trigger");
         frame(&ctx, 1.0, vec![], |ctx| {
             ctx.memory_mut(|m| m.request_focus(trigger));
         });
         frame(&ctx, 2.0, vec![], |ctx| {
-            dismissal(ctx, Id::new(KEY), rect());
+            dismissal(ctx, Id::unique(KEY), rect());
             // Something inside the popup takes focus.
-            ctx.memory_mut(|m| m.request_focus(Id::new("inside")));
+            ctx.memory_mut(|m| m.request_focus(Id::unique("inside")));
         });
         frame(&ctx, 3.0, vec![], |ctx| {
-            finish(ctx, Id::new(KEY));
+            finish(ctx, Id::unique(KEY));
         });
         let mut focused = None;
         frame(&ctx, 4.0, vec![], |ctx| {
@@ -243,7 +244,7 @@ mod tests {
         // Reopened: the first frame is guarded again.
         let mut reason = Some(CloseReason::Escape);
         frame(&ctx, 5.0, press(Pos2::new(10.0, 10.0)), |ctx| {
-            reason = dismissal(ctx, Id::new(KEY), rect());
+            reason = dismissal(ctx, Id::unique(KEY), rect());
         });
         assert_eq!(reason, None);
     }
@@ -252,19 +253,19 @@ mod tests {
     #[test]
     fn restore_focus_returns_focus_when_the_dialog_closes() {
         let ctx = Context::default();
-        let trigger = Id::new("trigger");
+        let trigger = Id::unique("trigger");
         frame(&ctx, 1.0, vec![], |ctx| {
             ctx.memory_mut(|m| m.request_focus(trigger));
         });
         frame(&ctx, 2.0, vec![], |ctx| {
-            restore_focus(ctx, Id::new(KEY), true);
-            ctx.memory_mut(|m| m.request_focus(Id::new("inside")));
+            restore_focus(ctx, Id::unique(KEY), true);
+            ctx.memory_mut(|m| m.request_focus(Id::unique("inside")));
         });
         frame(&ctx, 3.0, vec![], |ctx| {
-            restore_focus(ctx, Id::new(KEY), true);
+            restore_focus(ctx, Id::unique(KEY), true);
         });
         frame(&ctx, 4.0, vec![], |ctx| {
-            restore_focus(ctx, Id::new(KEY), false);
+            restore_focus(ctx, Id::unique(KEY), false);
         });
         let mut focused = None;
         frame(&ctx, 5.0, vec![], |ctx| {

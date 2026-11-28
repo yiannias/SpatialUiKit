@@ -35,10 +35,8 @@ use std::sync::Arc;
 /// Font file bytes and the face index inside them (a `.ttc` collection holds
 /// several faces; egui's `FontData::index` selects one).
 ///
-/// `Cow` because egui stores `Cow<'static, [u8]>`: a host that keeps one
-/// `'static` copy of each font file (SDB does, shared by every face of a
-/// collection and every window) hands over `Borrowed` and nothing is copied;
-/// `Owned` bytes become egui's own copy.
+/// The host can lend a static font or transfer ownership. Both forms fit in
+/// egui's shared font storage without copying the underlying font bytes.
 pub type FontBytes = (std::borrow::Cow<'static, [u8]>, u32);
 
 /// Most new typefaces registered with one context in one frame (each one
@@ -75,7 +73,7 @@ struct Registry {
 }
 
 fn registry_id() -> egui::Id {
-    egui::Id::new("spatial_ui_kit_runtime_fonts")
+    egui::Id::unique("spatial_ui_kit_runtime_fonts")
 }
 
 /// Where a typeface stands in one context.
@@ -192,7 +190,7 @@ fn request(
     };
     let size = bytes.len();
     let data = egui::FontData {
-        font: bytes,
+        font: std::sync::Arc::new(bytes),
         index,
         tweak: Default::default(),
     };
@@ -235,7 +233,8 @@ mod tests {
 
     fn warmed() -> egui::Context {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
         ctx
     }
 
@@ -244,7 +243,8 @@ mod tests {
     }
 
     fn pass(ctx: &egui::Context, f: &mut dyn FnMut(&egui::Context)) {
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| f(ui.ctx()));
+        ctx.run_ui(egui::RawInput::default(), |ui| f(ui.ctx()))
+            .drop_without_applying_deltas();
     }
 
     #[test]

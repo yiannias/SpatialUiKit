@@ -43,7 +43,7 @@ pub fn show(
         use std::hash::Hasher;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         id_salt.hash(&mut hasher);
-        ui.id().with(("sdb_virtual_list", hasher.finish()))
+        ui.scope_id().with(("sdb_virtual_list", hasher.finish()))
     };
     let mut state = ui
         .ctx()
@@ -78,7 +78,7 @@ pub fn show(
             &mut row,
         );
     });
-    state.offset = output.state.offset.y;
+    state.offset = output.state.clamped_offset().y;
     state.viewport_height = output.inner_rect.height();
     ui.ctx().memory_mut(|m| m.data.insert_temp(id, state));
     if changed {
@@ -173,7 +173,7 @@ pub fn show_inline(
         use std::hash::Hasher;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         id_salt.hash(&mut hasher);
-        ui.id().with(("sdb_virtual_inline", hasher.finish()))
+        ui.scope_id().with(("sdb_virtual_inline", hasher.finish()))
     };
     let mut heights = ui
         .ctx()
@@ -208,7 +208,7 @@ mod tests {
         let ctx = Context::default();
         let mut drawn_rows = Vec::new();
         let frame = |time: f64, scroll_to: Option<usize>, out: &mut Vec<usize>| {
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 300.0))),
                     time: Some(time),
@@ -224,7 +224,8 @@ mod tests {
                         }
                     });
                 },
-            );
+            )
+            .drop_without_applying_deltas();
         };
         for t in 1..5 {
             frame(t as f64, None, &mut drawn_rows);
@@ -250,7 +251,7 @@ mod tests {
         let ctx = Context::default();
         let mut out = Vec::new();
         for t in 1..5 {
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 300.0))),
                     time: Some(t as f64),
@@ -268,7 +269,8 @@ mod tests {
                             });
                         });
                 },
-            );
+            )
+            .drop_without_applying_deltas();
         }
         assert!(!out.is_empty() && out.len() < 40, "drew {}", out.len());
     }

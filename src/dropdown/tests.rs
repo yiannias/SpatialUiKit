@@ -15,7 +15,7 @@ impl Harness {
     }
     fn frame(&mut self, events: Vec<Event>, ui_fn: &mut dyn FnMut(&mut Ui)) -> egui::FullOutput {
         self.frame += 1;
-        self.ctx.run_ui(
+        crate::layout_output(self.ctx.run_ui(
             RawInput {
                 time: Some(self.frame as f64 / 60.0),
                 events,
@@ -23,7 +23,7 @@ impl Harness {
                 ..Default::default()
             },
             ui_fn,
-        )
+        ))
     }
     fn settle(&mut self, n: u32, ui_fn: &mut dyn FnMut(&mut Ui)) {
         for _ in 0..n {

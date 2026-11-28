@@ -678,7 +678,7 @@ fn field_label_indent(ui: &egui::Ui, field: &Field<impl Sized, impl Sized>) -> f
 }
 
 fn density_key() -> egui::Id {
-    egui::Id::new("spatial_ui_kit_settings_density")
+    egui::Id::unique("spatial_ui_kit_settings_density")
 }
 
 /// Sets how tightly the settings content page packs its *vertical* gaps
@@ -868,7 +868,7 @@ fn section_header(ui: &mut egui::Ui, label: &str, open: bool) -> (egui::Response
 type Collapsed = std::collections::HashSet<&'static str>;
 
 fn collapsed_key() -> egui::Id {
-    egui::Id::new("spatial_ui_kit_settings_collapsed")
+    egui::Id::unique("spatial_ui_kit_settings_collapsed")
 }
 
 /// Unfolds every section on the path to `target`, so a jump to it is visible.
@@ -959,8 +959,8 @@ fn comfortable_reading_width(ui: &egui::Ui) -> f32 {
 /// even help text further caps at [`comfortable_reading_width`].
 fn label_cell_ids() -> (egui::Id, egui::Id) {
     (
-        egui::Id::new("spatial_ui_kit_settings_label_cell_seen"),
-        egui::Id::new("spatial_ui_kit_settings_label_cell_next"),
+        egui::Id::unique("spatial_ui_kit_settings_label_cell_seen"),
+        egui::Id::unique("spatial_ui_kit_settings_label_cell_next"),
     )
 }
 
@@ -1437,7 +1437,7 @@ fn render_field_row<A: Clone, Ctx>(
                         // app: applying Interface Scale while dragging would
                         // rescale the UI under the cursor. The saved value is
                         // only read when no drag is in progress.
-                        let drag_id = egui::Id::new(("settings_slider_drag", field.id));
+                        let drag_id = egui::Id::unique(("settings_slider_drag", field.id));
                         let mut val = ui
                             .data(|d| d.get_temp::<f32>(drag_id))
                             .unwrap_or_else(|| value(ctx));
@@ -1572,7 +1572,7 @@ mod label_column_tests {
     fn label_width(host: &Fixed, label: &'static str) -> f32 {
         let ctx = egui::Context::default();
         let mut out = 0.0;
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1583,7 +1583,8 @@ mod label_column_tests {
             |ui| {
                 out = measure_column_widths(ui, host, &tier(label)).label;
             },
-        );
+        )
+        .drop_without_applying_deltas();
         out
     }
 
@@ -1633,10 +1634,11 @@ mod collapse_tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run_ui(raw, |ui| {
+        ctx.run_ui(raw, |ui| {
             let mut actions: Vec<()> = Vec::new();
             render_content(ui, &(), &Host, &tree(), None, &mut actions);
-        });
+        })
+        .drop_without_applying_deltas();
         ctx.memory(|m| m.data.get_temp::<Collapsed>(collapsed_key()))
             .unwrap_or_default()
     }
@@ -1699,7 +1701,7 @@ mod row_indent_tests {
             )],
         )];
         let mut body_size = 0.0;
-        let output = ctx.run_ui(
+        let output = crate::layout_output(ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1720,7 +1722,7 @@ mod row_indent_tests {
                 let mut actions = Vec::new();
                 render_content(ui, &(), &Host, &tree, Some("section"), &mut actions);
             },
-        );
+        ));
         let heading_x = output
             .shapes
             .iter()
@@ -1765,7 +1767,7 @@ mod row_indent_tests {
                 }),
             ],
         )];
-        let output = ctx.run_ui(
+        let output = crate::layout_output(ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1777,7 +1779,7 @@ mod row_indent_tests {
                 let mut actions = Vec::new();
                 render_content(ui, &(), &Host, &tree, Some("profiles"), &mut actions);
             },
-        );
+        ));
         let x = |target| {
             output
                 .shapes
@@ -1844,7 +1846,7 @@ mod heading_scale_tests {
                     )],
                 )],
             )];
-            let output = ctx.run_ui(
+            let output = crate::layout_output(ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1864,7 +1866,7 @@ mod heading_scale_tests {
                     let mut actions = Vec::new();
                     render_content(ui, &(), &Host, &tree, None, &mut actions);
                 },
-            );
+            ));
             let tier = output
                 .shapes
                 .iter()
@@ -1929,7 +1931,7 @@ mod outline_hierarchy_tests {
     fn outline_indents_each_level_and_steps_type_size_modestly() {
         let ctx = egui::Context::default();
         let tree = outline_tree();
-        let output = ctx.run_ui(
+        let output = crate::layout_output(ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1941,7 +1943,7 @@ mod outline_hierarchy_tests {
                 let mut actions = Vec::new();
                 render_content(ui, &(), &Host, &tree, None, &mut actions);
             },
-        );
+        ));
         let find = |want: &str| {
             output
                 .shapes
@@ -1985,7 +1987,7 @@ mod outline_hierarchy_tests {
     fn tree_steps_type_size_modestly_and_indents_nested_sections() {
         let ctx = egui::Context::default();
         let tree = outline_tree();
-        let output = ctx.run_ui(
+        let output = crate::layout_output(ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1996,7 +1998,7 @@ mod outline_hierarchy_tests {
             |ui| {
                 let _ = render_nav(ui, &tree, "");
             },
-        );
+        ));
         let find = |want: &str| {
             output
                 .shapes

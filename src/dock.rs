@@ -25,7 +25,7 @@
 //! live geometry, action dispatch) is main-loop code that stays in each app,
 //! since a shared crate can't own per-app viewport state. `egui_dock` is
 //! this crate's first non-`egui` dependency, pinned to an exact patch
-//! (`=0.20.1`) since the fix above depends on that patch's specific internal
+//! (`=0.22.0`) since the fix above depends on that patch's specific internal
 //! behavior -- an incidental minor bump could silently change or fix it out
 //! from under `detect_tab_drag`.
 
@@ -316,7 +316,7 @@ pub fn classify_drag_release<T: TabId>(
 pub fn draw_detach_ghost(ctx: &egui::Context, pos: egui::Pos2, title: &str) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new("tab_detach_ghost"),
+        egui::Id::unique("tab_detach_ghost"),
     ));
     let rect = egui::Rect::from_min_size(pos + egui::vec2(14.0, 10.0), egui::vec2(180.0, 110.0));
     let colors = crate::interface_tokens::interface_colors(ctx);
@@ -503,7 +503,12 @@ pub enum TabScroll {
 
 /// Last measured natural tab height, if that tab has been shown.
 pub fn measured_natural_height<T: TabId>(ctx: &egui::Context, tab: T) -> Option<f32> {
-    ctx.data(|d| d.get_temp::<f32>(egui::Id::new(("spatial_ui_kit_dock_natural_height", tab))))
+    ctx.data(|d| {
+        d.get_temp::<f32>(egui::Id::unique((
+            "spatial_ui_kit_dock_natural_height",
+            tab,
+        )))
+    })
 }
 
 /// Requested from a tab's right-click context menu -- caller applies it via
@@ -576,6 +581,10 @@ impl<'h, T: TabId, H: DockHost<T>> TabViewerAdapter<'h, T, H> {
 impl<'h, T: TabId, H: DockHost<T>> egui_dock::TabViewer for TabViewerAdapter<'h, T, H> {
     type Tab = T;
 
+    fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
+        egui::Id::unique(self.title(tab).text())
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
         let host = &mut self.host;
         let tab = *tab;
@@ -603,7 +612,7 @@ impl<'h, T: TabId, H: DockHost<T>> egui_dock::TabViewer for TabViewerAdapter<'h,
         let measured = host.natural_height(tab).unwrap_or(measured);
         ui.ctx().data_mut(|d| {
             d.insert_temp(
-                egui::Id::new(("spatial_ui_kit_dock_natural_height", tab)),
+                egui::Id::unique(("spatial_ui_kit_dock_natural_height", tab)),
                 measured,
             )
         });
@@ -698,7 +707,7 @@ impl<'h, T: TabId, H: DockHost<T>> egui_dock::TabViewer for TabViewerAdapter<'h,
 }
 
 fn tab_rect_id<T: TabId>(tab: T) -> egui::Id {
-    egui::Id::new(("spatial_ui_kit_dock_tab_rect", tab))
+    egui::Id::unique(("spatial_ui_kit_dock_tab_rect", tab))
 }
 
 /// The rectangle the adapter last drew `tab`'s button in, if it has been drawn.
@@ -755,7 +764,7 @@ mod tests {
     }
 
     fn win(n: u64) -> egui::ViewportId {
-        egui::ViewportId(egui::Id::new(("test_window", n)))
+        egui::ViewportId(egui::Id::unique(("test_window", n)))
     }
 
     fn region(window: egui::ViewportId, role: DockRegion, r: egui::Rect) -> DropRegion {

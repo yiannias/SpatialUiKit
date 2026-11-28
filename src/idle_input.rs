@@ -291,7 +291,7 @@ pub fn capsule_styled_with_margin(
         (&state.buffer, style.color.unwrap_or(colors.attention))
     };
 
-    egui::Area::new(egui::Id::new("idle_input_capsule"))
+    egui::Area::new(egui::Id::unique("idle_input_capsule"))
         .order(egui::Order::Tooltip)
         .fixed_pos(pos)
         .pivot(pivot)

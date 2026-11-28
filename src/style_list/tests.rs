@@ -20,7 +20,7 @@ impl Harness {
         ui_fn: &mut dyn FnMut(&mut egui::Ui),
     ) -> egui::FullOutput {
         self.frame += 1;
-        self.ctx.run_ui(
+        crate::layout_output(self.ctx.run_ui(
             RawInput {
                 time: Some(self.frame as f64 / 60.0),
                 events,
@@ -28,7 +28,7 @@ impl Harness {
                 ..Default::default()
             },
             ui_fn,
-        )
+        ))
     }
     fn advance(&mut self, seconds: f64) {
         self.frame += (seconds * 60.0) as u32;

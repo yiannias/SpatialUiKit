@@ -281,7 +281,7 @@ fn presence_key(id: egui::Id) -> egui::Id {
 }
 
 fn reduce_motion_key() -> egui::Id {
-    egui::Id::new("spatial_ui_kit::motion::reduce_motion")
+    egui::Id::unique("spatial_ui_kit::motion::reduce_motion")
 }
 
 /// Turns Reduce Motion on/off for every `presence`/`presence_with` call
@@ -653,7 +653,7 @@ fn spring_presence_key(id: egui::Id) -> egui::Id {
 }
 
 fn bounce_amount_key() -> egui::Id {
-    egui::Id::new("spatial_ui_kit::motion::bounce_amount")
+    egui::Id::unique("spatial_ui_kit::motion::bounce_amount")
 }
 
 /// Global bounce-amount multiplier for every `spring_presence`/
@@ -742,7 +742,7 @@ pub struct FamilyTuning {
 }
 
 fn family_tuning_key(family: MotionFamily) -> egui::Id {
-    egui::Id::new(("spatial_ui_kit::motion::family_tuning", family))
+    egui::Id::unique(("spatial_ui_kit::motion::family_tuning", family))
 }
 
 /// Sets `family`'s bounce amount for every `spring_presence_family` call
@@ -1036,7 +1036,7 @@ mod tests {
     #[test]
     fn spring_presence_reduce_motion_snaps() {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("spring_motion_test_reduce");
+        let id = egui::Id::unique("spring_motion_test_reduce");
         set_reduce_motion(&ctx, true);
         let frame = spring_presence(&ctx, id, true);
         assert_eq!(frame.reveal, 1.0);
@@ -1274,13 +1274,13 @@ mod tests {
             ..Default::default()
         });
         let result = f(ctx);
-        (result, ctx.end_pass())
+        (result, crate::layout_output(ctx.end_pass()))
     }
 
     #[test]
     fn first_seen_open_id_animates_not_starts_at_one() {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("motion_test_modal");
+        let id = egui::Id::unique("motion_test_modal");
         let (frame, _) = step(&ctx, 0.0, |ctx| presence(ctx, id, true));
         assert!(frame.reveal < 1.0);
         assert!(frame.animating);
@@ -1289,7 +1289,7 @@ mod tests {
     #[test]
     fn repaint_requested_while_animating_and_not_once_settled() {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("motion_test_repaint");
+        let id = egui::Id::unique("motion_test_repaint");
 
         // A context's very first pass always reports a repaint (egui's own
         // font/texture warm-up, unrelated to us) -- establish that baseline
@@ -1335,7 +1335,7 @@ mod tests {
     #[test]
     fn reduce_motion_snaps_presence() {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("motion_test_reduce");
+        let id = egui::Id::unique("motion_test_reduce");
         set_reduce_motion(&ctx, true);
         let (frame, _) = step(&ctx, 0.0, |ctx| presence(ctx, id, true));
         assert_eq!(frame.reveal, 1.0);
@@ -1433,7 +1433,7 @@ mod tests {
     #[test]
     fn spring_presence_family_reduce_motion_overrides_tuning() {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("spring_motion_test_family_reduce");
+        let id = egui::Id::unique("spring_motion_test_family_reduce");
         // An exaggerated bounce that would very much animate if honored.
         set_family_tuning(&ctx, MotionFamily::Modal, 3.0, 0.25);
         set_reduce_motion(&ctx, true);
@@ -1453,7 +1453,7 @@ mod tests {
     #[test]
     fn spring_presence_family_zero_bounce_removes_overshoot() {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("spring_motion_test_family_zero_bounce");
+        let id = egui::Id::unique("spring_motion_test_family_zero_bounce");
         set_family_tuning(&ctx, MotionFamily::Flyout, 0.0, 1.0);
         spring_presence_family(
             &ctx,

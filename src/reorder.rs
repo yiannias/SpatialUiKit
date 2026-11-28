@@ -165,14 +165,14 @@ mod tests {
         };
         let mut out = None;
         let mut run = |events: Vec<egui::Event>, focused: usize| {
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
-                    modifiers: Modifiers::ALT,
-                    events,
+                    events: std::iter::once(egui::Event::ModifiersChanged(Modifiers::ALT)).chain(events).collect(),
                     ..Default::default()
                 },
                 |ui| out = key_move(ui, focused, 3),
-            );
+            )
+            .drop_without_applying_deltas();
             out
         };
         assert_eq!(run(key(Key::ArrowUp), 1), Some(Move { from: 1, to: 0 }));

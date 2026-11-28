@@ -118,7 +118,8 @@ mod glyph_coverage {
         for typeface in Typeface::ALL {
             let ctx = egui::Context::default();
             apply_typeface(&ctx, typeface);
-            let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
             let font = egui::FontId::proportional(13.0);
             let missing: Vec<String> = characters()
                 .into_iter()

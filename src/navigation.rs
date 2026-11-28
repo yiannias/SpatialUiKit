@@ -189,7 +189,7 @@ pub fn render_tree<K: Clone>(
                 })
                 .collect()
         });
-        let id = ui.id().with("sdb_tree_type_find");
+        let id = ui.scope_id().with("sdb_tree_type_find");
         let mut find: crate::type_find::TypeFind =
             ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
         let now = ui.input(|i| i.time);
@@ -259,7 +259,7 @@ fn disclosure_row(
             let text = label.text().to_owned();
             let name = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
             chevron.widget_info(|| {
-                egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, text.clone())
+                egui::WidgetInfo::selected(egui::Role::Button, true, open, text.clone())
             });
             let mut toggled = chevron.clicked() || name.clicked();
             if chevron.has_focus() {
@@ -353,7 +353,7 @@ fn render_nodes<K: Clone>(
                 };
                 // A disclosure row: chevron + label. Click, Enter or Space
                 // toggles; Left folds and Right opens while it has focus.
-                let open_id = ui.id().with("sdb_nav_open");
+                let open_id = ui.scope_id().with("sdb_nav_open");
                 // Only the groups leading to the open item start expanded
                 // (Chris's Symbol Editor mock-up); the user's own toggles are
                 // remembered over that.
@@ -422,7 +422,7 @@ fn render_nodes<K: Clone>(
                 let enabled = node.enabled;
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
-                        egui::WidgetType::SelectableLabel,
+                        egui::Role::Button,
                         enabled,
                         selected,
                         spoken.clone(),
@@ -480,7 +480,8 @@ mod tests {
         )];
         let ctx = egui::Context::default();
         let mut event = None;
-        let _ = ctx.run_ui(Default::default(), |ui| event = render_tree(ui, &tree));
+        ctx.run_ui(Default::default(), |ui| event = render_tree(ui, &tree))
+            .drop_without_applying_deltas();
         assert_eq!(event, None);
     }
 
@@ -498,12 +499,13 @@ mod tests {
         )];
         let ctx = egui::Context::default();
         let mut event = None;
-        let _ = ctx.run_ui(Default::default(), |ui| event = render_tree(ui, &tree));
+        ctx.run_ui(Default::default(), |ui| event = render_tree(ui, &tree))
+            .drop_without_applying_deltas();
         assert_eq!(event, None);
         let mut text = String::new();
-        let out = ctx.run_ui(Default::default(), |ui| {
+        let out = crate::layout_output(ctx.run_ui(Default::default(), |ui| {
             let _ = render_tree(ui, &tree);
-        });
+        }));
         for clipped in &out.shapes {
             if let egui::epaint::Shape::Text(t) = &clipped.shape {
                 text.push_str(&t.galley.text());
@@ -524,7 +526,7 @@ mod tests {
             .collect();
         let mut event = None;
         let mut rects = Vec::new();
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -543,7 +545,8 @@ mod tests {
                     })
                     .collect();
             },
-        );
+        )
+        .drop_without_applying_deltas();
         (event, rects)
     }
 
@@ -595,7 +598,7 @@ mod tests {
         let frame = |time: f64, events: Vec<egui::Event>, selected: usize| {
             let mut event = None;
             let t = tree(selected);
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -606,7 +609,8 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| event = render_tree(ui, &t),
-            );
+            )
+            .drop_without_applying_deltas();
             event
         };
         frame(1.0, key(egui::Key::Tab), 0);
@@ -631,7 +635,7 @@ mod tests {
         )];
         let frame = |time: f64, events: Vec<egui::Event>| -> f32 {
             let mut height = 0.0;
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -645,7 +649,8 @@ mod tests {
                     let _ = render_tree(ui, &tree);
                     height = ui.min_rect().height();
                 },
-            );
+            )
+            .drop_without_applying_deltas();
             height
         };
         let open = frame(1.0, vec![]);
@@ -668,9 +673,9 @@ mod tests {
     fn only_the_path_to_the_open_item_starts_expanded() {
         let texts = |tree: &[NavigationNode<u32>]| {
             let ctx = egui::Context::default();
-            let out = ctx.run_ui(Default::default(), |ui| {
+            let out = crate::layout_output(ctx.run_ui(Default::default(), |ui| {
                 let _ = render_tree(ui, tree);
-            });
+            }));
             let mut text = String::new();
             for clipped in &out.shapes {
                 collect_text(&clipped.shape, &mut text);

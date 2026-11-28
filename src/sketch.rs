@@ -243,7 +243,7 @@ pub fn paint_truncated_middle(
     if shown != text {
         ui.interact(
             rect,
-            ui.id().with(("truncated_middle", text)),
+            ui.scope_id().with(("truncated_middle", text)),
             Sense::hover(),
         )
         .on_hover_text(text.to_owned());
@@ -269,7 +269,7 @@ pub fn view_mode_dropdown(
     rect: Rect,
     mode: &mut StyleListMode,
 ) {
-    let response = ui.interact(rect, ui.id().with("style_list_mode"), Sense::click());
+    let response = ui.interact(rect, ui.scope_id().with("style_list_mode"), Sense::click());
     let painter = ui.painter();
     let label = match mode {
         StyleListMode::List => "List",
@@ -518,7 +518,7 @@ pub fn style_list(
                                 );
                                 let response = ui.interact(
                                     cell_rect,
-                                    ui.id().with(("style_thumb", index)),
+                                    ui.scope_id().with(("style_thumb", index)),
                                     Sense::click(),
                                 );
                                 if let Some(paint) = &row.thumbnail {
@@ -649,9 +649,8 @@ pub fn sketch_checkbox_labeled(
         response.mark_changed();
     }
     let value = *checked;
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, value, label)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, value, label));
     let (fill, border, hover_fill, ink) = if let Some(c) = crate::interface_tokens::theme_colors(ui)
     {
         (c.well, c.field_border, c.chip_pressed, c.text_strong)
@@ -722,7 +721,7 @@ pub fn sketch_button(
     } else {
         Sense::hover()
     };
-    let response = ui.interact(rect, ui.id().with(("sketch_button", label)), sense);
+    let response = ui.interact(rect, ui.scope_id().with(("sketch_button", label)), sense);
     let base = match kind {
         ButtonKind::Normal | ButtonKind::Destructive => colors(ui).chip,
         ButtonKind::Primary => colors(ui).primary,
@@ -841,9 +840,9 @@ mod tests {
     fn an_unchecked_sketch_checkbox_still_draws_its_box() {
         let ctx = egui::Context::default();
         let mut checked = false;
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let out = crate::layout_output(ctx.run_ui(egui::RawInput::default(), |ui| {
             sketch_checkbox(ui, &mut checked);
-        });
+        }));
         let mut boxes = 0;
         fn walk(shape: &egui::Shape, boxes: &mut u32) {
             match shape {
@@ -866,7 +865,7 @@ mod tests {
         enabled: bool,
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
-        ctx.run_ui(
+        crate::layout_output(ctx.run_ui(
             egui::RawInput {
                 events,
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 100.0))),
@@ -877,7 +876,7 @@ mod tests {
                     sketch_checkbox_labeled(ui, checked, "Hide the thing");
                 });
             },
-        )
+        ))
     }
 
     fn click_checkbox(ctx: &egui::Context, checked: &mut bool, enabled: bool) -> Vec<egui::Event> {
@@ -1040,7 +1039,7 @@ mod tests {
     fn truncate_middle_keeps_both_ends() {
         let ctx = egui::Context::default();
         let mut result = String::new();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let font = FontId::proportional(14.0);
             let full = "Very long hatch pattern name";
             let width = ui
@@ -1050,7 +1049,8 @@ mod tests {
                 .x;
             result = truncate_middle(ui, full, &font, width * 0.6);
             assert_eq!(truncate_middle(ui, full, &font, width + 1.0), full);
-        });
+        })
+        .drop_without_applying_deltas();
         assert!(result.starts_with("Very"), "{result}");
         assert!(result.ends_with("name"), "{result}");
         assert!(result.contains('…'));
@@ -1197,11 +1197,12 @@ mod tests {
             );
         })];
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let sk = SketchFrame::fit(ui.available_rect_before_wrap(), Vec2::new(300.0, 300.0));
             let frame = Rect::from_min_size(Pos2::ZERO, Vec2::new(280.0, 260.0));
             let _ = style_list(ui, &sk, frame, &rows, None, StyleListMode::Thumbnails);
-        });
+        })
+        .drop_without_applying_deltas();
         assert_eq!(
             painted.get(),
             1,
@@ -1220,11 +1221,12 @@ mod tests {
         });
         let rows = [row];
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let sk = SketchFrame::fit(ui.available_rect_before_wrap(), Vec2::new(300.0, 300.0));
             let frame = Rect::from_min_size(Pos2::ZERO, Vec2::new(280.0, 260.0));
             let _ = style_list(ui, &sk, frame, &rows, Some(0), StyleListMode::List);
-        });
+        })
+        .drop_without_applying_deltas();
         assert_eq!(
             painted.get(),
             0,
@@ -1256,7 +1258,7 @@ mod tests {
         let painted = std::cell::RefCell::new(Vec::new());
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 300.0));
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
                 ..Default::default()
@@ -1277,7 +1279,8 @@ mod tests {
                     .collect();
                 let _ = style_list(ui, &sk, frame, &rows, None, StyleListMode::Thumbnails);
             },
-        );
+        )
+        .drop_without_applying_deltas();
         let painted = painted.into_inner();
         assert!(
             !painted.is_empty(),
@@ -1307,7 +1310,7 @@ mod tests {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 300.0));
         let ctx = egui::Context::default();
         let reported = std::cell::Cell::new(None);
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
                 ..Default::default()
@@ -1320,7 +1323,8 @@ mod tests {
                 reported
                     .set(style_list(ui, &sk, frame, &rows, None, StyleListMode::Thumbnails).shown);
             },
-        );
+        )
+        .drop_without_applying_deltas();
         let (first, last) = reported
             .get()
             .expect("200 rows in a 152-pt viewport show some of them");
