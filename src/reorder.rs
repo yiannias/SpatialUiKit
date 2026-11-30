@@ -167,7 +167,9 @@ mod tests {
         let mut run = |events: Vec<egui::Event>, focused: usize| {
             ctx.run_ui(
                 egui::RawInput {
-                    events: std::iter::once(egui::Event::ModifiersChanged(Modifiers::ALT)).chain(events).collect(),
+                    events: std::iter::once(egui::Event::ModifiersChanged(Modifiers::ALT))
+                        .chain(events)
+                        .collect(),
                     ..Default::default()
                 },
                 |ui| out = key_move(ui, focused, 3),

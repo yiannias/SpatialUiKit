@@ -1124,7 +1124,9 @@ mod resize_tests {
                         egui::vec2(800.0, 600.0),
                     )),
                     time: Some(t),
-                    events: std::iter::once(egui::Event::ModifiersChanged(mods)).chain(events).collect(),
+                    events: std::iter::once(egui::Event::ModifiersChanged(mods))
+                        .chain(events)
+                        .collect(),
                     ..Default::default()
                 },
                 |ui| {
