@@ -14,8 +14,10 @@ use egui::{Color32, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 /// Text size of the segment labels before the text scale (the 11 px minimum).
 const LABEL_SIZE: f32 = 11.0;
-/// Track height before the text scale.
-const HEIGHT: f32 = 16.0;
+/// egui's 12 pt title-menu text occupies 15.6 logical points at the default
+/// style; its accepted 80%-scale pill is 17.6 points. Keep that ratio as the
+/// single sizing rule for every switch.
+const HEIGHT_PER_TEXT: f32 = 22.0 * 0.8 / 15.6;
 /// Horizontal padding inside a segment, each side, before the text scale.
 /// Keep this compact at egui 0.37's wider default text metrics.
 const SEGMENT_PAD: f32 = 2.5;
@@ -64,11 +66,31 @@ fn palette(ui: &Ui) -> Palette {
     }
 }
 
-/// The switch's size at the current text scale, for layouts that need it
+/// Height of a switch beside text of `text_height` points.
+///
+/// Deriving this from the row label (rather than a fixed track size) keeps
+/// switches in cards, settings, dialogs and chrome in proportion as text scales.
+pub fn height_for_text_height(text_height: f32) -> f32 {
+    text_height * HEIGHT_PER_TEXT
+}
+
+/// Size of a round-knob switch beside text of `text_height` points.
+pub fn size_for_text_height(text_height: f32) -> Vec2 {
+    let height = height_for_text_height(text_height);
+    egui::vec2(height * 2.0, height)
+}
+
+/// The switch's size beside the current Body text, for layouts that need it
 /// before drawing.
 pub fn size(ui: &Ui) -> Vec2 {
-    let s = crate::theme::current_text_scale(ui);
-    let font = egui::FontId::proportional(LABEL_SIZE * s);
+    size_for_text_height(ui.text_style_height(&egui::TextStyle::Body))
+}
+
+/// The switch's size beside the current Body text, scaled to its own labels.
+pub fn segmented_size(ui: &Ui) -> Vec2 {
+    let text_height = ui.text_style_height(&egui::TextStyle::Body);
+    let scale = crate::theme::current_text_scale(ui);
+    let font = egui::FontId::proportional(LABEL_SIZE * scale);
     let widest = ["Off", "On"]
         .iter()
         .map(|t| {
@@ -78,8 +100,11 @@ pub fn size(ui: &Ui) -> Vec2 {
                 .x
         })
         .fold(0.0_f32, f32::max);
-    let segment = widest + 2.0 * SEGMENT_PAD * s;
-    egui::vec2(segment * 2.0 + 2.0 * INSET * s, HEIGHT * s)
+    let segment = widest + 2.0 * SEGMENT_PAD * scale;
+    egui::vec2(
+        segment * 2.0 + 2.0 * INSET * scale,
+        height_for_text_height(text_height),
+    )
 }
 
 /// Draws the backward-compatible segmented switch for `on`; a click, Space or Enter flips it, Left sets Off
@@ -87,7 +112,7 @@ pub fn size(ui: &Ui) -> Vec2 {
 /// (the setting's name). The response is `changed()` on the frame it flipped.
 pub fn off_on_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let s = crate::theme::current_text_scale(ui);
-    let size = size(ui);
+    let size = segmented_size(ui);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     let before = *on;
@@ -167,7 +192,7 @@ pub fn off_on_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 /// A round-knob switch with a three-state visual for mixed selections.
 /// `None` draws a centered dash; clicking a mixed switch turns it on.
 pub fn knob_switch(ui: &mut Ui, on: &mut Option<bool>, label: &str) -> Response {
-    let desired = ui.spacing().interact_size.y * Vec2::new(2.0, 1.0);
+    let desired = size(ui);
     let (rect, mut response) = ui.allocate_exact_size(desired, Sense::click());
     let enabled = ui.is_enabled();
     if enabled && response.clicked() {
@@ -259,10 +284,35 @@ mod tests {
             ctx.run_ui(Default::default(), |ui| {
                 let mut state = state;
                 let response = knob_switch(ui, &mut state, "Selection");
-                assert!(response.rect.width() > response.rect.height());
+                let expected = size_for_text_height(ui.text_style_height(&egui::TextStyle::Body));
+                assert!((response.rect.width() - expected.x).abs() < 0.2);
+                assert!((response.rect.height() - expected.y).abs() < 0.2);
             })
             .drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn switch_size_tracks_the_row_text_height() {
+        for text_height in [10.0, 12.0, 16.0, 20.0] {
+            let size = size_for_text_height(text_height);
+            let ratio = size.y / text_height;
+            assert!((ratio - HEIGHT_PER_TEXT).abs() < 1e-6);
+            assert!((size.x - size.y * 2.0).abs() < 1e-6);
+        }
+
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| {
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(18.0));
+        });
+        ctx.run_ui(Default::default(), |ui| {
+            let text_height = ui.text_style_height(&egui::TextStyle::Body);
+            let size = size(ui);
+            assert!((size.y / text_height - HEIGHT_PER_TEXT).abs() < 1e-6);
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -323,19 +373,18 @@ mod tests {
     #[test]
     fn the_switch_is_compact() {
         let ctx = egui::Context::default();
-        let mut on = false;
-        let (rect, _) = run(&mut on, Vec::new(), &ctx);
-        // `HEIGHT` at the kit's default text scale (a little over 1).
-        assert!(
-            (HEIGHT..HEIGHT * 1.2).contains(&rect.height()),
-            "{}",
-            rect.height()
-        );
-        assert!(
-            rect.width() > 30.0 && rect.width() < 64.0,
-            "{}",
-            rect.width()
-        );
+        ctx.run_ui(Default::default(), |ui| {
+            let body_height = ui.text_style_height(&egui::TextStyle::Body);
+            let mut on = false;
+            let rect = off_on_switch(ui, &mut on, "Reveal hidden").rect;
+            assert!((rect.height() - height_for_text_height(body_height)).abs() < 0.2);
+            assert!(
+                rect.width() > 30.0 && rect.width() < 64.0,
+                "{}",
+                rect.width()
+            );
+        })
+        .drop_without_applying_deltas();
     }
 
     /// A click flips it and reports the change.
