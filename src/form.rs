@@ -270,7 +270,9 @@ mod tests {
             let left = ui.min_rect().left();
             let mut edges = Vec::new();
             let mut heights = Vec::new();
-            for label in ["ID:", "Longer label:", "A much longer label that wraps:"] {
+            // Keep both cases clearly below the wrap width; egui 0.37's font
+            // metrics make the old "Longer label:" fixture wrap at this size.
+            for label in ["ID:", "Name:", "A much longer label that wraps:"] {
                 let mut value_left = 0.0;
                 let top = ui.cursor().top();
                 row_with(ui, &m, label, |ui| {

@@ -2,8 +2,7 @@
 //! options drawn as one recessed track with the chosen option raised as a chip.
 //!
 //! It replaces a row of radio buttons or selectable labels (Chris, 2026-11-09
-//! panel-theming pass). Selection is shown by brightness only, with no accent
-//! colour, so panel chrome never competes with the drawing.
+//! panel-theming pass). The selected segment uses the shared accent token.
 
 use egui::{
     Align2, Color32, CornerRadius, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -72,7 +71,7 @@ pub fn choice_toggle<T: PartialEq + Clone>(
         if let Some(c) = crate::interface_tokens::theme_colors(ui) {
             (
                 c.well,
-                c.chip_hover,
+                c.pill_active,
                 Stroke::NONE,
                 c.text_strong,
                 c.text_label,
@@ -187,6 +186,27 @@ pub fn choice_toggle<T: PartialEq + Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_segment_uses_the_theme_accent_fill() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let expected = crate::interface_tokens::InterfaceColors::DARK.pill_active;
+        let mut value = 1u8;
+        let output = crate::layout_output(ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 100.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = choice_toggle(ui, &mut value, &[(0u8, "One"), (1u8, "Two")]);
+            },
+        ));
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Rect(rect) if rect.fill == expected
+        )));
+    }
 
     #[test]
     fn everything_fits_on_one_row_when_there_is_room() {

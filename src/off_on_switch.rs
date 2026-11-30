@@ -1,4 +1,4 @@
-//! A compact **Off | On** switch for on/off settings (SDB TASK-418).
+//! A compact round-knob switch for on/off settings (TASK-488.1).
 //!
 //! Chris, 2026-11-26/27, from sketches of four styles: two segments, Off and
 //! On, with the active one filled, about the size of the title bar's small
@@ -17,7 +17,8 @@ const LABEL_SIZE: f32 = 11.0;
 /// Track height before the text scale.
 const HEIGHT: f32 = 16.0;
 /// Horizontal padding inside a segment, each side, before the text scale.
-const SEGMENT_PAD: f32 = 4.0;
+/// Keep this compact at egui 0.37's wider default text metrics.
+const SEGMENT_PAD: f32 = 2.5;
 /// Inset of the filled segment inside the track.
 const INSET: f32 = 1.5;
 
@@ -81,7 +82,7 @@ pub fn size(ui: &Ui) -> Vec2 {
     egui::vec2(segment * 2.0 + 2.0 * INSET * s, HEIGHT * s)
 }
 
-/// Draws the switch for `on`; a click, Space or Enter flips it, Left sets Off
+/// Draws the backward-compatible segmented switch for `on`; a click, Space or Enter flips it, Left sets Off
 /// and Right sets On while it has focus. `label` is what screen readers hear
 /// (the setting's name). The response is `changed()` on the frame it flipped.
 pub fn off_on_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
@@ -163,9 +164,143 @@ pub fn off_on_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     response
 }
 
+/// A round-knob switch with a three-state visual for mixed selections.
+/// `None` draws a centered dash; clicking a mixed switch turns it on.
+pub fn knob_switch(ui: &mut Ui, on: &mut Option<bool>, label: &str) -> Response {
+    let desired = ui.spacing().interact_size.y * Vec2::new(2.0, 1.0);
+    let (rect, mut response) = ui.allocate_exact_size(desired, Sense::click());
+    let enabled = ui.is_enabled();
+    if enabled && response.clicked() {
+        *on = Some(!on.unwrap_or(false));
+        response.mark_changed();
+    }
+    if enabled && response.has_focus() {
+        ui.input(|input| {
+            if input.key_pressed(egui::Key::ArrowLeft) && *on != Some(false) {
+                *on = Some(false);
+                response.mark_changed();
+            }
+            if input.key_pressed(egui::Key::ArrowRight) && *on != Some(true) {
+                *on = Some(true);
+                response.mark_changed();
+            }
+        });
+    }
+    let state = *on;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, state.unwrap_or(false), label)
+    });
+    if ui.is_rect_visible(rect) {
+        let visuals = ui
+            .style()
+            .interact_selectable(&response, state == Some(true));
+        let how_on = state.map(|value| ui.ctx().animate_bool(response.id, value));
+        paint_knob_switch(ui, rect, how_on, &visuals, !enabled);
+    }
+    response
+}
+
+/// Paint the round switch; `None` is the mixed state used by multi-selection.
+pub fn paint_knob_switch(
+    ui: &Ui,
+    rect: egui::Rect,
+    how_on: Option<f32>,
+    visuals: &egui::style::WidgetVisuals,
+    dimmed: bool,
+) {
+    let tokens = crate::interface_tokens::theme_colors(ui);
+    let fade = |color: Color32| {
+        if dimmed {
+            color.gamma_multiply(0.5)
+        } else {
+            color
+        }
+    };
+    let painter = ui.painter();
+    let rect = rect.expand(visuals.expansion);
+    let radius = 0.5 * rect.height();
+    let track_on = tokens.as_ref().map_or(visuals.bg_fill, |c| c.pill_active);
+    let knob = tokens
+        .as_ref()
+        .map_or(visuals.fg_stroke.color, |c| c.switch_knob);
+    let track = how_on.map_or(visuals.bg_fill, |t| {
+        visuals.bg_fill.lerp_to_gamma(track_on, t)
+    });
+    painter.rect(
+        rect,
+        radius,
+        fade(track),
+        egui::Stroke::new(visuals.bg_stroke.width, fade(visuals.bg_stroke.color)),
+        egui::StrokeKind::Inside,
+    );
+    if let Some(value) = how_on {
+        let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), value);
+        painter.circle_filled(egui::pos2(x, rect.center().y), 0.75 * radius, fade(knob));
+    } else {
+        let half = egui::vec2(0.45 * radius.max(rect.width() * 0.2), 0.0);
+        painter.line_segment(
+            [rect.center() - half, rect.center() + half],
+            egui::Stroke::new(
+                visuals.fg_stroke.width.max(1.5),
+                fade(visuals.fg_stroke.color),
+            ),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knob_switch_draws_off_on_and_mixed_states() {
+        let ctx = egui::Context::default();
+        for state in [None, Some(false), Some(true)] {
+            ctx.run_ui(Default::default(), |ui| {
+                let mut state = state;
+                let response = knob_switch(ui, &mut state, "Selection");
+                assert!(response.rect.width() > response.rect.height());
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn clicking_a_mixed_knob_sets_it_on() {
+        let ctx = egui::Context::default();
+        let mut rect = egui::Rect::NOTHING;
+        ctx.run_ui(Default::default(), |ui| {
+            let mut mixed = None;
+            rect = knob_switch(ui, &mut mixed, "Selection").rect;
+        })
+        .drop_without_applying_deltas();
+        let mut value = None;
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(rect.center()),
+                    egui::Event::PointerButton {
+                        pos: rect.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                    egui::Event::PointerButton {
+                        pos: rect.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = knob_switch(ui, &mut value, "Selection");
+            },
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(value, Some(true));
+    }
 
     fn run(on: &mut bool, events: Vec<egui::Event>, ctx: &egui::Context) -> (egui::Rect, bool) {
         let mut out = (egui::Rect::NOTHING, false);

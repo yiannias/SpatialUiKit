@@ -52,9 +52,14 @@ pub fn apply_typeface(ctx: &egui::Context, typeface: Typeface) {
         egui::FontData::from_static(INTER_BYTES).into(),
     );
 
-    if typeface == Typeface::Inter {
-        if let Some(family) = defs.families.get_mut(&egui::FontFamily::Proportional) {
+    if let Some(family) = defs.families.get_mut(&egui::FontFamily::Proportional) {
+        if typeface == Typeface::Inter {
             family.insert(0, INTER_FONT_KEY.to_owned());
+        } else {
+            // egui 0.37's bundled proportional fonts omit U+2026, which the
+            // kit uses for clipped labels and names. Keep the selected default
+            // face first; Inter fills only glyphs the built-in family lacks.
+            family.push(INTER_FONT_KEY.to_owned());
         }
     }
 

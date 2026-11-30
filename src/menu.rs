@@ -767,10 +767,10 @@ mod visibility_tests {
         viewport.fullscreen = Some(true);
         viewport.inner_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
         input.screen_rect = viewport.inner_rect;
-        input.modifiers = Modifiers {
+        input.events.push(Event::ModifiersChanged(Modifiers {
             alt: alt_down,
             ..Default::default()
-        };
+        }));
         if let Some(pos) = pointer {
             input.events.push(Event::PointerMoved(pos));
         } else {
