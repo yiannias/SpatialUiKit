@@ -346,6 +346,10 @@ pub fn match_range(text: &str, query: &str) -> Option<Range<usize>> {
 }
 
 /// Build text that marks every occurrence and gives one occurrence a solid chip.
+///
+/// Egui expands each text background around the full line-height glyph boxes,
+/// so a small margin encloses ascenders and descenders without inserting
+/// spaces into the label or moving neighboring text.
 pub fn marked_job(
     text: &str,
     query: &str,
@@ -369,6 +373,7 @@ pub fn marked_job(
         }
         let mut format = egui::TextFormat::simple(font.clone(), color);
         format.background = if current == Some(index) { accent } else { soft };
+        format.expand_bg = 2.0;
         format.underline = Stroke::new(1.0, accent);
         if current == Some(index) {
             format.color = contrast_color(accent);
@@ -536,6 +541,27 @@ mod tests {
             job.sections[2].format.background,
             Color32::from_rgb(255, 170, 40)
         );
+        assert_eq!(
+            job.text, "Snap snap points",
+            "search marking keeps source text unchanged"
+        );
+        assert_eq!(job.sections[0].format.expand_bg, 2.0);
+    }
+
+    #[test]
+    fn a_standalone_match_gets_a_padded_fill_without_changing_its_text() {
+        let job = marked_job(
+            "snap",
+            "snap",
+            None,
+            FontId::proportional(12.0),
+            Color32::WHITE,
+            Color32::from_rgb(80, 160, 230),
+        );
+        assert_eq!(job.sections.len(), 1);
+        assert_eq!(job.text, "snap");
+        assert_ne!(job.sections[0].format.background, Color32::TRANSPARENT);
+        assert_eq!(job.sections[0].format.expand_bg, 2.0);
     }
 
     #[test]
