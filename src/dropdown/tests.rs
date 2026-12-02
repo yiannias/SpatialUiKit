@@ -474,6 +474,68 @@ fn a_list_that_fits_nowhere_scrolls_within_the_roomier_side() {
 }
 
 #[test]
+fn twenty_item_list_in_short_space_scrolls_to_and_chooses_its_last_item() {
+    let mut h = Harness::new();
+    let options: Vec<String> = (0..20).map(|i| format!("Scale {i}")).collect();
+    let control = Rect::from_min_size(Pos2::new(40.0, 150.0), Vec2::new(200.0, 28.0));
+    let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 180.0));
+    let picked = std::cell::Cell::new(None);
+    let mut show = |ui: &mut Ui| {
+        let out = Dropdown::new("short_twenty")
+            .options(options.clone())
+            .selected(None)
+            .at_rect(control)
+            .bounds(bounds)
+            .show(ui);
+        if out.chosen.is_some() {
+            picked.set(out.chosen);
+        }
+    };
+
+    h.settle(3, &mut show);
+    h.click(control.center(), &mut show);
+    h.settle(1, &mut show);
+    h.key(Key::End, &mut show);
+    let out = h.frame(Vec::new(), &mut show);
+    assert!(
+        texts(&out).iter().any(|(label, _)| label == "Scale 19"),
+        "keyboard navigation scrolls the last choice into the short popup"
+    );
+    h.key(Key::Enter, &mut show);
+    assert_eq!(picked.get(), Some(19));
+}
+
+#[test]
+fn selected_item_is_visible_when_a_long_list_opens_upward() {
+    let mut h = Harness::new();
+    let options: Vec<String> = (0..20).map(|i| format!("Scale {i}")).collect();
+    let control = Rect::from_min_size(Pos2::new(40.0, 150.0), Vec2::new(200.0, 28.0));
+    let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 180.0));
+    let popup = std::cell::Cell::new(None);
+    let mut show = |ui: &mut Ui| {
+        let out = Dropdown::new("selected_upward")
+            .options(options.clone())
+            .selected(Some(19))
+            .at_rect(control)
+            .bounds(bounds)
+            .show(ui);
+        popup.set(out.popup_rect);
+    };
+
+    h.settle(3, &mut show);
+    h.click(control.center(), &mut show);
+    let out = h.frame(Vec::new(), &mut show);
+
+    let selected = text_pos(&out, "Scale 19");
+    assert!(
+        control.contains(selected),
+        "selected choice stays visible in the control row"
+    );
+    let popup = popup.get().expect("list is open");
+    assert!(popup.top() >= bounds.top() && popup.bottom() <= bounds.bottom());
+}
+
+#[test]
 fn grid_layout_emits_the_clicked_tile_and_highlights_the_current() {
     let mut h = Harness::new();
     let picked = std::cell::RefCell::new(Vec::new());

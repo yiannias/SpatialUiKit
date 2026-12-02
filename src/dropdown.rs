@@ -1088,13 +1088,18 @@ impl<'a> Dropdown<'a> {
             popup_rect = Some(box_rect);
             let mut close = false;
             let mut hovered_any = None;
+            let viewport_rect = ui.ctx().content_rect();
             egui::Area::new(id.with("box"))
                 .order(Order::Foreground)
                 .fixed_pos(box_rect.min)
                 .constrain(false)
                 .sense(Sense::hover())
                 .show(ui.ctx(), |pui| {
-                    pui.set_clip_rect(box_rect.expand(2.0).intersect(pui.clip_rect()));
+                    // A dropdown is a floating popup, so it must escape the
+                    // caller's panel/scroll-area clip while remaining inside
+                    // the native viewport. Intersecting with the inherited
+                    // clip cut off long lists at the bottom of Properties.
+                    pui.set_clip_rect(box_rect.expand(2.0).intersect(viewport_rect));
                     let r = style.corner_radius;
                     let ri = r.saturating_sub(1);
                     pui.painter().rect_filled(box_rect, r, style.box_fill);
@@ -1150,6 +1155,12 @@ impl<'a> Dropdown<'a> {
                     egui::ScrollArea::vertical()
                         .id_salt(id.with("scroll"))
                         .max_height(visible_h)
+                        // A scrollable dropdown needs an always-visible cue;
+                        // relying on the platform's hover-only scrollbar made
+                        // the remainder of long choice lists look unavailable.
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                        )
                         .auto_shrink([false, false])
                         // Opening upward, the options nearest the control are at
                         // the bottom: start there.
