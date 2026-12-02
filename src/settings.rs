@@ -65,6 +65,17 @@ pub enum SettingsNode<A, Ctx> {
     },
 }
 
+/// Default comparison and reset action for one editable Settings field.
+///
+/// A field's default is app-specific, but every visual override should use
+/// the same frame and reset control. Keeping the comparison and action beside
+/// the field lets the shared renderer apply that treatment to every control
+/// kind without teaching the kit what an app's settings mean.
+pub struct ChangedRow<A, Ctx> {
+    is_changed: Box<dyn Fn(&Ctx) -> bool + Send + Sync>,
+    reset: Box<dyn Fn(&Ctx) -> A + Send + Sync>,
+}
+
 impl<A, Ctx> SettingsNode<A, Ctx> {
     pub fn custom(
         label: &'static str,
@@ -105,6 +116,29 @@ impl<A, Ctx> SettingsNode<A, Ctx> {
     pub fn group(label: &'static str, children: Vec<SettingsNode<A, Ctx>>) -> Self {
         SettingsNode::Group { label, children }
     }
+
+    /// Adds the app's default comparison and reset action to a field.
+    ///
+    /// This is a builder on the node returned by [`Field`] constructors so
+    /// existing Settings trees remain source-compatible. The shared renderer
+    /// draws the same changed-row frame and reset arrow for every field type.
+    /// Non-field nodes are returned unchanged.
+    pub fn with_changed_row(
+        self,
+        is_changed: impl Fn(&Ctx) -> bool + Send + Sync + 'static,
+        reset: impl Fn(&Ctx) -> A + Send + Sync + 'static,
+    ) -> Self {
+        match self {
+            Self::Field(mut field) => {
+                field.changed_row = Some(ChangedRow {
+                    is_changed: Box::new(is_changed),
+                    reset: Box::new(reset),
+                });
+                Self::Field(field)
+            }
+            other => other,
+        }
+    }
 }
 
 /// One editable control, e.g. "AutoSave Enabled" or "Template Location".
@@ -122,6 +156,9 @@ pub struct Field<A, Ctx> {
     /// `None` keeps the panel's standard label colour.
     pub label_color: Option<egui::Color32>,
     pub control: FieldControl<A, Ctx>,
+    /// Optional app-owned comparison with its factory default and reset
+    /// action. `None` preserves the older, undecorated field behavior.
+    pub changed_row: Option<ChangedRow<A, Ctx>>,
 }
 
 /// The control kinds shown in the sketch: a toggle (AutoSave Enabled), a
@@ -207,6 +244,7 @@ impl<A, Ctx> Field<A, Ctx> {
             nested: false,
             label_color: None,
             control,
+            changed_row: None,
         }
     }
 
@@ -1257,6 +1295,58 @@ fn render_section_body<A: Clone, Ctx>(
     }
 }
 
+/// Draws the shared one-point frame used when a Settings value differs from
+/// its app-provided default. The app owns the comparison; the kit owns the
+/// consistent visual treatment across declarative control types.
+pub fn paint_changed_row_frame(ui: &egui::Ui, row: egui::Rect) {
+    ui.painter().rect_stroke(
+        row,
+        0.0,
+        egui::Stroke::new(1.0, ui.visuals().selection.stroke.color),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// Draws the trailing Settings reset arrow and returns its click response.
+/// The button is shared so dropdowns, sliders, path fields and toggles use
+/// one reset affordance.
+pub fn changed_row_reset_button(ui: &mut egui::Ui) -> egui::Response {
+    use crate::tooltips::ResponseTooltipExt;
+
+    let side = ui.spacing().interact_size.y.min(22.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    if response.hovered() || response.has_focus() {
+        ui.painter()
+            .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+    let center = rect.center();
+    let radius = side * 0.28;
+    let points: Vec<egui::Pos2> = (0..=18)
+        .map(|i| {
+            let angle =
+                -std::f32::consts::FRAC_PI_2 - std::f32::consts::TAU * 0.78 * i as f32 / 18.0;
+            center + egui::vec2(angle.cos(), angle.sin()) * radius
+        })
+        .collect();
+    let end = *points.last().expect("reset arrow has an arc endpoint");
+    let stroke = egui::Stroke::new(crate::glyphs::stroke::REGULAR, ui.visuals().text_color());
+    ui.painter().add(egui::Shape::line(points, stroke));
+    let angle = -std::f32::consts::FRAC_PI_2 - std::f32::consts::TAU * 0.78;
+    let tangent = egui::vec2(angle.sin(), -angle.cos());
+    let normal = egui::vec2(-tangent.y, tangent.x);
+    let tip = end + tangent * (radius * 0.35);
+    let back = end - tangent * (radius * 0.25);
+    ui.painter().add(egui::Shape::line(
+        vec![
+            back + normal * (radius * 0.5),
+            tip,
+            back - normal * (radius * 0.5),
+        ],
+        stroke,
+    ));
+    response.hover_hint("Reset to default")
+}
+
 fn render_field_row<A: Clone, Ctx>(
     ui: &mut egui::Ui,
     ctx: &Ctx,
@@ -1266,6 +1356,10 @@ fn render_field_row<A: Clone, Ctx>(
     actions: &mut Vec<A>,
 ) -> egui::Rect {
     let mark = host.row_mark(ui.ctx(), field.id);
+    let changed_row = field
+        .changed_row
+        .as_ref()
+        .filter(|row| (row.is_changed)(ctx));
     let label_col = label_color(ui);
     let name_col = if mark.as_ref().is_some_and(|mark| mark.dim) {
         ui.visuals().weak_text_color()
@@ -1316,208 +1410,224 @@ fn render_field_row<A: Clone, Ctx>(
 
     let control_rect = ui
         .add_enabled_ui(field.enabled, |ui| {
-            ui.vertical(|ui| {
-                crate::search::apply_row_dim(ui, mark.as_ref());
-                // The *column* takes the remaining content-pane width; each
-                // widget below stays at `CONTROL_WIDGET_WIDTH` regardless (see
-                // `ColumnWidths::control`'s doc comment) -- only help text and a
-                // `Static` value actually use the full column.
-                ui.set_width(widths.control);
-                match &field.control {
-                    FieldControl::Toggle { value, on_change } => {
-                        let mut val = value(ctx);
-                        let changed = if host.toggles_as_switches() {
-                            crate::off_on_switch::off_on_switch(ui, &mut val, field.label).changed()
-                        } else {
-                            ui.checkbox(&mut val, "").changed()
-                        };
-                        if changed {
-                            actions.push(on_change(val));
+            ui.horizontal_top(|ui| {
+                let reset_width = if changed_row.is_some() { 30.0 } else { 0.0 };
+                let content_width = (widths.control - reset_width).max(0.0);
+                ui.vertical(|ui| {
+                    crate::search::apply_row_dim(ui, mark.as_ref());
+                    // The *column* takes the remaining content-pane width; each
+                    // widget below stays at `CONTROL_WIDGET_WIDTH` regardless (see
+                    // `ColumnWidths::control`'s doc comment) -- only help text and a
+                    // `Static` value actually use the full column.
+                    ui.set_width(content_width);
+                    match &field.control {
+                        FieldControl::Toggle { value, on_change } => {
+                            let mut val = value(ctx);
+                            let changed = if host.toggles_as_switches() {
+                                crate::off_on_switch::off_on_switch(ui, &mut val, field.label)
+                                    .changed()
+                            } else {
+                                ui.checkbox(&mut val, "").changed()
+                            };
+                            if changed {
+                                actions.push(on_change(val));
+                            }
                         }
-                    }
-                    FieldControl::Text { value, on_change } => {
-                        let mut val = value(ctx);
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut val)
-                                    .desired_width(CONTROL_WIDGET_WIDTH),
-                            )
-                            .changed()
-                        {
-                            actions.push(on_change(val));
-                        }
-                    }
-                    FieldControl::Dropdown {
-                        value,
-                        options,
-                        on_change,
-                    } => {
-                        let current = value(ctx);
-                        if let Some(opt) = crate::dropdown::Dropdown::new(field.id)
-                            .selected_text(current)
-                            .width(CONTROL_WIDGET_WIDTH)
-                            .show_items(
-                                ui,
-                                options.iter().copied(),
-                                |o| o.to_string(),
-                                |o| current == *o,
-                            )
-                        {
-                            actions.push(on_change(opt));
-                        }
-                    }
-                    FieldControl::DynamicDropdown {
-                        value,
-                        options,
-                        on_change,
-                    } => {
-                        let current = value(ctx);
-                        let opts = options(ctx);
-                        if let Some(opt) = crate::dropdown::Dropdown::new(field.id)
-                            .selected_text(current.clone())
-                            .width(CONTROL_WIDGET_WIDTH)
-                            .show_items(ui, opts.iter().cloned(), |o| o.clone(), |o| &current == o)
-                        {
-                            actions.push(on_change(&opt, ctx));
-                        }
-                    }
-                    FieldControl::Static { value } => {
-                        // Unlike an editable control, a read-only value is
-                        // allowed to actually use the full (wide) column -- it's
-                        // exactly the kind of content [`ColumnWidths::control`]
-                        // exists for.
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(value(ctx)).color(label_col))
-                                .wrap(),
-                        );
-                    }
-                    FieldControl::Custom { render } => render(ui, ctx, actions),
-                    FieldControl::Path {
-                        value,
-                        on_change,
-                        on_browse,
-                    } => {
-                        ui.horizontal(|ui| {
+                        FieldControl::Text { value, on_change } => {
                             let mut val = value(ctx);
                             if ui
                                 .add(
                                     egui::TextEdit::singleline(&mut val)
-                                        .desired_width(CONTROL_WIDGET_WIDTH - 28.0),
+                                        .desired_width(CONTROL_WIDGET_WIDTH),
                                 )
                                 .changed()
                             {
                                 actions.push(on_change(val));
                             }
-                            // `browse_path` opens a blocking native file dialog --
-                            // must only fire on an actual "..." button click, not
-                            // every frame this field renders (a bug this fixed:
-                            // the dialog previously reopened continuously the
-                            // instant the field was on screen, since there was no
-                            // button here gating the call at all).
-                            if ui.button("...").clicked() {
-                                if let Some(picked) = host.browse_path(ui, &value(ctx)) {
-                                    actions.push(on_browse(picked));
-                                }
+                        }
+                        FieldControl::Dropdown {
+                            value,
+                            options,
+                            on_change,
+                        } => {
+                            let current = value(ctx);
+                            if let Some(opt) = crate::dropdown::Dropdown::new(field.id)
+                                .selected_text(current)
+                                .width(CONTROL_WIDGET_WIDTH)
+                                .show_items(
+                                    ui,
+                                    options.iter().copied(),
+                                    |o| o.to_string(),
+                                    |o| current == *o,
+                                )
+                            {
+                                actions.push(on_change(opt));
                             }
-                        });
-                    }
-                    FieldControl::Action {
-                        button_label,
-                        on_click,
-                    } => {
-                        if ui.button(*button_label).clicked() {
-                            actions.push(on_click(ctx));
+                        }
+                        FieldControl::DynamicDropdown {
+                            value,
+                            options,
+                            on_change,
+                        } => {
+                            let current = value(ctx);
+                            let opts = options(ctx);
+                            if let Some(opt) = crate::dropdown::Dropdown::new(field.id)
+                                .selected_text(current.clone())
+                                .width(CONTROL_WIDGET_WIDTH)
+                                .show_items(
+                                    ui,
+                                    opts.iter().cloned(),
+                                    |o| o.clone(),
+                                    |o| &current == o,
+                                )
+                            {
+                                actions.push(on_change(&opt, ctx));
+                            }
+                        }
+                        FieldControl::Static { value } => {
+                            // Unlike an editable control, a read-only value is
+                            // allowed to actually use the full (wide) column -- it's
+                            // exactly the kind of content [`ColumnWidths::control`]
+                            // exists for.
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(value(ctx)).color(label_col))
+                                    .wrap(),
+                            );
+                        }
+                        FieldControl::Custom { render } => render(ui, ctx, actions),
+                        FieldControl::Path {
+                            value,
+                            on_change,
+                            on_browse,
+                        } => {
+                            ui.horizontal(|ui| {
+                                let mut val = value(ctx);
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut val)
+                                            .desired_width(CONTROL_WIDGET_WIDTH - 28.0),
+                                    )
+                                    .changed()
+                                {
+                                    actions.push(on_change(val));
+                                }
+                                // `browse_path` opens a blocking native file dialog --
+                                // must only fire on an actual "..." button click, not
+                                // every frame this field renders (a bug this fixed:
+                                // the dialog previously reopened continuously the
+                                // instant the field was on screen, since there was no
+                                // button here gating the call at all).
+                                if ui.button("...").clicked() {
+                                    if let Some(picked) = host.browse_path(ui, &value(ctx)) {
+                                        actions.push(on_browse(picked));
+                                    }
+                                }
+                            });
+                        }
+                        FieldControl::Action {
+                            button_label,
+                            on_click,
+                        } => {
+                            if ui.button(*button_label).clicked() {
+                                actions.push(on_click(ctx));
+                            }
+                        }
+                        FieldControl::Slider {
+                            value,
+                            range,
+                            step,
+                            suffix,
+                            on_change,
+                        } => {
+                            // Mid-drag the value lives in egui memory, not in the
+                            // app: applying Interface Scale while dragging would
+                            // rescale the UI under the cursor. The saved value is
+                            // only read when no drag is in progress.
+                            let drag_id = egui::Id::unique(("settings_slider_drag", field.id));
+                            let mut val = ui
+                                .data(|d| d.get_temp::<f32>(drag_id))
+                                .unwrap_or_else(|| value(ctx));
+                            // egui's `Slider` has no `desired_width` of its own --
+                            // its track width comes from `Spacing::slider_width`,
+                            // scoped here (rather than set globally) so it matches
+                            // every other control's `CONTROL_WIDGET_WIDTH` without
+                            // affecting sliders anywhere else in the app. The value
+                            // readout suffix (e.g. "110%") draws past the track, so
+                            // the track itself is narrower than the full width.
+                            ui.spacing_mut().slider_width = CONTROL_WIDGET_WIDTH - 70.0;
+                            let response = ui.add(
+                                egui::Slider::new(&mut val, range.clone())
+                                    .step_by(*step as f64)
+                                    // Whole-number steps read "110%", not "110.0%".
+                                    .fixed_decimals(if step.fract() == 0.0 { 0 } else { 2 })
+                                    .suffix(*suffix),
+                            );
+                            if response.dragged() {
+                                ui.data_mut(|d| d.insert_temp(drag_id, val));
+                            } else if response.drag_stopped() {
+                                ui.data_mut(|d| d.remove::<f32>(drag_id));
+                                actions.push(on_change(val));
+                            } else if response.changed() {
+                                // Keyboard or a single click on the track.
+                                actions.push(on_change(val));
+                            }
                         }
                     }
-                    FieldControl::Slider {
-                        value,
-                        range,
-                        step,
-                        suffix,
-                        on_change,
-                    } => {
-                        // Mid-drag the value lives in egui memory, not in the
-                        // app: applying Interface Scale while dragging would
-                        // rescale the UI under the cursor. The saved value is
-                        // only read when no drag is in progress.
-                        let drag_id = egui::Id::unique(("settings_slider_drag", field.id));
-                        let mut val = ui
-                            .data(|d| d.get_temp::<f32>(drag_id))
-                            .unwrap_or_else(|| value(ctx));
-                        // egui's `Slider` has no `desired_width` of its own --
-                        // its track width comes from `Spacing::slider_width`,
-                        // scoped here (rather than set globally) so it matches
-                        // every other control's `CONTROL_WIDGET_WIDTH` without
-                        // affecting sliders anywhere else in the app. The value
-                        // readout suffix (e.g. "110%") draws past the track, so
-                        // the track itself is narrower than the full width.
-                        ui.spacing_mut().slider_width = CONTROL_WIDGET_WIDTH - 70.0;
-                        let response = ui.add(
-                            egui::Slider::new(&mut val, range.clone())
-                                .step_by(*step as f64)
-                                // Whole-number steps read "110%", not "110.0%".
-                                .fixed_decimals(if step.fract() == 0.0 { 0 } else { 2 })
-                                .suffix(*suffix),
-                        );
-                        if response.dragged() {
-                            ui.data_mut(|d| d.insert_temp(drag_id, val));
-                        } else if response.drag_stopped() {
-                            ui.data_mut(|d| d.remove::<f32>(drag_id));
-                            actions.push(on_change(val));
-                        } else if response.changed() {
-                            // Keyboard or a single click on the track.
-                            actions.push(on_change(val));
-                        }
-                    }
-                }
 
-                // Help/disabled-hint text wraps to the narrower of the column's
-                // own width and a comfortable reading measure -- the column can
-                // be much wider than one sentence wants to be (see
-                // `ColumnWidths::help_cap`'s doc comment).
-                let help_width = widths.control.min(widths.help_cap);
-                if let Some(hint) = field.disabled_hint {
-                    if !field.enabled {
+                    // Help/disabled-hint text wraps to the narrower of the column's
+                    // own width and a comfortable reading measure -- the column can
+                    // be much wider than one sentence wants to be (see
+                    // `ColumnWidths::help_cap`'s doc comment).
+                    let help_width = content_width.min(widths.help_cap);
+                    if let Some(hint) = field.disabled_hint {
+                        if !field.enabled {
+                            ui.add_space(space_unit(ui) * 0.15);
+                            ui.scope(|ui| {
+                                ui.set_max_width(help_width);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(hint)
+                                            .size(help_font_size(ui))
+                                            .color(disabled_hint_color(ui)),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        }
+                    } else if let Some(text) = field.hover {
                         ui.add_space(space_unit(ui) * 0.15);
                         ui.scope(|ui| {
                             ui.set_max_width(help_width);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(hint)
-                                        .size(help_font_size(ui))
-                                        .color(disabled_hint_color(ui)),
+                            let help_color = if mark.as_ref().is_some_and(|mark| mark.dim) {
+                                ui.visuals().weak_text_color()
+                            } else {
+                                help_text_color(ui)
+                            };
+                            let help: egui::WidgetText = match &mark {
+                                Some(m) => crate::search::marked_job(
+                                    text,
+                                    &m.query,
+                                    (m.current && match_range(field.label, &m.query).is_none())
+                                        .then_some(0),
+                                    egui::FontId::proportional(help_font_size(ui)),
+                                    help_color,
+                                    ui.visuals().selection.bg_fill,
                                 )
-                                .wrap(),
-                            );
+                                .into(),
+                                None => egui::RichText::new(text)
+                                    .size(help_font_size(ui))
+                                    .color(help_color)
+                                    .into(),
+                            };
+                            ui.add(egui::Label::new(help).wrap());
                         });
                     }
-                } else if let Some(text) = field.hover {
-                    ui.add_space(space_unit(ui) * 0.15);
-                    ui.scope(|ui| {
-                        ui.set_max_width(help_width);
-                        let help_color = if mark.as_ref().is_some_and(|mark| mark.dim) {
-                            ui.visuals().weak_text_color()
-                        } else {
-                            help_text_color(ui)
-                        };
-                        let help: egui::WidgetText = match &mark {
-                            Some(m) => crate::search::marked_job(
-                                text,
-                                &m.query,
-                                (m.current && match_range(field.label, &m.query).is_none())
-                                    .then_some(0),
-                                egui::FontId::proportional(help_font_size(ui)),
-                                help_color,
-                                ui.visuals().selection.bg_fill,
-                            )
-                            .into(),
-                            None => egui::RichText::new(text)
-                                .size(help_font_size(ui))
-                                .color(help_color)
-                                .into(),
-                        };
-                        ui.add(egui::Label::new(help).wrap());
-                    });
+                });
+                if let Some(changed_row) = changed_row {
+                    let response = changed_row_reset_button(ui);
+                    if response.clicked() {
+                        actions.push((changed_row.reset)(ctx));
+                    }
                 }
             });
         })
@@ -1525,11 +1635,32 @@ fn render_field_row<A: Clone, Ctx>(
         .rect;
 
     let row = label_rect.union(control_rect);
+    if changed_row.is_some() {
+        paint_changed_row_frame(ui, row);
+    }
     if let (Some(mark), Some(slot)) = (&mark, slot) {
         crate::search::paint_row_band(ui, slot, row, mark);
     }
     ui.end_row();
     row
+}
+
+#[cfg(test)]
+mod changed_row_tests {
+    use super::*;
+
+    #[test]
+    fn changed_row_hook_keeps_comparison_and_reset_app_owned() {
+        let field = Field::<u8, bool>::toggle("enabled", "Enabled", |ctx| *ctx, |_| 1)
+            .with_changed_row(|ctx| *ctx, |_| 7);
+        let SettingsNode::Field(field) = field else {
+            panic!("field builder changed the node kind");
+        };
+        let row = field.changed_row.expect("hook is attached to the field");
+        assert!((row.is_changed)(&true));
+        assert!(!(row.is_changed)(&false));
+        assert_eq!((row.reset)(&true), 7);
+    }
 }
 
 #[cfg(test)]
