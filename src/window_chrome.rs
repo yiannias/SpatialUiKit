@@ -139,6 +139,9 @@ pub struct ThemedWindow<'a> {
     /// Opt-in title style: left-aligned, tall row (see [`ThemedWindow::tall_left_title`]).
     left_title: bool,
     modal: bool,
+    /// The egui layer for this window. Defaults to egui's Middle order so
+    /// existing callers retain their current stacking behavior.
+    order: egui::Order,
     /// Y (in screen/viewport space) the sheet hangs flush against when
     /// `modal` -- the bottom edge of whatever's above the content area
     /// (menu bar, ribbon), passed in by the caller since this crate has no
@@ -176,6 +179,7 @@ impl<'a> ThemedWindow<'a> {
             headerless: false,
             left_title: false,
             modal: false,
+            order: egui::Order::Middle,
             sheet_anchor_top: 0.0,
             sheet_anchor_point: None,
             sheet_max_width: None,
@@ -224,6 +228,15 @@ impl<'a> ThemedWindow<'a> {
 
     pub fn resizable(mut self, resizable: bool) -> Self {
         self.resizable = resizable;
+        self
+    }
+
+    /// Sets the drawing and hit-test layer for this non-modal window.
+    /// Defaults to `egui::Order::Middle` for compatibility with existing
+    /// windows; use the host app's shared layer roles when raising a window
+    /// above floating furniture.
+    pub fn order(mut self, order: egui::Order) -> Self {
+        self.order = order;
         self
     }
 
@@ -369,6 +382,7 @@ impl<'a> ThemedWindow<'a> {
 
         let mut window = egui::Window::new(&self.title)
             .id(self.id)
+            .order(self.order)
             .title_bar(false)
             .collapsible(false)
             .resizable(self.resizable && !state.maximized && !state.minimized)
@@ -947,6 +961,21 @@ mod header_style_tests {
             ThemedWindow::new("a", "t", &palette)
                 .tall_left_title(true)
                 .left_title
+        );
+    }
+
+    #[test]
+    fn window_order_defaults_to_middle_and_can_be_raised() {
+        let palette = ThemePalette::dark();
+        assert_eq!(
+            ThemedWindow::new("a", "t", &palette).order,
+            egui::Order::Middle
+        );
+        assert_eq!(
+            ThemedWindow::new("a", "t", &palette)
+                .order(egui::Order::Foreground)
+                .order,
+            egui::Order::Foreground
         );
     }
 }
