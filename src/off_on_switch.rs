@@ -221,11 +221,24 @@ pub fn knob_switch(ui: &mut Ui, on: &mut Option<bool>, label: &str) -> Response 
             .interact_selectable(&response, state == Some(true));
         let how_on = state.map(|value| ui.ctx().animate_bool(response.id, value));
         paint_knob_switch(ui, rect, how_on, &visuals, !enabled);
+        if response.has_focus() {
+            let ring = rect.expand(2.0);
+            ui.painter().rect_stroke(
+                ring,
+                0.5 * ring.height(),
+                Stroke::new(1.0, palette(ui).focus),
+                StrokeKind::Outside,
+            );
+        }
     }
     response
 }
 
 /// Paint the round switch; `None` is the mixed state used by multi-selection.
+///
+/// The off track and its edge come from the theme (`switch_off_track`,
+/// `switch_off_edge`), never from `visuals`' button fill: windows clear that
+/// fill, which once left a bare knob (SDB TASK-768).
 pub fn paint_knob_switch(
     ui: &Ui,
     rect: egui::Rect,
@@ -234,29 +247,45 @@ pub fn paint_knob_switch(
     dimmed: bool,
 ) {
     let tokens = crate::interface_tokens::theme_colors(ui);
+    // A disabled `Ui` already fades its painter; only a switch dimmed inside an
+    // enabled one is faded here.
     let fade = |color: Color32| {
-        if dimmed {
-            color.gamma_multiply(0.5)
+        if dimmed && ui.is_enabled() {
+            color.gamma_multiply(0.45)
         } else {
             color
         }
     };
+    let hovered = !dimmed && ui.is_enabled() && ui.rect_contains_pointer(rect);
+    let theme = ui.visuals();
+    let (off_track, off_edge, hover_edge, track_on, knob) = match tokens {
+        Some(c) => (
+            c.switch_off_track,
+            c.switch_off_edge,
+            c.text_muted,
+            c.pill_active,
+            c.switch_knob,
+        ),
+        // The platform light look has no tokens.
+        None => (
+            theme.extreme_bg_color,
+            theme.widgets.noninteractive.fg_stroke.color,
+            theme.strong_text_color(),
+            theme.selection.bg_fill,
+            theme.widgets.noninteractive.fg_stroke.color,
+        ),
+    };
+    let edge = if hovered { hover_edge } else { off_edge };
+    let how_far = how_on.unwrap_or(0.0);
     let painter = ui.painter();
     let rect = rect.expand(visuals.expansion);
     let radius = 0.5 * rect.height();
-    let track_on = tokens.as_ref().map_or(visuals.bg_fill, |c| c.pill_active);
-    let knob = tokens
-        .as_ref()
-        .map_or(visuals.fg_stroke.color, |c| c.switch_knob);
-    let track = how_on.map_or(visuals.bg_fill, |t| {
-        visuals.bg_fill.lerp_to_gamma(track_on, t)
-    });
     painter.rect(
         rect,
         radius,
-        fade(track),
-        egui::Stroke::new(visuals.bg_stroke.width, fade(visuals.bg_stroke.color)),
-        egui::StrokeKind::Inside,
+        fade(off_track.lerp_to_gamma(track_on, how_far)),
+        Stroke::new(1.0, fade(edge.lerp_to_gamma(track_on, how_far))),
+        StrokeKind::Inside,
     );
     if let Some(value) = how_on {
         let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), value);
@@ -265,10 +294,7 @@ pub fn paint_knob_switch(
         let half = egui::vec2(0.45 * radius.max(rect.width() * 0.2), 0.0);
         painter.line_segment(
             [rect.center() - half, rect.center() + half],
-            egui::Stroke::new(
-                visuals.fg_stroke.width.max(1.5),
-                fade(visuals.fg_stroke.color),
-            ),
+            Stroke::new(visuals.fg_stroke.width.max(1.5), fade(knob)),
         );
     }
 }
@@ -290,6 +316,43 @@ mod tests {
             })
             .drop_without_applying_deltas();
         }
+    }
+
+    /// The style managers clear the button fill so value fields can sit in
+    /// their own frames; the off switch must not go with it (SDB TASK-768).
+    #[test]
+    fn a_window_that_clears_its_button_fill_still_draws_the_off_track() {
+        let ctx = egui::Context::default();
+        let mut rect = egui::Rect::NOTHING;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            for w in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+            ] {
+                w.bg_fill = Color32::TRANSPARENT;
+                w.weak_bg_fill = Color32::TRANSPARENT;
+                w.bg_stroke = Stroke::NONE;
+            }
+            let mut off = Some(false);
+            rect = knob_switch(ui, &mut off, "Selection").rect;
+        });
+        let track = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) if (r.rect.width() - rect.width()).abs() < 0.5 => {
+                    Some(r.clone())
+                }
+                _ => None,
+            })
+            .expect("the track is painted");
+        let dark = crate::interface_tokens::InterfaceColors::DARK;
+        assert_eq!(track.fill, dark.well, "dark well track");
+        assert_eq!(track.stroke.color, dark.pill, "thin grey edge");
+        assert!(track.stroke.width >= 1.0);
+        output.drop_without_applying_deltas();
     }
 
     #[test]

@@ -87,6 +87,13 @@ pub struct InterfaceTokens {
     pub recovery_fill: ColorToken,
     pub feed_echo: ColorToken,
     pub error: ColorToken,
+    /// Absent in a file saved before 2026-12-04: follows that theme's own
+    /// well (see [`InterfaceColors::switch_off_track`]).
+    #[serde(default)]
+    pub switch_off_track: Option<ColorToken>,
+    /// Absent in an older file: follows that theme's `pill`.
+    #[serde(default)]
+    pub switch_off_edge: Option<ColorToken>,
 }
 
 /// [`InterfaceTokens`] resolved to colours: what the paint path reads.
@@ -259,6 +266,13 @@ pub struct InterfaceColors {
     pub text_emphasis: egui::Color32,
     /// Alias of `primary` (merged 2026-11-27); kept so older callers build.
     pub primary_button: egui::Color32,
+    // Switches.
+    /// The track of a switch that is off: a dark well in the Dark theme (SDB
+    /// TASK-768, option A). Never taken from a window's button fill.
+    pub switch_off_track: egui::Color32,
+    /// The 1 px edge that makes the off track visible (3:1 on the Dark
+    /// window fill).
+    pub switch_off_edge: egui::Color32,
 }
 
 impl InterfaceColors {
@@ -339,6 +353,8 @@ impl InterfaceColors {
             feed_error: Color32::TRANSPARENT,
             text_emphasis: Color32::TRANSPARENT,
             primary_button: Color32::TRANSPARENT,
+            switch_off_track: Color32::from_rgb(0x14, 0x14, 0x18),
+            switch_off_edge: Color32::from_rgb(0x6B, 0x6B, 0x6B),
         }
         .with_aliases()
     };
@@ -404,6 +420,19 @@ pub const ERROR_ROSE: egui::Color32 = egui::Color32::from_rgb(0xEC, 0x96, 0xC4);
 /// the same hue, for light themes.
 pub const ERROR_ROSE_ON_LIGHT: egui::Color32 = egui::Color32::from_rgb(0x96, 0x2C, 0x63);
 
+/// The off track a theme without its own gets: its `well`. A light theme's
+/// well is close to white, where the white knob would vanish, so there it is
+/// the muted text grey instead.
+pub fn off_track_for(well: egui::Color32, text_muted: egui::Color32) -> egui::Color32 {
+    let luma =
+        (u32::from(well.r()) * 299 + u32::from(well.g()) * 587 + u32::from(well.b()) * 114) / 1000;
+    if luma > 128 {
+        text_muted
+    } else {
+        well
+    }
+}
+
 impl Default for InterfaceTokens {
     fn default() -> Self {
         Self::dark()
@@ -465,6 +494,8 @@ impl InterfaceTokens {
             recovery_fill: t(c.recovery_fill),
             feed_echo: t(c.feed_echo),
             error: t(c.error),
+            switch_off_track: Some(t(c.switch_off_track)),
+            switch_off_edge: Some(t(c.switch_off_edge)),
         }
     }
 
@@ -473,7 +504,19 @@ impl InterfaceTokens {
     pub fn resolve(&self) -> InterfaceColors {
         let d = InterfaceColors::DARK;
         let c = |t: &ColorToken, fallback: egui::Color32| t.color32().unwrap_or(fallback);
+        let own_off_track = off_track_for(c(&self.well, d.well), c(&self.text_muted, d.text_muted));
+        let switch_off_track = self
+            .switch_off_track
+            .as_ref()
+            .map_or(own_off_track, |t| c(t, own_off_track));
+        let own_off_edge = c(&self.pill, d.pill);
+        let switch_off_edge = self
+            .switch_off_edge
+            .as_ref()
+            .map_or(own_off_edge, |t| c(t, own_off_edge));
         InterfaceColors {
+            switch_off_track,
+            switch_off_edge,
             menu_bar: c(&self.menu_bar, d.menu_bar),
             popup_background: c(&self.popup_background, d.popup_background),
             well: c(&self.well, d.well),
@@ -663,6 +706,23 @@ mod tests {
         }
         let loaded: InterfaceTokens = serde_json::from_value(value).unwrap();
         assert_eq!(loaded.resolve(), InterfaceColors::DARK);
+    }
+
+    /// A theme file saved before the switch had its own off colours gets them
+    /// from its own well and pill; a light one keeps the white knob visible.
+    #[test]
+    fn a_file_without_switch_off_colours_follows_its_own_greys() {
+        let mut light = InterfaceColors::DARK;
+        light.well = egui::Color32::from_rgb(0xF4, 0xF4, 0xF6);
+        light.text_muted = egui::Color32::from_rgb(0x6E, 0x70, 0x78);
+        let mut value = serde_json::to_value(InterfaceTokens::from_colors(&light)).unwrap();
+        let map = value.as_object_mut().unwrap();
+        map.remove("switch_off_track");
+        map.remove("switch_off_edge");
+        let loaded: InterfaceTokens = serde_json::from_value(value).unwrap();
+        let colours = loaded.resolve();
+        assert_eq!(colours.switch_off_track, light.text_muted);
+        assert_eq!(colours.switch_off_edge, light.pill);
     }
 
     #[test]
