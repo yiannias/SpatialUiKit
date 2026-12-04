@@ -31,6 +31,7 @@ pub mod search;
 pub mod selection;
 pub mod settings;
 pub mod sketch;
+pub mod spacing;
 pub mod style_list;
 pub mod theme;
 pub mod tooltips;
