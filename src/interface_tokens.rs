@@ -136,14 +136,14 @@ pub struct InterfaceColors {
     /// The selected-text highlight (its text is `text_strong`).
     pub selection: egui::Color32,
     /// A window's one primary action (Open, Save, Print, Apply), and a
-    /// selected preview tile's ring.
+    /// selected preview tile's ring. Always [`Self::pill_active`] (one blue).
     pub primary: egui::Color32,
     /// A selected row in a host list (file windows).
     pub row_selected: egui::Color32,
     /// The active half of a two-state toggle (List / Thumbnails).
     pub pill_active: egui::Color32,
-    /// The track of an on/off switch that is on (the approved Properties
-    /// mock-up's bright blue).
+    /// The track of an on/off switch that is on. Always [`Self::pill_active`]
+    /// (one blue).
     pub switch_on: egui::Color32,
     /// The knob of an on/off switch (white in the approved mock-up).
     pub switch_knob: egui::Color32,
@@ -298,10 +298,11 @@ impl InterfaceColors {
             chip_pressed: Color32::from_rgb(0x26, 0x27, 0x2C),
             row_hover: Color32::from_rgba_premultiplied(12, 12, 12, 12),
             selection: Color32::from_rgb(0x44, 0x46, 0x4F),
-            primary: Color32::from_rgb(0x55, 0x7E, 0xAF),
+            // One blue (see `resolve`): the same as `pill_active`.
+            primary: Color32::from_rgb(61, 103, 133),
             row_selected: Color32::from_rgb(52, 74, 96),
             pill_active: Color32::from_rgb(61, 103, 133),
-            switch_on: Color32::from_rgb(96, 204, 254),
+            switch_on: Color32::from_rgb(61, 103, 133),
             switch_knob: Color32::WHITE,
             pill: Color32::from_rgb(0x6B, 0x6B, 0x6B),
             pill_edge: Color32::from_rgb(0x05, 0x05, 0x05),
@@ -510,6 +511,7 @@ impl InterfaceTokens {
             .as_ref()
             .map_or(own_off_track, |t| c(t, own_off_track));
         let own_off_edge = c(&self.pill, d.pill);
+        let pill_active = c(&self.pill_active, d.pill_active);
         let switch_off_edge = self
             .switch_off_edge
             .as_ref()
@@ -532,10 +534,15 @@ impl InterfaceTokens {
             chip_pressed: c(&self.chip_pressed, d.chip_pressed),
             row_hover: c(&self.row_hover, d.row_hover),
             selection: c(&self.selection, d.selection),
-            primary: c(&self.primary, d.primary),
+            // One blue for accent fills (Chris: TASK-541, TASK-604; moved into
+            // the kit from SDB's runtime remap in SDB TASK-488 step 3): the on
+            // switch and the primary button use the theme's `pill_active`. A
+            // theme file's own `switch_on` / `primary` values are still read,
+            // so older files load, but they are not used.
+            primary: pill_active,
             row_selected: c(&self.row_selected, d.row_selected),
-            pill_active: c(&self.pill_active, d.pill_active),
-            switch_on: c(&self.switch_on, d.switch_on),
+            pill_active,
+            switch_on: pill_active,
             switch_knob: c(&self.switch_knob, d.switch_knob),
             pill: c(&self.pill, d.pill),
             pill_edge: c(&self.pill_edge, d.pill_edge),
@@ -635,6 +642,27 @@ pub fn theme_colors(ui: &egui::Ui) -> Option<InterfaceColors> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One blue (SDB TASK-488 step 3): the on switch and the primary button
+    /// are the theme's `pill_active`, in the built-in Dark theme and in a
+    /// theme file that still names its own (older) `switch_on` / `primary`.
+    #[test]
+    fn the_switch_and_primary_are_the_themes_one_blue() {
+        let d = InterfaceColors::DARK;
+        assert_eq!(d.switch_on, d.pill_active);
+        assert_eq!(d.primary, d.pill_active);
+        assert_eq!(InterfaceTokens::dark().resolve().switch_on, d.pill_active);
+
+        let mut file = InterfaceTokens::dark();
+        let own_blue = egui::Color32::from_rgb(0x4F, 0x7F, 0xB0);
+        file.pill_active = ColorToken::new(own_blue);
+        file.switch_on = ColorToken::new(egui::Color32::from_rgb(96, 204, 254));
+        file.primary = ColorToken::new(egui::Color32::from_rgb(0x3F, 0x6F, 0xA8));
+        let resolved = file.resolve();
+        assert_eq!(resolved.switch_on, own_blue);
+        assert_eq!(resolved.primary, own_blue);
+        assert_eq!(resolved.primary_button, own_blue);
+    }
 
     /// `DARK` is written with `const` constructors; these are the
     /// (non-`const`) constructions the literals it replaced used.

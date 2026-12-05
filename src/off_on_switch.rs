@@ -4,7 +4,8 @@
 //! On, with the active one filled, about the size of the title bar's small
 //! slider, the text at the 11 px minimum. The state reads by **position and
 //! text** (which segment is filled, and the word in it) as well as colour: On
-//! is filled with the theme's switch-on blue (`switch_on`, the same bright blue as the knob switch's track), Off with a neutral chip grey.
+//! is filled with the theme's one blue (`switch_on`, which is `pill_active`, the same as the
+//! knob switch's track), Off with a neutral chip grey.
 //! One-shot actions ("Unhide all", "End temporary") stay buttons.
 //!
 //! Colours come from the theme ([`crate::interface_tokens::theme_colors`]);
