@@ -376,3 +376,92 @@ fn the_control_announces_its_label_and_current_choice() {
         .collect();
     assert!(values.iter().any(|v| v == "Built One"), "{values:?}");
 }
+
+/// The filter row is the shared search field (TASK-488.10 follow-up): with a
+/// query typed and the field holding focus, the picker still reads Up, Down,
+/// Page Up, Page Down, Home, End, Enter and Escape before the field does, so
+/// the keys drive the list and never edit or clear the query.
+#[test]
+fn the_list_keys_drive_the_list_while_the_search_field_has_focus() {
+    let mut h = Harness::new();
+    let mut fx = Fx::new(30);
+    h.settle(2, &mut |ui| fx.show(ui));
+    h.click(control().center(), &mut |ui| fx.show(ui));
+    h.type_text("System 0", &mut |ui| fx.show(ui));
+    let focused = h.ctx.memory(|m| m.focused());
+    assert!(focused.is_some(), "the search field holds focus");
+    let shown = |h: &mut Harness, fx: &mut Fx| texts(&h.frame(Vec::new(), &mut |ui| fx.show(ui)));
+    let t = shown(&mut h, &mut fx);
+    assert!(t.iter().any(|(s, _)| s == "System 000"), "{t:?}");
+    assert!(!t.iter().any(|(s, _)| s == "Each text's own"), "filtered: {t:?}");
+
+    // Each list key moves the highlight; the field keeps focus and its text.
+    for key in [
+        Key::ArrowDown,
+        Key::ArrowUp,
+        Key::PageDown,
+        Key::PageUp,
+        Key::End,
+        Key::Home,
+    ] {
+        h.key(key, &mut |ui| fx.show(ui));
+        assert_eq!(h.ctx.memory(|m| m.focused()), focused, "{key:?} kept focus");
+        let t = shown(&mut h, &mut fx);
+        assert!(
+            t.iter().any(|(s, _)| s == "System 0"),
+            "{key:?} left the query alone: {t:?}"
+        );
+        assert!(fx.picked.is_empty() && fx.last.is_some(), "{key:?} picked nothing");
+    }
+    // Home sits on the first match; Down, Down, Page Down, Page Up, Up land
+    // back on the second.
+    for key in [Key::ArrowDown, Key::ArrowDown, Key::PageDown, Key::PageUp, Key::ArrowUp] {
+        h.key(key, &mut |ui| fx.show(ui));
+    }
+    h.key(Key::Enter, &mut |ui| fx.show(ui));
+    assert_eq!(fx.picked, vec!["System 001".to_owned()], "Enter picks the highlight");
+    assert!(fx.last.is_none(), "closed after the pick");
+
+    // Escape closes the list in one press (the field does not take it to
+    // clear the query first), and picks nothing.
+    h.click(control().center(), &mut |ui| fx.show(ui));
+    h.type_text("System 01", &mut |ui| fx.show(ui));
+    h.key(Key::Escape, &mut |ui| fx.show(ui));
+    assert!(fx.last.is_none(), "one Escape closes the list");
+    assert_eq!(fx.picked.len(), 1);
+}
+
+/// The filter row draws the shared search field inset 4 px across and 2 px
+/// down the control's own row, so the row keeps its height and place.
+#[test]
+fn the_search_field_sits_inset_in_the_control_row() {
+    let mut h = Harness::new();
+    let mut fx = Fx::new(5);
+    h.settle(2, &mut |ui| fx.show(ui));
+    h.click(control().center(), &mut |ui| fx.show(ui));
+    let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+    // The shared field is the filled pill: corners of half its height.
+    let mut wells = Vec::new();
+    fn walk(shape: &egui::Shape, out: &mut Vec<Rect>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Rect(r)
+                if r.fill != Color32::TRANSPARENT
+                    && f32::from(r.corner_radius.nw) == (r.rect.height() / 2.0).round() =>
+            {
+                out.push(r.rect)
+            }
+            _ => {}
+        }
+    }
+    for c in &out.shapes {
+        walk(&c.shape, &mut wells);
+    }
+    let want = Rect::from_min_size(control().min, Vec2::new(320.0, control().height()))
+        .shrink2(Vec2::new(FIELD_INSET, 2.0));
+    assert!(
+        wells.iter().any(|r| (r.min - want.min).length() < 0.01
+            && (r.max - want.max).length() < 0.01),
+        "want {want:?}, wells {wells:?}"
+    );
+}

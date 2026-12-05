@@ -62,6 +62,12 @@ impl FontGroup {
 /// The heading of the session's recently picked faces.
 pub const RECENT_HEADING: &str = "Recently used";
 
+/// How far the search field sits inside the popup's top row, each side.
+const FIELD_INSET: f32 = 4.0;
+
+/// The longest search text kept.
+const QUERY_LIMIT: usize = 64;
+
 /// How many recently picked faces are kept.
 pub const RECENT_LIMIT: usize = 5;
 
@@ -577,26 +583,37 @@ impl<'a> FontPicker<'a> {
                     let r = style.corner_radius;
                     pui.painter().rect_filled(box_rect, r, style.box_fill);
 
-                    // Search row.
-                    let field = search_rect.shrink2(Vec2::new(pad, 2.0));
+                    // Search row: the shared search field, inset 4 px so the
+                    // row keeps the control's height and place (TASK-488.10
+                    // follow-up, design option A: no count). The list keys
+                    // above were consumed first, so Enter and Escape never
+                    // reach the field.
+                    let field = search_rect.shrink2(Vec2::new(FIELD_INSET, 2.0));
                     let mut search_ui = pui.new_child(
                         UiBuilder::new()
+                            .id_salt(search_id)
                             .max_rect(field)
                             .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     );
-                    let edit = egui::TextEdit::singleline(&mut query)
-                        .id(search_id)
-                        .char_limit(64)
-                        .font(font.clone())
-                        .hint_text("Search fonts")
-                        .frame(egui::Frame::NONE)
-                        .desired_width(field.width())
-                        .show(&mut search_ui);
-                    edit.response
-                        .response
+                    // The field never grows past the row.
+                    let min_h = &mut search_ui.spacing_mut().interact_size.y;
+                    *min_h = min_h.min(field.height());
+                    let edit = crate::search::render_field(
+                        &mut search_ui,
+                        &mut query,
+                        crate::search::SearchFieldOptions {
+                            hint: "Search fonts",
+                            height: field.height(),
+                            count: crate::search::SearchCount::Hidden,
+                        },
+                    );
+                    if query.chars().count() > QUERY_LIMIT {
+                        query = query.chars().take(QUERY_LIMIT).collect();
+                    }
+                    edit.text
                         .widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Search fonts"));
-                    if just_opened || !edit.response.response.has_focus() {
-                        edit.response.response.request_focus();
+                    if just_opened || !edit.text.has_focus() {
+                        edit.text.request_focus();
                     }
                     pui.painter().hline(
                         search_rect.x_range(),

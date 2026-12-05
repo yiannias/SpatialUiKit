@@ -156,11 +156,6 @@ const RULES: &[Rule] = &[
         ],
         allowed: &[
             ("search.rs", 2, "stays: the owner paints the magnifier"),
-            (
-                "font_picker.rs",
-                1,
-                "follow-up: the font list's type-to-filter row inside its popup (no icon)",
-            ),
         ],
     },
     Rule {
