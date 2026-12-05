@@ -31,19 +31,19 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 // The List / Thumbnails icon switch
 // ---------------------------------------------------------------------------
 
-/// Side of one List / Thumbnails button, in sketch points.
-const VIEW_SWITCH_BUTTON: f32 = 20.0;
+/// The switch's rect in `area` at `scale`: [`crate::choice_toggle::icon_choice_toggle_size`]
+/// for two segments (56 x 24 at scale 1), packed against `area`'s top right.
+fn view_mode_switch_rect(area: Rect, scale: f32) -> Rect {
+    let size = crate::choice_toggle::icon_choice_toggle_size(2, scale);
+    Rect::from_min_size(Pos2::new(area.right() - size.x, area.top()), size)
+}
 
-/// The two button rects of [`view_mode_switch`] (list, thumbnails), packed
-/// against the right edge of `area` and centred on its height. Square, at most
-/// [`VIEW_SWITCH_BUTTON`] sketch points a side.
+/// The two segment rects of [`view_mode_switch`] (list, thumbnails) in
+/// `area`: the switch is packed against `area`'s top right.
 pub fn view_mode_switch_rects(sk: &SketchFrame, area: Rect) -> [Rect; 2] {
-    let side = sk.len(VIEW_SWITCH_BUTTON).min(area.height());
-    let gap = sk.len(2.0);
-    let top = area.center().y - side / 2.0;
-    let thumbs = Rect::from_min_size(Pos2::new(area.right() - side, top), Vec2::splat(side));
-    let list = thumbs.translate(Vec2::new(-(side + gap), 0.0));
-    [list, thumbs]
+    let segments =
+        crate::choice_toggle::icon_choice_segments(view_mode_switch_rect(area, sk.len(1.0)), 2);
+    [segments[0], segments[1]]
 }
 
 /// Where the switch sits in a list `frame`: 4 sketch points below the frame's
@@ -81,10 +81,10 @@ fn paint_view_mode_glyph(painter: &egui::Painter, rect: Rect, mode: StyleListMod
     }
 }
 
-/// The List / Thumbnails switch: two small monochrome icon buttons in the
-/// right corner of a list header, Explorer-style. Only the active mode's
-/// button carries colour (the selection blue); the other stays muted until
-/// hovered. Tooltips read "List" and "Thumbnails". Returns whether the mode
+/// The one List / Thumbnails switch (SDB TASK-488 step 6, Chris 2026-12-05
+/// option A): the kit [`crate::choice_toggle::icon_choice_toggle`] with the
+/// list and thumbnails glyphs and the hover hints "List" and "Thumbnails",
+/// 56 x 24 sketch points in the top right of `area`. Returns whether the mode
 /// changed this frame.
 pub fn view_mode_switch(
     ui: &mut egui::Ui,
@@ -92,42 +92,45 @@ pub fn view_mode_switch(
     area: Rect,
     mode: &mut StyleListMode,
 ) -> bool {
-    let mut changed = false;
-    let rects = view_mode_switch_rects(sk, area);
-    for (rect, this) in rects
-        .into_iter()
-        .zip([StyleListMode::List, StyleListMode::Thumbnails])
-    {
-        let (id, tip) = match this {
-            StyleListMode::List => ("style_list_mode_list", "List"),
-            StyleListMode::Thumbnails => ("style_list_mode_thumbnails", "Thumbnails"),
-        };
-        let response = ui
-            .interact(rect, ui.scope_id().with(id), Sense::click())
-            .on_hover_text(tip);
-        if response.clicked() && *mode != this {
-            *mode = this;
-            changed = true;
-        }
-        let active = *mode == this;
-        let color = if active {
-            colors(ui).primary
-        } else if response.hovered() {
-            colors(ui).text_strong
-        } else {
-            colors(ui).text_muted
-        };
-        let painter = ui.painter();
-        if active {
-            painter.rect_filled(
-                rect,
-                sk.radius(4.0),
-                colors(ui).primary.gamma_multiply(0.22),
-            );
-        }
-        paint_view_mode_glyph(painter, rect.shrink(rect.width() * 0.1), this, color);
-    }
-    changed
+    let rect = view_mode_switch_rect(area, sk.len(1.0));
+    let id = ui.scope_id().with("style_list_view_mode");
+    view_mode_switch_at(ui, rect, id, mode)
+}
+
+/// [`view_mode_switch`] in a given `rect` (size it with
+/// [`crate::choice_toggle::icon_choice_toggle_size`] for 2 segments), for a
+/// host that is not a sketch-frame list, such as a file window's toolbar.
+pub fn view_mode_switch_at(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    mode: &mut StyleListMode,
+) -> bool {
+    let list = |p: &egui::Painter, r: Rect, c: Color32| {
+        paint_view_mode_glyph(p, r, StyleListMode::List, c)
+    };
+    let thumbnails = |p: &egui::Painter, r: Rect, c: Color32| {
+        paint_view_mode_glyph(p, r, StyleListMode::Thumbnails, c)
+    };
+    crate::choice_toggle::icon_choice_toggle(
+        ui,
+        rect,
+        id,
+        mode,
+        &[
+            crate::choice_toggle::IconChoice {
+                value: StyleListMode::List,
+                hint: "List",
+                icon: &list,
+            },
+            crate::choice_toggle::IconChoice {
+                value: StyleListMode::Thumbnails,
+                hint: "Thumbnails",
+                icon: &thumbnails,
+            },
+        ],
+    )
+    .changed()
 }
 
 // ---------------------------------------------------------------------------

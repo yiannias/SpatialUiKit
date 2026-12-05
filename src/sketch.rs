@@ -263,6 +263,7 @@ pub enum StyleListMode {
 
 /// The small "List ▾" / "Thumbnails ▾" pulldown in the top-right corner of a
 /// style list frame, underlined as in the sketch.
+#[deprecated(note = "one view switch (SDB TASK-488 step 6): use `style_list::view_mode_switch`")]
 pub fn view_mode_dropdown(
     ui: &mut egui::Ui,
     sk: &SketchFrame,

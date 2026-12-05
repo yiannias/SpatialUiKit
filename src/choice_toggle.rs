@@ -50,6 +50,44 @@ pub fn plan_rows(count: usize, segment_w: f32, available: f32) -> RowPlan {
     }
 }
 
+/// The colours every choice toggle paints with.
+#[derive(Clone, Copy)]
+struct ChoiceColors {
+    track: Color32,
+    chip: Color32,
+    chip_stroke: Stroke,
+    chosen_ink: Color32,
+    idle_ink: Color32,
+    hover_ink: Color32,
+    ring: Color32,
+}
+
+/// Dark: the theme's interface tokens (SDB TASK-384). Light keeps the
+/// platform look's own values (light has no interface tokens).
+fn choice_colors(ui: &Ui) -> ChoiceColors {
+    if let Some(c) = crate::interface_tokens::theme_colors(ui) {
+        ChoiceColors {
+            track: c.well,
+            chip: c.pill_active,
+            chip_stroke: Stroke::NONE,
+            chosen_ink: c.text_strong,
+            idle_ink: c.text_label,
+            hover_ink: c.text_strong,
+            ring: c.text_strong,
+        }
+    } else {
+        ChoiceColors {
+            track: Color32::from_rgb(0xE2, 0xE3, 0xE8),
+            chip: Color32::WHITE,
+            chip_stroke: Stroke::new(1.0, Color32::from_black_alpha(24)),
+            chosen_ink: Color32::from_rgb(0x20, 0x20, 0x24),
+            idle_ink: Color32::from_rgb(0x4A, 0x4C, 0x54),
+            hover_ink: Color32::from_rgb(0x20, 0x20, 0x24),
+            ring: Color32::from_rgb(0x20, 0x20, 0x24),
+        }
+    }
+}
+
 /// Draws a choice toggle and writes the chosen value to `current`.
 ///
 /// `options` pairs each value with its label. The response is `changed()` on
@@ -65,30 +103,15 @@ pub fn choice_toggle<T: PartialEq + Clone>(
     let height = ui.spacing().interact_size.y;
     let font = egui::TextStyle::Button.resolve(ui.style());
 
-    // Dark: the theme's interface tokens (SDB TASK-384). Light keeps the
-    // platform look's own values (light has no interface tokens).
-    let (track_fill, chip_fill, chip_stroke, chosen_ink, idle_ink, hover_ink, ring) =
-        if let Some(c) = crate::interface_tokens::theme_colors(ui) {
-            (
-                c.well,
-                c.pill_active,
-                Stroke::NONE,
-                c.text_strong,
-                c.text_label,
-                c.text_strong,
-                c.text_strong,
-            )
-        } else {
-            (
-                Color32::from_rgb(0xE2, 0xE3, 0xE8),
-                Color32::WHITE,
-                Stroke::new(1.0, Color32::from_black_alpha(24)),
-                Color32::from_rgb(0x20, 0x20, 0x24),
-                Color32::from_rgb(0x4A, 0x4C, 0x54),
-                Color32::from_rgb(0x20, 0x20, 0x24),
-                Color32::from_rgb(0x20, 0x20, 0x24),
-            )
-        };
+    let ChoiceColors {
+        track: track_fill,
+        chip: chip_fill,
+        chip_stroke,
+        chosen_ink,
+        idle_ink,
+        hover_ink,
+        ring,
+    } = choice_colors(ui);
 
     let widest = options
         .iter()
@@ -170,6 +193,132 @@ pub fn choice_toggle<T: PartialEq + Clone>(
                 rect,
                 CornerRadius::same(4),
                 Stroke::new(1.0, ring),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    if let Some(value) = chosen {
+        if *current != value {
+            *current = value;
+            response.mark_changed();
+        }
+    }
+    response
+}
+
+// ---------------------------------------------------------------------------
+// Icon segments (SDB TASK-488 step 6)
+// ---------------------------------------------------------------------------
+
+/// Width of one icon segment at scale 1, in points.
+const ICON_SEGMENT_W: f32 = 26.0;
+/// Height of one icon segment at scale 1, in points.
+const ICON_SEGMENT_H: f32 = 20.0;
+/// Side of the icon inside a segment at scale 1, in points.
+const ICON_SIDE: f32 = 16.0;
+
+/// One icon segment: its value, the hover hint that names it (also its
+/// accessibility label), and how to paint its icon in a square in a colour.
+pub struct IconChoice<'a, T> {
+    pub value: T,
+    pub hint: &'a str,
+    pub icon: &'a dyn Fn(&egui::Painter, Rect, Color32),
+}
+
+/// The size of an icon choice toggle with `count` segments at `scale`
+/// (1.0 = points): 26 x 20 per segment plus the 2 pt inner pad, so two
+/// segments are 56 x 24.
+pub fn icon_choice_toggle_size(count: usize, scale: f32) -> Vec2 {
+    Vec2::new(
+        ICON_SEGMENT_W * count as f32 + 2.0 * INNER_PAD,
+        ICON_SEGMENT_H + 2.0 * INNER_PAD,
+    ) * scale
+}
+
+/// The segment rects of an icon choice toggle drawn in `rect` with `count`
+/// segments, left to right.
+pub fn icon_choice_segments(rect: Rect, count: usize) -> Vec<Rect> {
+    let scale = rect.height() / (ICON_SEGMENT_H + 2.0 * INNER_PAD);
+    let pad = INNER_PAD * scale;
+    let seg_w = (rect.width() - 2.0 * pad) / count.max(1) as f32;
+    (0..count)
+        .map(|index| {
+            Rect::from_min_size(
+                Pos2::new(rect.left() + pad + seg_w * index as f32, rect.top() + pad),
+                Vec2::new(seg_w, rect.height() - 2.0 * pad),
+            )
+        })
+        .collect()
+}
+
+/// [`choice_toggle`] with icons in place of words, drawn in `rect` (size it
+/// with [`icon_choice_toggle_size`]; the scale is `rect`'s height over 24).
+/// Same track, chip, inks, focus ring and keys as the word form; each
+/// segment names itself with its hover hint, which goes through the app-wide
+/// tooltip switch. The response is `changed()` on the frame the value changed.
+pub fn icon_choice_toggle<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    rect: Rect,
+    id: egui::Id,
+    current: &mut T,
+    options: &[IconChoice<'_, T>],
+) -> Response {
+    use crate::tooltips::ResponseTooltipExt as _;
+    let enabled = ui.is_enabled();
+    let colors = choice_colors(ui);
+    let scale = rect.height() / (ICON_SEGMENT_H + 2.0 * INNER_PAD);
+    let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
+    let mut response = ui.interact(rect, id, Sense::hover());
+    let painter = ui.painter().clone();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same((5.0 * scale).round() as u8),
+        fade(colors.track),
+    );
+    let chip_radius = CornerRadius::same((4.0 * scale).round() as u8);
+    let mut chosen = None;
+    for (index, (seg_rect, option)) in icon_choice_segments(rect, options.len())
+        .into_iter()
+        .zip(options)
+        .enumerate()
+    {
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let seg = ui.interact(seg_rect, id.with(("choice_segment", index)), sense);
+        let selected = option.value == *current;
+        seg.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, option.hint));
+        let seg = seg.hover_hint(option.hint);
+        if enabled && seg.clicked() {
+            chosen = Some(option.value.clone());
+        }
+        if selected {
+            painter.rect_filled(seg_rect, chip_radius, fade(colors.chip));
+            if colors.chip_stroke.width > 0.0 {
+                painter.rect_stroke(
+                    seg_rect,
+                    chip_radius,
+                    colors.chip_stroke,
+                    StrokeKind::Inside,
+                );
+            }
+        }
+        let ink = if selected {
+            colors.chosen_ink
+        } else if enabled && seg.hovered() {
+            colors.hover_ink
+        } else {
+            colors.idle_ink
+        };
+        let icon = Rect::from_center_size(seg_rect.center(), Vec2::splat(ICON_SIDE * scale));
+        (option.icon)(&painter, icon, fade(ink));
+        if enabled && seg.has_focus() {
+            painter.rect_stroke(
+                seg_rect,
+                chip_radius,
+                Stroke::new(1.0, colors.ring),
                 StrokeKind::Inside,
             );
         }
@@ -295,5 +444,80 @@ mod tests {
         }
         assert_eq!(value, 1);
         assert!(changed);
+    }
+
+    /// SDB TASK-488 step 6: two icon segments are 56 x 24, the chosen one on
+    /// the theme's blue chip, and a click on the other picks it.
+    #[test]
+    fn icon_segments_are_56_wide_and_a_click_picks_one() {
+        assert_eq!(icon_choice_toggle_size(2, 1.0), Vec2::new(56.0, 24.0));
+        let rect = Rect::from_min_size(Pos2::new(20.0, 10.0), icon_choice_toggle_size(2, 1.25));
+        let segments = icon_choice_segments(rect, 2);
+        assert!((segments[0].width() - 32.5).abs() < 1e-3);
+        assert!((segments[1].right() - (rect.right() - 2.5)).abs() < 1e-3);
+
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut value = 0u8;
+        let run = |value: &mut u8, events: Vec<egui::Event>| {
+            let mut changed = false;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 100.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let paint = |p: &egui::Painter, r: Rect, c: Color32| {
+                        p.rect_filled(r, 0.0, c);
+                    };
+                    changed = icon_choice_toggle(
+                        ui,
+                        rect,
+                        egui::Id::unique("icon_toggle_test"),
+                        value,
+                        &[
+                            IconChoice {
+                                value: 0u8,
+                                hint: "A",
+                                icon: &paint,
+                            },
+                            IconChoice {
+                                value: 1u8,
+                                hint: "B",
+                                icon: &paint,
+                            },
+                        ],
+                    )
+                    .changed();
+                },
+            );
+            let blue = crate::interface_tokens::InterfaceColors::DARK.pill_active;
+            let chip = out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == blue => Some(r.rect),
+                _ => None,
+            });
+            out.drop_without_applying_deltas();
+            (changed, chip)
+        };
+        let (_, chip) = run(&mut value, vec![]);
+        assert_eq!(chip, Some(segments[0]));
+        let at = segments[1].center();
+        run(&mut value, vec![egui::Event::PointerMoved(at)]);
+        let mut changed = false;
+        for pressed in [true, false] {
+            changed |= run(
+                &mut value,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            )
+            .0;
+        }
+        assert!(changed && value == 1);
+        assert_eq!(run(&mut value, vec![]).1, Some(segments[1]));
     }
 }

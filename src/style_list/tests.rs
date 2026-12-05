@@ -147,8 +147,17 @@ fn clicking_each_icon_switches_mode() {
     assert_eq!(*mode.borrow(), StyleListMode::List);
 }
 
+/// SDB TASK-488 step 6 (Chris, 2026-12-05, option A): the switch is the
+/// choice toggle look. The chosen icon is strong text on THE BLUE chip, the
+/// other the label grey.
 #[test]
-fn only_the_active_icon_carries_the_state_colour() {
+fn the_chosen_icon_sits_on_the_blue_chip_in_the_choice_toggle_look() {
+    let dark = crate::interface_tokens::InterfaceColors::DARK;
+    let chip_under = |out: &egui::FullOutput, rect: Rect| {
+        out.shapes.iter().any(|c| {
+            matches!(&c.shape, egui::Shape::Rect(r) if r.rect == rect && r.fill == dark.pill_active)
+        })
+    };
     let mode = RefCell::new(StyleListMode::List);
     let mut h = Harness::new();
     let mut show = |ui: &mut egui::Ui| show_switch(ui, &mode);
@@ -157,22 +166,24 @@ fn only_the_active_icon_carries_the_state_colour() {
     let out = h.frame(Vec::new(), &mut show);
     assert!(glyph_colors(&out, list)
         .iter()
-        .all(|c| *c == palette::PRIMARY));
+        .all(|c| *c == dark.text_strong));
     assert!(!glyph_colors(&out, list).is_empty());
     assert!(glyph_colors(&out, thumbs)
         .iter()
-        .all(|c| *c == palette::MUTED));
+        .all(|c| *c == dark.text_label));
     assert!(!glyph_colors(&out, thumbs).is_empty());
+    assert!(chip_under(&out, list) && !chip_under(&out, thumbs));
 
     *mode.borrow_mut() = StyleListMode::Thumbnails;
     h.frame(vec![Event::PointerMoved(Pos2::new(5.0, 5.0))], &mut show);
     let out = h.frame(Vec::new(), &mut show);
     assert!(glyph_colors(&out, list)
         .iter()
-        .all(|c| *c == palette::MUTED));
+        .all(|c| *c == dark.text_label));
     assert!(glyph_colors(&out, thumbs)
         .iter()
-        .all(|c| *c == palette::PRIMARY));
+        .all(|c| *c == dark.text_strong));
+    assert!(chip_under(&out, thumbs) && !chip_under(&out, list));
 }
 
 #[test]
@@ -195,21 +206,23 @@ fn icons_show_list_and_thumbnails_tooltips() {
     }
 }
 
+/// 56 x 24 in all (two 26 x 20 segments inside a 2 pt pad), packed in the
+/// top right of its area.
 #[test]
-fn buttons_are_icon_sized_and_right_aligned() {
+fn the_switch_is_56_wide_and_right_aligned() {
     let sk = SketchFrame::fit(
         Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0)),
         Vec2::new(900.0, 700.0),
     );
     let area = sk.rect(600.0, 40.0, 150.0, 20.0);
     let [list, thumbs] = view_mode_switch_rects(&sk, area);
-    assert_eq!(thumbs.right(), area.right());
-    assert!(list.right() < thumbs.left());
-    assert!(
-        (16.0..=20.0).contains(&thumbs.width()),
-        "{}",
-        thumbs.width()
-    );
+    let pad = sk.len(2.0);
+    assert!((thumbs.right() + pad - area.right()).abs() < 1e-3);
+    assert!((list.top() - pad - area.top()).abs() < 1e-3);
+    assert!((list.right() - thumbs.left()).abs() < 1e-3);
+    assert!((thumbs.right() - list.left() + 2.0 * pad - sk.len(56.0)).abs() < 1e-3);
+    assert!((thumbs.width() - sk.len(26.0)).abs() < 1e-3);
+    assert!((thumbs.height() - sk.len(20.0)).abs() < 1e-3);
 }
 
 // ---- The list ---------------------------------------------------------------

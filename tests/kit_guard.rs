@@ -64,7 +64,7 @@ const RULES: &[Rule] = &[
             ("mini_ribbon.rs", 1, FOLLOW_UP_HOVER),
             ("search.rs", 2, FOLLOW_UP_HOVER),
             ("sketch.rs", 3, FOLLOW_UP_HOVER),
-            ("style_list.rs", 3, FOLLOW_UP_HOVER),
+            ("style_list.rs", 2, FOLLOW_UP_HOVER),
         ],
     },
     Rule {
@@ -121,6 +121,26 @@ const RULES: &[Rule] = &[
                 "navigation.rs",
                 1,
                 "step 14: `paint_guides` draws square corners; the one nav uses `tree_branches`",
+            ),
+        ],
+    },
+    Rule {
+        name: "view switch",
+        use_instead: "`style_list::view_mode_switch` (or `view_mode_switch_at`)",
+        needles: &[
+            concat!("fn", "two_position_toggle("),
+            concat!("fn", "draw_folder_tabs("),
+            concat!("fn", "view_mode_dropdown("),
+            concat!("fn", "paint_view_mode_glyph("),
+            concat!("\"List\",", "\"Thumbnails\""),
+            concat!("\"Thumbnails", "\")"),
+        ],
+        allowed: &[
+            ("style_list.rs", 1, "stays: the owner paints the two glyphs"),
+            (
+                "sketch.rs",
+                2,
+                "stays until removed: the deprecated `view_mode_dropdown`, no callers",
             ),
         ],
     },
@@ -201,6 +221,8 @@ fn kit_files() -> Vec<(String, String)> {
     files.sort();
     files
         .into_iter()
+        // A `tests.rs` is a `#[cfg(test)] mod tests;` file: test code only.
+        .filter(|path| path.file_name().is_none_or(|name| name != "tests.rs"))
         .map(|path| {
             let name = path
                 .strip_prefix(&src)

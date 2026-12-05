@@ -15,7 +15,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 | Module | Main parts | What it's for | SDB rule |
 |---|---|---|---|
 | `off_on_switch` | `switch`, `setting_switch`, `knob_switch`, `paint_knob_switch`, `position_switch` | The one on/off control for a setting: `switch` for a `bool` (the row names it), `setting_switch` with its name on the left, `knob_switch` for a mixed state. Off, on, mixed, hover, focus, and disabled. `position_switch`: a pill with one stop per setting (SDB's title-bar Menu and Help switches). | "An on/off setting" |
-| `choice_toggle` | `choice_toggle` | A small set of mutually exclusive options as one track, the chosen option raised. | None yet (SDB guard: `choice_toggle_guard`) |
+| `choice_toggle` | `choice_toggle`, `icon_choice_toggle` (icon segments with hover hints, 56 x 24 for two) | A small set of mutually exclusive options as one track, the chosen option raised. | None yet (SDB guard: `choice_toggle_guard`) |
 | `dropdown` | `Dropdown`, `DropdownOption`, `DropdownResponse` | The one dropdown for picking a value: headings, lazy options, thumbnails, type-ahead. | None yet (SDB guard: no stock `ComboBox`) |
 | `font_picker` | `FontPicker`, `FontChoice` | A dropdown of typefaces, each drawn in its own face, recent ones first. | None |
 | `search` | `render_field`, `match_ranges`, `marked_job`, `paint_row_band` | The search field, and the highlight on matched text in long lists. | None |
@@ -27,7 +27,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 | Module | Main parts | What it's for | SDB rule |
 |---|---|---|---|
 | `form` | `row`, `row_with`, `row_with_accent`, `FormMetrics` | One label column and one value column for flow-layout panels. | "A label + value row in a flow-layout panel" |
-| `style_list` | `ListRow`, `ListEvent`, `view_mode_switch`, rename helpers | A manager's style list: rename in place, right-click menu, List / Thumbnails switch, footer. | None yet |
+| `style_list` | `ListRow`, `ListEvent`, `view_mode_switch`, `view_mode_switch_at`, rename helpers | A manager's style list: rename in place, right-click menu, the one List / Thumbnails switch (the icon choice toggle), footer. | Kit guard rule "view switch"; SDB `every_window_guard` |
 | `virtual_list` | `show`, `show_inline` | Draws only the visible rows of a long list, rows of any height. | None |
 | `list_nav` | `NavKeys`, `consume_keys`, `apply` | Arrow, Page, Home, and End keys moving a highlight through a list. | None |
 | `selection` | `click`, `PlainClick` | How a click, Ctrl+click, or Shift+click changes a set of selected rows. | None |
@@ -68,7 +68,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 
 ### Possible Duplicates (Listed, Not Changed)
 
-1. **`sketch::style_list` and `sketch::view_mode_dropdown` vs `style_list`.** Two style lists and two List / Thumbnails switches (a pulldown in `sketch`, an icon switch in `style_list`). Audit S11 asks for one view switch.
+1. **`sketch::style_list` vs `style_list`.** Two style lists. The two List / Thumbnails switches are one since SDB TASK-488 step 6: `style_list::view_mode_switch`; `sketch::view_mode_dropdown` is deprecated, with no callers.
 2. **`sketch::sketch_checkbox`.** A kit-drawn check box. Fine for picking items from a list, never for a setting (use `off_on_switch`); SDB's on/off guard counts each use.
 3. **`navigation`'s tree guides vs `tree_branches`.** `navigation` draws its parent-to-child guides as square corners (`paint_guides`), the look Chris replaced with the rounded `tree_branches` bend (TASK-490).
 4. **`navigation::render_tree` vs `settings::render_nav`.** Two tree navigators in the kit; SDB adds a third (`settings_nav`). Inventory step 14 makes one.
