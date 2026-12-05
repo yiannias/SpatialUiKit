@@ -474,9 +474,22 @@ pub fn position_switch(
 
     let shown = chosen.unwrap_or(current);
     let visuals = ui.visuals();
-    let edge = visuals.weak_text_color();
+    // The track and edge are the on/off switch's own off colours (S1,
+    // `switch_off_track` / `switch_off_edge`; SDB TASK-488 step 5b), so every
+    // knob-in-a-track switch reads as one family; the knob is their
+    // `switch_knob` too, so a light theme's grey track keeps a white knob. The
+    // platform light look has no tokens and keeps the button fill, weak text
+    // and strong text.
+    let (track, edge, knob) = match crate::interface_tokens::theme_colors(ui) {
+        Some(c) => (c.switch_off_track, c.switch_off_edge, c.switch_knob),
+        None => (
+            visuals.widgets.inactive.bg_fill,
+            visuals.weak_text_color(),
+            visuals.strong_text_color(),
+        ),
+    };
     let painter = ui.painter();
-    painter.rect_filled(rect, rect.height() / 2.0, visuals.widgets.inactive.bg_fill);
+    painter.rect_filled(rect, rect.height() / 2.0, track);
     painter.rect_stroke(
         rect,
         rect.height() / 2.0,
@@ -486,7 +499,7 @@ pub fn position_switch(
     for index in 0..positions {
         let at = egui::pos2(position_stop_x(rect, index, positions), rect.center().y);
         if index == shown {
-            painter.circle_filled(at, 8.0 * scale, visuals.strong_text_color());
+            painter.circle_filled(at, 8.0 * scale, knob);
             if glyph == PositionGlyph::Lines {
                 for dy in [-2.5, 0.0, 2.5] {
                     painter.line_segment(
@@ -494,7 +507,7 @@ pub fn position_switch(
                             egui::pos2(at.x - 3.5 * scale, at.y + dy * scale),
                             egui::pos2(at.x + 3.5 * scale, at.y + dy * scale),
                         ],
-                        egui::Stroke::new(0.8 * scale, visuals.widgets.inactive.bg_fill),
+                        egui::Stroke::new(0.8 * scale, track),
                     );
                 }
             } else if let PositionGlyph::Text(glyph) = glyph {
@@ -503,7 +516,7 @@ pub fn position_switch(
                     egui::Align2::CENTER_CENTER,
                     glyph,
                     egui::FontId::proportional(12.0 * scale),
-                    visuals.widgets.inactive.bg_fill,
+                    track,
                 );
             }
         } else {
@@ -845,6 +858,99 @@ mod position_switch_tests {
         assert_eq!(frame(vec![key(egui::Key::ArrowLeft)], 1), Some(0));
         assert_eq!(frame(vec![key(egui::Key::ArrowLeft)], 0), None);
         assert_eq!(frame(vec![key(egui::Key::ArrowRight)], 2), None);
+    }
+
+    /// SDB TASK-488 step 5b: with theme tokens the track and the knob's
+    /// lines are `switch_off_track`, and the edge and stop dots are
+    /// `switch_off_edge`, and the knob is `switch_knob`; the platform light look
+    /// (no tokens) keeps the button fill, weak text and strong text.
+    #[test]
+    fn the_track_and_edge_are_the_switch_off_colours() {
+        let stops = [
+            PositionStop {
+                title: "a",
+                detail: "a",
+            },
+            PositionStop {
+                title: "b",
+                detail: "b",
+            },
+        ];
+        let paint =
+            |visuals: egui::Visuals,
+             published: Option<crate::interface_tokens::InterfaceColors>| {
+                let ctx = egui::Context::default();
+                ctx.set_visuals(visuals);
+                crate::interface_tokens::set_interface_colors(&ctx, published);
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    position_switch(
+                        ui,
+                        rect(2),
+                        egui::Id::unique("track_test"),
+                        0,
+                        &stops,
+                        PositionGlyph::Lines,
+                    );
+                });
+                let mut rects = Vec::new();
+                let mut dots = Vec::new();
+                let mut lines = Vec::new();
+                let mut knobs = Vec::new();
+                for clipped in &out.shapes {
+                    match &clipped.shape {
+                        egui::Shape::Rect(r) => rects.push((r.fill, r.stroke.color)),
+                        egui::Shape::Circle(c) if c.radius < 3.0 => dots.push(c.fill),
+                        egui::Shape::Circle(c) => knobs.push(c.fill),
+                        egui::Shape::LineSegment { stroke, .. } => lines.push(stroke.color),
+                        _ => {}
+                    }
+                }
+                out.drop_without_applying_deltas();
+                (rects, dots, lines, knobs)
+            };
+        let fill_and_edge = |rects: &[(Color32, Color32)]| {
+            let fill = rects
+                .iter()
+                .find(|r| r.0 != Color32::TRANSPARENT)
+                .unwrap()
+                .0;
+            let edge = rects
+                .iter()
+                .find(|r| r.0 == Color32::TRANSPARENT)
+                .unwrap()
+                .1;
+            (fill, edge)
+        };
+
+        let dark = crate::interface_tokens::InterfaceColors::DARK;
+        let (rects, dots, lines, knobs) = paint(egui::Visuals::dark(), None);
+        assert_eq!(knobs, vec![dark.switch_knob]);
+        assert_eq!(
+            fill_and_edge(&rects),
+            (dark.switch_off_track, dark.switch_off_edge)
+        );
+        assert_eq!(dots, vec![dark.switch_off_edge]);
+        assert_eq!(lines, vec![dark.switch_off_track; 3]);
+
+        let light = egui::Visuals::light();
+        // A light theme with tokens: its knob is the white `switch_knob`, not
+        // the theme's black strong text.
+        let (rects, _, _, knobs) = paint(light.clone(), Some(dark));
+        assert_eq!(
+            fill_and_edge(&rects),
+            (dark.switch_off_track, dark.switch_off_edge)
+        );
+        assert_eq!(knobs, vec![dark.switch_knob]);
+        assert_ne!(dark.switch_knob, light.strong_text_color());
+
+        let (rects, dots, lines, knobs) = paint(light.clone(), None);
+        assert_eq!(knobs, vec![light.strong_text_color()]);
+        assert_eq!(
+            fill_and_edge(&rects),
+            (light.widgets.inactive.bg_fill, light.weak_text_color())
+        );
+        assert_eq!(dots, vec![light.weak_text_color()]);
+        assert_eq!(lines, vec![light.widgets.inactive.bg_fill; 3]);
     }
 
     /// SDB TASK-485: the whole control scales together. Pre-change sizes were
