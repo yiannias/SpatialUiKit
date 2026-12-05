@@ -52,6 +52,11 @@ const RULES: &[Rule] = &[
         ],
         allowed: &[
             ("tooltips.rs", 4, "stays: the owner"),
+            (
+                "off_on_switch.rs",
+                1,
+                "stays: the position switch's own card names it; a switch that sets the                  help level must not hide behind the tooltip switch",
+            ),
             ("command_status_panel.rs", 2, FOLLOW_UP_HOVER),
             ("dropdown.rs", 3, FOLLOW_UP_HOVER),
             ("font_picker.rs", 1, FOLLOW_UP_HOVER),
@@ -97,8 +102,9 @@ const RULES: &[Rule] = &[
         needles: &[
             concat!("fn", "paint_toggle"),
             concat!("fn", "toggle_switch"),
+            concat!("fn", "position_switch("),
         ],
-        allowed: &[],
+        allowed: &[("off_on_switch.rs", 1, "stays: the owner")],
     },
     Rule {
         name: "tree branch",

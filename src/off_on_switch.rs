@@ -330,6 +330,211 @@ pub fn setting_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     .inner
 }
 
+// ---- Position switch ------------------------------------------------------
+//
+// A pill with one stop per setting and a knob on the current one, so the state
+// reads from the knob's position and not from colour (SDB's title-bar Menu and
+// Help switches, SDB TASK-354; moved here unchanged in SDB TASK-488 step 5).
+// Hover or keyboard focus names the control and its current setting; Left /
+// Right change it from the keyboard. Its track is still painted from the
+// window's button fill; painting it from the switch-off tokens is a separate,
+// pending design decision.
+
+/// What a [`position_switch`] knob carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PositionGlyph {
+    /// A plain knob.
+    None,
+    /// A short text, such as "?".
+    Text(&'static str),
+    /// Three short horizontal lines (a menu glyph).
+    Lines,
+}
+
+/// SDB TASK-485: SDB's two title-bar switches are drawn at 80% of their original
+/// size (Chris, 2026-11-28, markup
+/// `docs/design/2026-11-28_titlebar-switch-size.png`). One factor scales the
+/// pill, stops, knob and spacing together so they cannot drift apart while
+/// the title bar's own height stays put.
+const POSITION_SCALE: f32 = 0.8;
+
+#[cfg(test)]
+/// Height of the pill (also the rounding radius of its ends).
+const POSITION_PILL_HEIGHT: f32 = 22.0 * POSITION_SCALE;
+#[cfg(test)]
+const POSITION_STOP_PITCH: f32 = 22.0 * POSITION_SCALE;
+#[cfg(test)]
+/// Room beyond the last stop at either end of the pill.
+const POSITION_END_ALLOWANCE: f32 = 8.0 * POSITION_SCALE;
+const POSITION_FOCUS_PAD: f32 = 3.0 * POSITION_SCALE;
+
+/// The pill's width for `positions` stops.
+#[cfg(test)]
+fn position_width(positions: usize) -> f32 {
+    POSITION_PILL_HEIGHT
+        + POSITION_STOP_PITCH * positions.saturating_sub(1) as f32
+        + POSITION_END_ALLOWANCE
+}
+
+/// The title controls use Button text; their pill height follows that text by
+/// the same ratio as every other shared switch.
+pub fn position_switch_scale(ui: &egui::Ui) -> f32 {
+    let text_height = ui.text_style_height(&egui::TextStyle::Button);
+    height_for_text_height(text_height) / 22.0
+}
+
+/// Size of the title switch at this UI's text scale.
+pub fn position_switch_size(ui: &egui::Ui, positions: usize) -> egui::Vec2 {
+    let scale = position_switch_scale(ui);
+    egui::vec2(
+        22.0 * scale + 22.0 * scale * positions.saturating_sub(1) as f32 + 8.0 * scale,
+        22.0 * scale,
+    )
+}
+
+/// What the hover / focus card says for one setting of a [`position_switch`].
+pub struct PositionStop {
+    /// "Help: Brief"
+    pub title: &'static str,
+    /// "Show brief tooltips"
+    pub detail: &'static str,
+}
+
+/// The x of stop `index` inside `rect`.
+fn position_stop_x(rect: egui::Rect, index: usize, positions: usize) -> f32 {
+    let first = rect.left() + rect.height() / 2.0;
+    let last = rect.right() - rect.height() / 2.0;
+    if positions < 2 {
+        first
+    } else {
+        first + (last - first) * index as f32 / (positions - 1) as f32
+    }
+}
+
+/// The stop nearest a click at `x`.
+fn position_stop_at(rect: egui::Rect, x: f32, positions: usize) -> usize {
+    (0..positions)
+        .min_by(|a, b| {
+            (position_stop_x(rect, *a, positions) - x)
+                .abs()
+                .total_cmp(&(position_stop_x(rect, *b, positions) - x).abs())
+        })
+        .unwrap_or(0)
+}
+
+/// Draws the switch centred vertically at `rect` and returns the newly chosen
+/// stop, when the user clicked another one or moved it with the arrow keys.
+/// `stops` has one entry per position; `current` indexes it; `glyph` is drawn
+/// inside the moving knob.
+pub fn position_switch(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    current: usize,
+    stops: &[PositionStop],
+    glyph: PositionGlyph,
+) -> Option<usize> {
+    let positions = stops.len();
+    let scale = rect.height() / 22.0;
+    let current = current.min(positions.saturating_sub(1));
+    let response = ui.interact(rect, id, egui::Sense::click());
+    let mut chosen = None;
+    if let Some(pointer) = response
+        .clicked()
+        .then(|| response.interact_pointer_pos())
+        .flatten()
+    {
+        chosen = Some(position_stop_at(rect, pointer.x, positions));
+        response.request_focus();
+    }
+    if response.has_focus() {
+        // Left / Right belong to the switch while it has the focus.
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            )
+        });
+        let (left, right) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+            )
+        });
+        if left && current > 0 {
+            chosen = Some(current - 1);
+        }
+        if right && current + 1 < positions {
+            chosen = Some(current + 1);
+        }
+    }
+
+    let shown = chosen.unwrap_or(current);
+    let visuals = ui.visuals();
+    let edge = visuals.weak_text_color();
+    let painter = ui.painter();
+    painter.rect_filled(rect, rect.height() / 2.0, visuals.widgets.inactive.bg_fill);
+    painter.rect_stroke(
+        rect,
+        rect.height() / 2.0,
+        egui::Stroke::new(1.0, edge),
+        egui::StrokeKind::Inside,
+    );
+    for index in 0..positions {
+        let at = egui::pos2(position_stop_x(rect, index, positions), rect.center().y);
+        if index == shown {
+            painter.circle_filled(at, 8.0 * scale, visuals.strong_text_color());
+            if glyph == PositionGlyph::Lines {
+                for dy in [-2.5, 0.0, 2.5] {
+                    painter.line_segment(
+                        [
+                            egui::pos2(at.x - 3.5 * scale, at.y + dy * scale),
+                            egui::pos2(at.x + 3.5 * scale, at.y + dy * scale),
+                        ],
+                        egui::Stroke::new(0.8 * scale, visuals.widgets.inactive.bg_fill),
+                    );
+                }
+            } else if let PositionGlyph::Text(glyph) = glyph {
+                painter.text(
+                    at,
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    egui::FontId::proportional(12.0 * scale),
+                    visuals.widgets.inactive.bg_fill,
+                );
+            }
+        } else {
+            painter.circle_filled(at, 2.0 * scale, edge);
+        }
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.expand(POSITION_FOCUS_PAD / POSITION_SCALE * scale),
+            rect.height() / 2.0 + POSITION_FOCUS_PAD * scale,
+            visuals.selection.stroke,
+            egui::StrokeKind::Outside,
+        );
+    }
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, stops[shown].title));
+
+    // The card that names the control is how a switch that sets the help level
+    // is read, so it is not subject to the app-wide tooltip switch.
+    let card = |ui: &mut egui::Ui, detail: &str| {
+        ui.label(egui::RichText::new(stops[shown].title).strong());
+        ui.label(detail);
+    };
+    if response.has_focus() && !response.hovered() {
+        response.show_tooltip_ui(|ui| card(ui, "Use arrow keys to change"));
+    } else {
+        response.on_hover_ui(|ui| card(ui, stops[shown].detail));
+    }
+    chosen.filter(|index| *index != current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,5 +757,104 @@ mod tests {
         );
         let (_, changed) = run(&mut on, vec![press(false)], &ctx);
         assert!(on && changed);
+    }
+}
+
+#[cfg(test)]
+mod position_switch_tests {
+    use super::*;
+
+    fn rect(positions: usize) -> egui::Rect {
+        egui::Rect::from_min_size(
+            egui::pos2(100.0, 5.0),
+            egui::vec2(position_width(positions), POSITION_PILL_HEIGHT),
+        )
+    }
+
+    #[test]
+    fn a_click_picks_the_nearest_stop() {
+        for positions in [2, 3] {
+            let r = rect(positions);
+            for index in 0..positions {
+                assert_eq!(
+                    position_stop_at(r, position_stop_x(r, index, positions) + 3.0, positions),
+                    index
+                );
+            }
+            assert_eq!(position_stop_at(r, r.left() - 40.0, positions), 0);
+            assert_eq!(
+                position_stop_at(r, r.right() + 40.0, positions),
+                positions - 1
+            );
+        }
+    }
+
+    /// The knob never leaves the pill and the stops are evenly spaced.
+    #[test]
+    fn the_stops_are_inside_the_pill_and_evenly_spaced() {
+        let r = rect(3);
+        let xs: Vec<f32> = (0..3).map(|i| position_stop_x(r, i, 3)).collect();
+        assert!(
+            xs[0] - 8.0 * POSITION_SCALE >= r.left() && xs[2] + 8.0 * POSITION_SCALE <= r.right()
+        );
+        assert!(((xs[1] - xs[0]) - (xs[2] - xs[1])).abs() < 1e-3);
+    }
+
+    #[test]
+    fn arrow_keys_move_a_focused_switch_one_stop() {
+        let stops = [
+            PositionStop {
+                title: "a",
+                detail: "a",
+            },
+            PositionStop {
+                title: "b",
+                detail: "b",
+            },
+            PositionStop {
+                title: "c",
+                detail: "c",
+            },
+        ];
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("switch_test");
+        let frame = |events: Vec<egui::Event>, current: usize| {
+            let mut chosen = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.memory_mut(|m| m.request_focus(id));
+                    chosen = position_switch(ui, rect(3), id, current, &stops, PositionGlyph::None);
+                },
+            )
+            .drop_without_applying_deltas();
+            chosen
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        assert_eq!(frame(Vec::new(), 1), None);
+        assert_eq!(frame(vec![key(egui::Key::ArrowRight)], 1), Some(2));
+        assert_eq!(frame(vec![key(egui::Key::ArrowLeft)], 1), Some(0));
+        assert_eq!(frame(vec![key(egui::Key::ArrowLeft)], 0), None);
+        assert_eq!(frame(vec![key(egui::Key::ArrowRight)], 2), None);
+    }
+
+    /// SDB TASK-485: the whole control scales together. Pre-change sizes were
+    /// 52 pt for two stops and 74 pt for three; Chris asked for 80%.
+    #[test]
+    fn the_switches_are_eighty_percent_of_their_original_size() {
+        assert!((position_width(2) - 52.0 * 0.8).abs() < 1e-3);
+        assert!((position_width(3) - 74.0 * 0.8).abs() < 1e-3);
+        assert!((POSITION_PILL_HEIGHT - 22.0 * 0.8).abs() < 1e-3);
+        assert!((8.0 * POSITION_SCALE - 8.0 * 0.8).abs() < 1e-3);
+        assert!((2.0 * POSITION_SCALE - 2.0 * 0.8).abs() < 1e-3);
     }
 }

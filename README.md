@@ -14,7 +14,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 
 | Module | Main parts | What it's for | SDB rule |
 |---|---|---|---|
-| `off_on_switch` | `switch`, `setting_switch`, `knob_switch`, `paint_knob_switch` | The one on/off control for a setting: `switch` for a `bool` (the row names it), `setting_switch` with its name on the left, `knob_switch` for a mixed state. Off, on, mixed, hover, focus, and disabled. | "An on/off setting" |
+| `off_on_switch` | `switch`, `setting_switch`, `knob_switch`, `paint_knob_switch`, `position_switch` | The one on/off control for a setting: `switch` for a `bool` (the row names it), `setting_switch` with its name on the left, `knob_switch` for a mixed state. Off, on, mixed, hover, focus, and disabled. `position_switch`: a pill with one stop per setting (SDB's title-bar Menu and Help switches). | "An on/off setting" |
 | `choice_toggle` | `choice_toggle` | A small set of mutually exclusive options as one track, the chosen option raised. | None yet (SDB guard: `choice_toggle_guard`) |
 | `dropdown` | `Dropdown`, `DropdownOption`, `DropdownResponse` | The one dropdown for picking a value: headings, lazy options, thumbnails, type-ahead. | None yet (SDB guard: no stock `ComboBox`) |
 | `font_picker` | `FontPicker`, `FontChoice` | A dropdown of typefaces, each drawn in its own face, recent ones first. | None |
