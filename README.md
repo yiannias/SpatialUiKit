@@ -42,6 +42,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 | Module | Main parts | What it's for | SDB rule |
 |---|---|---|---|
 | `window_chrome` | `ThemedWindow` | An in-app window drawn from the theme's window tokens, with keyboard resize. | None (SDB's "An in-app dialog" row points to its own `window_confirm` until inventory step 12) |
+| `layers` | `Layer`, `Layer::order`, `default_window_order` | Which egui order a floating surface draws in, by its role (backdrop, floating, drag feedback, modal, cursor overlay, guide highlight). | "Which layer a floating surface draws in" |
 | `modal` | `modal_scrim` | The dimmed, input-blocking cover over a window while its child window is open. | None |
 | `popup` | `dismissal`, `restore_focus`, `finish`, `CloseReason` | When a popup closes (click outside, Escape) and where focus goes after. | None |
 | `menu` | `MenuNode`, `render_menu_bar`, `title_menu`, `MenuHost` | Declarative menu tree and the title-bar menus. | None yet (SDB's menu rows move here in inventory step 15) |
