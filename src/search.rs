@@ -116,6 +116,25 @@ fn paint_search_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) 
     crate::glyphs::magnifier(painter, rect, color);
 }
 
+/// The body font's row height, and how far below the row's middle its
+/// capitals' middle sits (points), from the font's own "H" glyph.
+fn cap_metrics(ui: &Ui, font: &FontId) -> (f32, f32) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap("H".to_owned(), font.clone(), Color32::PLACEHOLDER);
+    let row_height = galley.size().y;
+    let drop = galley
+        .rows
+        .first()
+        .and_then(|row| row.glyphs.first().map(|glyph| (row, glyph)))
+        .map_or(0.0, |(row, glyph)| {
+            let cap_middle =
+                row.pos.y + glyph.pos.y + glyph.uv_rect.offset.y + glyph.uv_rect.size.y / 2.0;
+            cap_middle - row_height / 2.0
+        });
+    (row_height, drop)
+}
+
 /// A step button's chevron, painted over its (empty) button: dimmed when it
 /// cannot step.
 fn step_chevron(ui: &egui::Ui, response: &egui::Response, enabled: bool, dir: crate::glyphs::Dir) {
@@ -179,7 +198,14 @@ pub fn render_field(
     let icon_size = 15.0;
     let (icon_rect, _) =
         inner.allocate_exact_size(egui::vec2(icon_size, icon_size), egui::Sense::hover());
-    paint_search_icon(inner.painter(), icon_rect, weak);
+    paint_search_icon(
+        inner.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(icon_rect.center().x, rect.center().y),
+            icon_rect.size(),
+        ),
+        weak,
+    );
 
     let counter = if active { options.count.label() } else { None };
     let counter_width = counter
@@ -206,10 +232,25 @@ pub fn render_field(
         };
     let icon_gap = inner.spacing().item_spacing.x;
     let text_width = (inner.available_width() - controls_width - icon_gap).max(24.0);
-    let text = inner.add_sized(
-        egui::vec2(text_width, height - 6.0),
+    // The text box is exactly one row of the body font, centred on the
+    // field: a box sized from the field (once `height - 6`) let a larger
+    // text size overflow downwards, so the placeholder sat low (TASK-488.10,
+    // Chris 2026-12-03).
+    let font = egui::TextStyle::Body.resolve(inner.style());
+    let (row_height, cap_drop) = cap_metrics(&inner, &font);
+    // At least the text box's own minimum height, so egui centres the row in
+    // it rather than growing it downwards; then lifted so the capitals, not
+    // the row, sit on the field's centre.
+    let box_height = row_height.max(inner.spacing().interact_size.y);
+    let (slot, _) = inner.allocate_exact_size(egui::vec2(text_width, height), egui::Sense::hover());
+    let text = inner.put(
+        egui::Rect::from_center_size(
+            egui::pos2(slot.center().x, rect.center().y - cap_drop),
+            egui::vec2(text_width, box_height),
+        ),
         egui::TextEdit::singleline(query)
             .hint_text(options.hint)
+            .font(font)
             .desired_width(text_width)
             .margin(egui::Margin::ZERO)
             .frame(egui::Frame::NONE)

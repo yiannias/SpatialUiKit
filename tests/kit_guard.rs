@@ -146,6 +146,24 @@ const RULES: &[Rule] = &[
         ],
     },
     Rule {
+        name: "search field",
+        use_instead: "`search::render_field`",
+        needles: &[
+            concat!("hint_text(\"Search", ""),
+            concat!("hint_text(format!(\"Search", ""),
+            concat!("glyphs::", "magnifier("),
+            concat!("fn", "paint_search_icon("),
+        ],
+        allowed: &[
+            ("search.rs", 2, "stays: the owner paints the magnifier"),
+            (
+                "font_picker.rs",
+                1,
+                "follow-up: the font list's type-to-filter row inside its popup (no icon)",
+            ),
+        ],
+    },
+    Rule {
         name: "footer",
         use_instead: "the shared footer (`style_list` footer, SDB `footer_bar`)",
         needles: &[
