@@ -6,6 +6,7 @@
 
 pub mod choice_toggle;
 pub mod command_status_panel;
+pub mod cursor_card;
 pub mod dock;
 pub mod dropdown;
 pub mod font_picker;

@@ -36,8 +36,9 @@ const ALLOWED: &[(&str, usize)] = &[
     ("command_status_panel.rs", 9), // 4 derived; 5 SSP-only defaults (cockpit caps, legacy frame border)
     ("dropdown.rs", 5),             // 4 measuring, opaque fallback
     ("font_picker.rs", 1),          // measuring
-    ("menu.rs", 3),                 // MenuColor (caller-chosen) and measuring
-    ("search.rs", 2),               // black/white ink picked for contrast on a caller colour
+    ("cursor_card.rs", 5), // the card's four fixed colours (it sits on the drawing), 1 measuring
+    ("menu.rs", 3),        // MenuColor (caller-chosen) and measuring
+    ("search.rs", 2),      // black/white ink picked for contrast on a caller colour
     // SSP's default ribbon style (SDB passes its palette's colours instead).
     ("ribbon.rs", 3),
 ];
