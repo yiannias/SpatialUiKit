@@ -8,8 +8,9 @@
 //!
 //! The card sits on the drawing, not on the window, so it looks the same in
 //! every theme (the Coordinator, 2026-12-05): the four colours below, radius
-//! 6, body text 14. Only the aid rows take the theme's highlight (the user's
-//! own interface highlight, mint by default).
+//! 6, body text 14. The aid rows are the Dark mint, unless the app passes the
+//! user's own interface highlight ([`CursorCardStyle::aid_ink`]): a light
+//! scheme's darker highlight is dim on the dark card.
 
 use egui::{Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
@@ -63,6 +64,9 @@ pub struct CursorCardStyle {
     /// From the cursor to the card's top-left corner when it sits at the
     /// lower right.
     pub offset: Vec2,
+    /// The aid rows' colour: the user's own interface highlight when they
+    /// set one; `None` is the Dark mint, whatever the theme.
+    pub aid_ink: Option<Color32>,
 }
 
 impl Default for CursorCardStyle {
@@ -70,6 +74,7 @@ impl Default for CursorCardStyle {
         Self {
             text_scale: 1.0,
             offset: Vec2::new(16.0, 16.0),
+            aid_ink: None,
         }
     }
 }
@@ -151,7 +156,9 @@ pub fn cursor_card(
         Stroke::new(1.0, CURSOR_CARD_EDGE),
         StrokeKind::Inside,
     );
-    let aid_ink = crate::interface_tokens::interface_colors(painter.ctx()).highlight;
+    let aid_ink = style
+        .aid_ink
+        .unwrap_or(crate::interface_tokens::InterfaceColors::DARK.highlight);
     for (index, row) in ordered(rows).into_iter().enumerate() {
         let ink = match row.kind {
             CursorRowKind::Aid => aid_ink,
@@ -253,6 +260,22 @@ mod tests {
         assert_eq!(rows[2].0, "7005.005 mm < -45.0°");
         assert_eq!(rows[2].1, Color32::from_rgb(0xF0, 0xF0, 0xF2));
         assert!(rows[0].2 < rows[1].2 && rows[1].2 < rows[2].2);
+    }
+
+    /// The aid rows are the Dark mint in every theme, or the user's own
+    /// highlight when the app passes one.
+    #[test]
+    fn the_aid_row_is_the_dark_mint_unless_the_user_chose_one() {
+        let own = Color32::from_rgb(0xE0, 0x80, 0x20);
+        let (_, shapes) = paint(
+            &ROWS,
+            Pos2::new(100.0, 100.0),
+            CursorCardStyle {
+                aid_ink: Some(own),
+                ..Default::default()
+            },
+        );
+        assert_eq!(texts(&shapes)[0].1, own);
     }
 
     /// Rows that are off are simply not passed; none at all paints nothing.
