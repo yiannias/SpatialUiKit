@@ -861,3 +861,43 @@ fn wide_samples_paint_beside_the_name_and_rows_stay_clickable() {
     h.settle(2, &mut show);
     assert!(sample.borrow().is_none());
 }
+
+/// The Library Manager's three views (Chris 2026-12-05): 82 x 28, three
+/// 26-wide segments with the extra height, Details' chip under its segment,
+/// and a click on List picks it.
+#[test]
+fn the_three_view_switch_is_82_wide_and_picks_a_view() {
+    let views = [
+        ViewChoice::List,
+        ViewChoice::Thumbnails,
+        ViewChoice::Details,
+    ];
+    let rect = Rect::from_min_size(Pos2::new(100.0, 40.0), Vec2::new(82.0, 28.0));
+    assert_eq!(
+        crate::choice_toggle::icon_choice_toggle_size(3, 1.0).x,
+        82.0
+    );
+    let segments = crate::choice_toggle::icon_choice_segments(rect, 3);
+    assert!((segments[2].width() - 26.0).abs() < 1e-3);
+    assert!((segments[2].height() - 24.0).abs() < 1e-3);
+    let view = RefCell::new(ViewChoice::Details);
+    let mut h = Harness::new();
+    let mut show = |ui: &mut egui::Ui| {
+        view_choice_switch_at(
+            ui,
+            rect,
+            egui::Id::unique("three_view_test"),
+            &mut view.borrow_mut(),
+            &views,
+        );
+    };
+    h.settle(2, &mut show);
+    let out = h.frame(Vec::new(), &mut show);
+    let blue = crate::interface_tokens::InterfaceColors::DARK.pill_active;
+    assert!(out.shapes.iter().any(|c| matches!(
+        &c.shape,
+        egui::Shape::Rect(r) if r.rect == segments[2] && r.fill == blue
+    )));
+    h.click(segments[0].center(), &mut show);
+    assert_eq!(*view.borrow(), ViewChoice::List);
+}

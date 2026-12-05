@@ -235,10 +235,18 @@ pub fn icon_choice_toggle_size(count: usize, scale: f32) -> Vec2 {
     ) * scale
 }
 
+/// The scale of an icon choice toggle drawn in `rect` with `count` segments:
+/// its width over the natural width (26 per segment plus the pad). A rect
+/// taller than the natural 24 (the Library Manager's 28, to line up with the
+/// buttons beside it) keeps the scale and gives the segments the extra height.
+fn icon_choice_scale(rect: Rect, count: usize) -> f32 {
+    rect.width() / icon_choice_toggle_size(count.max(1), 1.0).x
+}
+
 /// The segment rects of an icon choice toggle drawn in `rect` with `count`
 /// segments, left to right.
 pub fn icon_choice_segments(rect: Rect, count: usize) -> Vec<Rect> {
-    let scale = rect.height() / (ICON_SEGMENT_H + 2.0 * INNER_PAD);
+    let scale = icon_choice_scale(rect, count);
     let pad = INNER_PAD * scale;
     let seg_w = (rect.width() - 2.0 * pad) / count.max(1) as f32;
     (0..count)
@@ -252,7 +260,8 @@ pub fn icon_choice_segments(rect: Rect, count: usize) -> Vec<Rect> {
 }
 
 /// [`choice_toggle`] with icons in place of words, drawn in `rect` (size it
-/// with [`icon_choice_toggle_size`]; the scale is `rect`'s height over 24).
+/// with [`icon_choice_toggle_size`]; the scale is `rect`'s width over the
+/// natural width, and a taller rect grows the icons by half the extra).
 /// Same track, chip, inks, focus ring and keys as the word form; each
 /// segment names itself with its hover hint, which goes through the app-wide
 /// tooltip switch. The response is `changed()` on the frame the value changed.
@@ -266,7 +275,7 @@ pub fn icon_choice_toggle<T: PartialEq + Clone>(
     use crate::tooltips::ResponseTooltipExt as _;
     let enabled = ui.is_enabled();
     let colors = choice_colors(ui);
-    let scale = rect.height() / (ICON_SEGMENT_H + 2.0 * INNER_PAD);
+    let scale = icon_choice_scale(rect, options.len());
     let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
     let mut response = ui.interact(rect, id, Sense::hover());
     let painter = ui.painter().clone();
@@ -312,7 +321,11 @@ pub fn icon_choice_toggle<T: PartialEq + Clone>(
         } else {
             colors.idle_ink
         };
-        let icon = Rect::from_center_size(seg_rect.center(), Vec2::splat(ICON_SIDE * scale));
+        let extra = (seg_rect.height() - ICON_SEGMENT_H * scale).max(0.0);
+        let icon = Rect::from_center_size(
+            seg_rect.center(),
+            Vec2::splat(ICON_SIDE * scale + extra / 2.0),
+        );
         (option.icon)(&painter, icon, fade(ink));
         if enabled && seg.has_focus() {
             painter.rect_stroke(

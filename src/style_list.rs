@@ -56,19 +56,52 @@ pub fn view_mode_switch_area(sk: &SketchFrame, frame: Rect) -> Rect {
     )
 }
 
-/// Paints the list glyph (three rules) or the thumbnails glyph (2x2 squares)
-/// in `rect`. Stroke weight ~7% of the icon side, never under a pixel.
-fn paint_view_mode_glyph(painter: &egui::Painter, rect: Rect, mode: StyleListMode, color: Color32) {
+/// A view a list can show: the glyphs and hover hints of the view switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ViewChoice {
+    /// One name per row.
+    List,
+    /// Thumbnail previews.
+    Thumbnails,
+    /// A table: a name and its values on each row.
+    Details,
+}
+
+impl ViewChoice {
+    /// The hover hint (and accessibility label).
+    pub fn hint(self) -> &'static str {
+        match self {
+            ViewChoice::List => "List",
+            ViewChoice::Thumbnails => "Thumbnails",
+            ViewChoice::Details => "Details",
+        }
+    }
+}
+
+impl From<StyleListMode> for ViewChoice {
+    fn from(mode: StyleListMode) -> Self {
+        match mode {
+            StyleListMode::List => ViewChoice::List,
+            StyleListMode::Thumbnails => ViewChoice::Thumbnails,
+        }
+    }
+}
+
+/// Paints a view's glyph in `rect`, in a 100-unit box: List three rules,
+/// Thumbnails 2x2 squares, Details two columns of short rules (Chris
+/// 2026-12-05, icon A). Stroke weight ~7% of the icon side, never under a
+/// pixel.
+pub fn paint_view_glyph(painter: &egui::Painter, rect: Rect, view: ViewChoice, color: Color32) {
     let size = rect.width().min(rect.height());
     let stroke = Stroke::new((size * 0.072).max(1.0), color);
     let at = |x: f32, y: f32| rect.center() + Vec2::new(x - 50.0, y - 50.0) * (size / 100.0);
-    match mode {
-        StyleListMode::List => {
+    match view {
+        ViewChoice::List => {
             for y in [30.0, 50.0, 70.0] {
                 painter.line_segment([at(22.0, y), at(78.0, y)], stroke);
             }
         }
-        StyleListMode::Thumbnails => {
+        ViewChoice::Thumbnails => {
             for (x, y) in [(22.0, 22.0), (54.0, 22.0), (22.0, 54.0), (54.0, 54.0)] {
                 painter.rect_stroke(
                     Rect::from_min_max(at(x, y), at(x + 24.0, y + 24.0)),
@@ -78,7 +111,42 @@ fn paint_view_mode_glyph(painter: &egui::Painter, rect: Rect, mode: StyleListMod
                 );
             }
         }
+        ViewChoice::Details => {
+            for y in [30.0, 50.0, 70.0] {
+                painter.line_segment([at(18.0, y), at(46.0, y)], stroke);
+                painter.line_segment([at(56.0, y), at(82.0, y)], stroke);
+            }
+        }
     }
+}
+
+/// The one view switch with any set of views (the Library Manager's List,
+/// Thumbnails and Details), drawn in `rect`: the kit
+/// [`crate::choice_toggle::icon_choice_toggle`] with [`paint_view_glyph`] and
+/// each view's hint. Size `rect` with
+/// [`crate::choice_toggle::icon_choice_toggle_size`] (82 x 24 for three; a
+/// taller rect, such as 82 x 28, is fine). Returns whether the view changed.
+pub fn view_choice_switch_at(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    current: &mut ViewChoice,
+    views: &[ViewChoice],
+) -> bool {
+    let painters: Vec<_> = views
+        .iter()
+        .map(|&view| move |p: &egui::Painter, r: Rect, c: Color32| paint_view_glyph(p, r, view, c))
+        .collect();
+    let options: Vec<crate::choice_toggle::IconChoice<'_, ViewChoice>> = views
+        .iter()
+        .zip(&painters)
+        .map(|(&view, paint)| crate::choice_toggle::IconChoice {
+            value: view,
+            hint: view.hint(),
+            icon: paint,
+        })
+        .collect();
+    crate::choice_toggle::icon_choice_toggle(ui, rect, id, current, &options).changed()
 }
 
 /// The one List / Thumbnails switch (SDB TASK-488 step 6, Chris 2026-12-05
@@ -106,31 +174,19 @@ pub fn view_mode_switch_at(
     id: egui::Id,
     mode: &mut StyleListMode,
 ) -> bool {
-    let list = |p: &egui::Painter, r: Rect, c: Color32| {
-        paint_view_mode_glyph(p, r, StyleListMode::List, c)
-    };
-    let thumbnails = |p: &egui::Painter, r: Rect, c: Color32| {
-        paint_view_mode_glyph(p, r, StyleListMode::Thumbnails, c)
-    };
-    crate::choice_toggle::icon_choice_toggle(
+    let mut view = ViewChoice::from(*mode);
+    let changed = view_choice_switch_at(
         ui,
         rect,
         id,
-        mode,
-        &[
-            crate::choice_toggle::IconChoice {
-                value: StyleListMode::List,
-                hint: "List",
-                icon: &list,
-            },
-            crate::choice_toggle::IconChoice {
-                value: StyleListMode::Thumbnails,
-                hint: "Thumbnails",
-                icon: &thumbnails,
-            },
-        ],
-    )
-    .changed()
+        &mut view,
+        &[ViewChoice::List, ViewChoice::Thumbnails],
+    );
+    *mode = match view {
+        ViewChoice::Thumbnails => StyleListMode::Thumbnails,
+        _ => StyleListMode::List,
+    };
+    changed
 }
 
 // ---------------------------------------------------------------------------

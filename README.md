@@ -28,7 +28,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 | Module | Main parts | What it's for | SDB rule |
 |---|---|---|---|
 | `form` | `row`, `row_with`, `row_with_accent`, `FormMetrics` | One label column and one value column for flow-layout panels. | "A label + value row in a flow-layout panel" |
-| `style_list` | `ListRow`, `ListEvent`, `view_mode_switch`, `view_mode_switch_at`, rename helpers | A manager's style list: rename in place, right-click menu, the one List / Thumbnails switch (the icon choice toggle), footer. | Kit guard rule "view switch"; SDB `every_window_guard` |
+| `style_list` | `ListRow`, `ListEvent`, `view_mode_switch`, `view_mode_switch_at`, `view_choice_switch_at` (List, Thumbnails, Details), `paint_view_glyph`, rename helpers | A manager's style list: rename in place, right-click menu, the one List / Thumbnails switch (the icon choice toggle), footer. | Kit guard rule "view switch"; SDB `every_window_guard` |
 | `virtual_list` | `show`, `show_inline` | Draws only the visible rows of a long list, rows of any height. | None |
 | `list_nav` | `NavKeys`, `consume_keys`, `apply` | Arrow, Page, Home, and End keys moving a highlight through a list. | None |
 | `selection` | `click`, `PlainClick` | How a click, Ctrl+click, or Shift+click changes a set of selected rows. | None |

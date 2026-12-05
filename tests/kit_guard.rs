@@ -132,11 +132,12 @@ const RULES: &[Rule] = &[
             concat!("fn", "draw_folder_tabs("),
             concat!("fn", "view_mode_dropdown("),
             concat!("fn", "paint_view_mode_glyph("),
+            concat!("fn", "paint_view_glyph("),
             concat!("\"List\",", "\"Thumbnails\""),
             concat!("\"Thumbnails", "\")"),
         ],
         allowed: &[
-            ("style_list.rs", 1, "stays: the owner paints the two glyphs"),
+            ("style_list.rs", 1, "stays: the owner paints the view glyphs"),
             (
                 "sketch.rs",
                 2,
