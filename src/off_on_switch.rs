@@ -300,9 +300,90 @@ pub fn paint_knob_switch(
     }
 }
 
+/// The one on/off control for a setting: [`knob_switch`] for a plain `bool`
+/// (moved from SDB's `sdb_ui::controls::switch`, SDB TASK-488 step 4; Chris,
+/// SDB TASK-418). Use it wherever a setting is turned on or off. A checkbox
+/// stays only for picking items from a list, for "don't show again" ticks,
+/// and inside right-click menus; one-shot actions stay buttons. `label` is the
+/// setting's name for screen readers: draw it beside the switch with
+/// [`setting_switch`], or let the row that already names it do so (a form
+/// row's label column, `crate::form::row_with`).
+pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let mut state = Some(*on);
+    let response = knob_switch(ui, &mut state, label);
+    if let Some(value) = state {
+        *on = value;
+    }
+    response
+}
+
+/// [`switch`] with its name written before it on one line, for a row with no
+/// label column: the drop-in for a labelled `ui.checkbox(value, "Name")`.
+pub fn setting_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        // Its own gap: some rows set item spacing to zero, which left the
+        // name touching the switch ("CenterOff", found in SDB at 125%).
+        ui.add_space(6.0);
+        switch(ui, on, label)
+    })
+    .inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+    }
+
+    /// `switch` flips its `bool` on a click, and `setting_switch` writes its
+    /// name to the left of the switch on the same line.
+    #[test]
+    fn switch_flips_a_bool_and_setting_switch_names_it_on_the_left() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 120.0));
+        let mut on = false;
+        let mut rect = egui::Rect::NOTHING;
+        let mut events = Vec::new();
+        for frame in 0..3 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: std::mem::take(&mut events),
+                    ..Default::default()
+                },
+                |ui| rect = setting_switch(ui, &mut on, "Snap").rect,
+            );
+            if frame == 0 {
+                let label = output
+                    .shapes
+                    .iter()
+                    .find_map(|c| match &c.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "Snap" => {
+                            Some(t.galley.rect.translate(t.pos.to_vec2()))
+                        }
+                        _ => None,
+                    })
+                    .expect("the name is drawn");
+                assert!(
+                    label.right() < rect.left(),
+                    "the name is left of the switch"
+                );
+                assert!((label.center().y - rect.center().y).abs() < 3.0, "one line");
+                events = click_at(rect.center());
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert!(on, "a click turns the setting on");
+    }
 
     #[test]
     fn knob_switch_draws_off_on_and_mixed_states() {
