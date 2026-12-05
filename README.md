@@ -2,7 +2,76 @@
 
 A small, themeable UI toolkit for building spatial, canvas-style desktop applications in Rust on top of egui: node graphs, docks, ribbons, menus and status panels, with a shared theme system.
 
-Used by [Layer Herder](https://github.com/yiannias/LayerHerder).
+Used by SpatialDrawingBoard (SDB), SpatialSketchPad, and [Layer Herder](https://github.com/yiannias/LayerHerder).
+
+## Parts Catalog
+
+Look here before building a control, a list behavior, or a window part. If what you need is listed, use it. If it is close but not quite right, ask: the Kit Keeper extends a kit part; an app never copies one.
+
+"SDB rule" names the row of SDB's `AGENTS.md` shared-parts table that sends coders to the part, where there is one. Each of those rows has a guard test in SDB that fails if a window builds its own copy.
+
+### Controls
+
+| Module | Main parts | What it's for | SDB rule |
+|---|---|---|---|
+| `off_on_switch` | `knob_switch`, `paint_knob_switch`, `size` | The round-knob switch for every on/off setting: off, on, mixed, hover, focus, and disabled. | "An on/off setting" (`sdb_ui::controls::switch`, SDB's adapter over this) |
+| `choice_toggle` | `choice_toggle` | A small set of mutually exclusive options as one track, the chosen option raised. | None yet (SDB guard: `choice_toggle_guard`) |
+| `dropdown` | `Dropdown`, `DropdownOption`, `DropdownResponse` | The one dropdown for picking a value: headings, lazy options, thumbnails, type-ahead. | None yet (SDB guard: no stock `ComboBox`) |
+| `font_picker` | `FontPicker`, `FontChoice` | A dropdown of typefaces, each drawn in its own face, recent ones first. | None |
+| `search` | `render_field`, `match_ranges`, `marked_job`, `paint_row_band` | The search field, and the highlight on matched text in long lists. | None |
+| `glyphs` | `close_x`, `chevron`, `check`, `dot`, `magnifier` | The one close X, chevron, tick, and magnifier, at one stroke width. | None |
+| `tooltips` | `ResponseTooltipExt` (`.hover_hint`, `.disabled_hover_hint`), `set_enabled` | The one way to attach a hover hint; honors the app-wide tooltip switch. | "A hover hint" |
+
+### Rows, Lists, and Trees
+
+| Module | Main parts | What it's for | SDB rule |
+|---|---|---|---|
+| `form` | `row`, `row_with`, `row_with_accent`, `FormMetrics` | One label column and one value column for flow-layout panels. | "A label + value row in a flow-layout panel" |
+| `style_list` | `ListRow`, `ListEvent`, `view_mode_switch`, rename helpers | A manager's style list: rename in place, right-click menu, List / Thumbnails switch, footer. | None yet |
+| `virtual_list` | `show`, `show_inline` | Draws only the visible rows of a long list, rows of any height. | None |
+| `list_nav` | `NavKeys`, `consume_keys`, `apply` | Arrow, Page, Home, and End keys moving a highlight through a list. | None |
+| `selection` | `click`, `PlainClick` | How a click, Ctrl+click, or Shift+click changes a set of selected rows. | None |
+| `reorder` | `drag`, `key_move`, `Move` | Moving a list's rows by dragging or from the keyboard. | None |
+| `type_find` | `TypeFind` | Typing letters to jump in a list or tree that has no search box. | None |
+| `navigation` | `render_tree`, `NavigationNode`, `NavigationEvent` | Tree rows for navigators built from app data (the Symbol Editor look). | None |
+| `tree_branches` | `paint_elbow`, `elbow_points` | The one rounded branch from a parent's trunk to a child row. | "A tree's branch from parent to child" |
+| `settings` | `SettingsNode`, `Field`, `render_content`, `render_nav`, `render_search` | A declarative Settings tree: navigation, search, and rows. | None |
+
+### Windows, Menus, and Chrome
+
+| Module | Main parts | What it's for | SDB rule |
+|---|---|---|---|
+| `window_chrome` | `ThemedWindow` | An in-app window drawn from the theme's window tokens, with keyboard resize. | None (SDB's "An in-app dialog" row points to its own `window_confirm` until inventory step 12) |
+| `modal` | `modal_scrim` | The dimmed, input-blocking cover over a window while its child window is open. | None |
+| `popup` | `dismissal`, `restore_focus`, `finish`, `CloseReason` | When a popup closes (click outside, Escape) and where focus goes after. | None |
+| `menu` | `MenuNode`, `render_menu_bar`, `title_menu`, `MenuHost` | Declarative menu tree and the title-bar menus. | None yet (SDB's menu rows move here in inventory step 15) |
+| `ribbon` | `RibbonModule`, `RibbonGroup`, `RibbonButton`, `RibbonFlyout`, `RibbonHost` | The main ribbon: groups, pods, and hold flyouts. | None |
+| `mini_ribbon` | `show`, `show_floating`, `MiniRibbonGroup`, `MiniRibbonItem` | A small floating ribbon for one pane's tools (Pattern Editor, Symbol Editor). | None |
+| `dock` | `DockRegion`, `detect_tab_drag`, `classify_drag_release`, `draw_detach_ghost` | Docking, tabbing, and floating panels. | None |
+| `command_status_panel` | `fit_to_viewport`, `FeedEntry`, `feed_color` | The floating command and status panel over the viewport, with its notification feed. | None |
+| `idle_input` | `IdleInputState`, `AliasResolver`, `capsule` | Typing a command alias with no input box, and the capsule that shows it. | None |
+| `sketch` | `framed_region`, `truncate_middle`, `style_list`, `sketch_checkbox` | Older sketch-style widgets: framed regions, text truncation, a thumbnail style list, a check box. | None (see Possible Duplicates) |
+
+### Theme, Type, Motion, and Time
+
+| Module | Main parts | What it's for | SDB rule |
+|---|---|---|---|
+| `theme` | `Theme`, `TextScale`, `InterfaceScale`, `current_text_scale`, token groups | Light and dark themes, text and interface scale, and the theme's token groups. | "Colours in a panel: the theme palette or a token" |
+| `interface_tokens` | `InterfaceColors`, `interface_colors`, `theme_colors` | The colors a theme file controls for menus, popups, control states, text tiers, and the switch's off track. | Same row |
+| `tokens` | `ColorToken`, `DimensionToken` | The value types theme files are read into. | None |
+| `os_style` | `platform_visuals`, `windows11_visuals`, `contrast_ratio` | The Windows 11 widget look on top of the theme, and contrast checks. | None |
+| `fonts` | `Typeface`, `apply_typeface` | The app-wide interface typeface. | None |
+| `runtime_fonts` | `face`, `family`, `prefetch` | Fonts loaded while the app runs, so a font list can draw each name in its face. | None |
+| `motion` | `Tween`, `Spring`, `SpringPresence`, `ease_out_back`, `reduce_motion` | Open, close, expand, and collapse animation, with a reduce-motion switch. | None |
+| `regional_time` | `format_date_time`, `format_date`, `format_time` | Dates and times written the way the operating system writes them. | None |
+
+### Possible Duplicates (Listed, Not Changed)
+
+1. **`sketch::style_list` and `sketch::view_mode_dropdown` vs `style_list`.** Two style lists and two List / Thumbnails switches (a pulldown in `sketch`, an icon switch in `style_list`). Audit S11 asks for one view switch.
+2. **`sketch::sketch_checkbox`.** A kit-drawn check box. Fine for picking items from a list, never for a setting (use `off_on_switch`); SDB's on/off guard counts each use.
+3. **`navigation`'s tree guides vs `tree_branches`.** `navigation` draws its parent-to-child guides as square corners (`paint_guides`), the look Chris replaced with the rounded `tree_branches` bend (TASK-490).
+4. **`navigation::render_tree` vs `settings::render_nav`.** Two tree navigators in the kit; SDB adds a third (`settings_nav`). Inventory step 14 makes one.
+5. **`modal::modal_scrim` vs SDB's dialog card.** The kit has the scrim; the dialog card itself is still SDB's `window_confirm` (inventory step 12).
 
 ## License
 
