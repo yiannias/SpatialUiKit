@@ -1450,3 +1450,124 @@ fn the_open_box_is_the_layer_under_the_pointer_for_options_and_custom_bodies() {
         }
     }
 }
+
+// ---- own_face: the caller paints the closed face (Properties pods) ---------
+
+fn shapes_of(out: &egui::FullOutput) -> Vec<String> {
+    let mut v = Vec::new();
+    for c in &out.shapes {
+        record_shape(&c.shape, &mut v);
+    }
+    v
+}
+
+struct OwnFaceFx {
+    own: bool,
+    custom: bool,
+    last: Option<DropdownResponse>,
+}
+
+impl OwnFaceFx {
+    fn show(&mut self, ui: &mut Ui) {
+        let control = control_at(40.0);
+        // The caller's own face, painted first, as the pods do.
+        if self.own {
+            ui.painter().text(
+                control.left_center(),
+                Align2::LEFT_CENTER,
+                "Caller face",
+                FontId::proportional(12.0),
+                Color32::RED,
+            );
+        }
+        let mut dd = Dropdown::new("own")
+            .at_rect(control)
+            .selected_text("Lineweight");
+        if self.own {
+            dd = dd.own_face();
+        }
+        let dd = if self.custom {
+            dd.custom_body(60.0, |ui, _| {
+                ui.label("Body");
+            })
+        } else {
+            dd.options(["Thin", "Medium", "Thick"]).selected(None)
+        };
+        self.last = Some(dd.show(ui));
+    }
+}
+
+#[test]
+fn own_face_closed_paints_nothing_but_the_callers_face() {
+    for custom in [false, true] {
+        let mut h = Harness::new();
+        let mut fx = OwnFaceFx {
+            own: true,
+            custom,
+            last: None,
+        };
+        h.settle(3, &mut |ui| fx.show(ui));
+        // Hovered and focused too: still nothing of the kit's.
+        h.frame(
+            vec![Event::PointerMoved(control_at(40.0).center())],
+            &mut |ui| fx.show(ui),
+        );
+        let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+        let shapes = shapes_of(&out);
+        assert_eq!(
+            shapes.len(),
+            1,
+            "custom {custom}: only the caller's face: {shapes:?}"
+        );
+        assert!(shapes[0].starts_with("text \"Caller face\""), "{shapes:?}");
+        assert!(
+            fx.last.as_ref().unwrap().response.hovered(),
+            "still a hit area"
+        );
+    }
+}
+
+#[test]
+fn own_face_opens_and_closes_exactly_as_before() {
+    for custom in [false, true] {
+        let mut runs = Vec::new();
+        for own in [false, true] {
+            let mut h = Harness::new();
+            let mut fx = OwnFaceFx {
+                own,
+                custom,
+                last: None,
+            };
+            h.settle(3, &mut |ui| fx.show(ui));
+            h.click(control_at(40.0).center(), &mut |ui| fx.show(ui));
+            let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+            let rect = fx.last.as_ref().unwrap().popup_rect.expect("opens");
+            // The open box (header with the title, body) paints over the
+            // closed face: compare everything painted in the box's layer.
+            let boxed: Vec<String> = out
+                .shapes
+                .iter()
+                .filter(|c| c.clip_rect.width() < 900.0)
+                .flat_map(|c| {
+                    let mut v = Vec::new();
+                    record_shape(&c.shape, &mut v);
+                    v
+                })
+                .collect();
+            assert!(
+                texts(&out).iter().any(|(t, _)| t == "Lineweight"),
+                "title in the header"
+            );
+            h.key(Key::Escape, &mut |ui| fx.show(ui));
+            assert!(
+                fx.last.as_ref().unwrap().popup_rect.is_none(),
+                "Escape closes"
+            );
+            runs.push((rect, boxed));
+        }
+        assert_eq!(
+            runs[0], runs[1],
+            "custom {custom}: the open box is the same"
+        );
+    }
+}

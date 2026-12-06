@@ -470,6 +470,7 @@ pub struct Dropdown<'a> {
     bounds: Option<Rect>,
     style: Option<DropdownStyle>,
     custom: Option<(f32, CustomBody<'a>)>,
+    own_face: bool,
 }
 
 impl<'a> Dropdown<'a> {
@@ -498,6 +499,7 @@ impl<'a> Dropdown<'a> {
             bounds: None,
             style: None,
             custom: None,
+            own_face: false,
         }
     }
     /// Text of the closed control; by default the selected option's text.
@@ -608,6 +610,16 @@ impl<'a> Dropdown<'a> {
     /// Overrides the theme-derived style.
     pub fn style(mut self, style: DropdownStyle) -> Self {
         self.style = Some(style);
+        self
+    }
+
+    /// The caller paints the closed control: closed, the kit paints no fill,
+    /// face, text, thumbnail, outline or focus ring (the hit area, focus,
+    /// keys and opening stay the kit's). Open, the box and its header row
+    /// are painted as always. For controls that keep their own face (SDB's
+    /// Properties pods: label left, preview right, override frame).
+    pub fn own_face(mut self) -> Self {
+        self.own_face = true;
         self
     }
 
@@ -1108,9 +1120,10 @@ impl<'a> Dropdown<'a> {
             }
         }
 
-        // The closed face is always painted; when open the box covers it.
+        // The closed face is always painted (unless the caller paints its
+        // own); when open the box covers it.
         let focus = response.has_focus();
-        {
+        if !self.own_face {
             let fill = if response.hovered() && enabled {
                 style.control_fill_hovered
             } else {
