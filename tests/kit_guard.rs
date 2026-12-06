@@ -36,7 +36,7 @@ const RULES: &[Rule] = &[
             ("idle_input.rs", 1, FOLLOW_UP_LAYER),
             ("modal.rs", 1, FOLLOW_UP_LAYER),
             ("ribbon.rs", 1, FOLLOW_UP_LAYER),
-            ("style_list.rs", 2, FOLLOW_UP_LAYER),
+            ("style_list.rs", 1, FOLLOW_UP_LAYER),
             ("window_chrome.rs", 2, FOLLOW_UP_LAYER),
         ],
     },

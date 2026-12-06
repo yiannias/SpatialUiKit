@@ -49,7 +49,7 @@
 
 use egui::{
     Align, Align2, Color32, CornerRadius, Event, EventFilter, FontId, Id, Key, Layout, Modifiers,
-    Order, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+    Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 
 use crate::sketch::truncate_middle_with;
@@ -1180,8 +1180,9 @@ impl<'a> Dropdown<'a> {
             let mut close = false;
             let mut hovered_any = None;
             let viewport_rect = ui.ctx().content_rect();
-            egui::Area::new(id.with("box"))
-                .order(Order::Foreground)
+            let parent_layer = ui.layer_id();
+            let shown = egui::Area::new(id.with("box"))
+                .order(crate::layers::popup_order(parent_layer))
                 .fixed_pos(box_rect.min)
                 .constrain(false)
                 .sense(Sense::hover())
@@ -1485,6 +1486,7 @@ impl<'a> Dropdown<'a> {
                         StrokeKind::Inside,
                     );
                 });
+            crate::layers::keep_above(ui.ctx(), parent_layer, shown.response.layer_id);
             let _ = hovered_any;
             st.scroll_to_cursor = false;
             if close {

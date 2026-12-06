@@ -1596,3 +1596,143 @@ fn face_opens_and_closes_exactly_as_before() {
         assert!(runs[0].1 && runs[0].2);
     }
 }
+
+// ---- popups sit above the surface that opened them (Codex-3, 2026-12-06) --
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Host {
+    /// A plain page (a docked panel's body).
+    Panel,
+    /// A dialog window at `Layer::Modal` (SDB's `window_confirm::dialog_window`).
+    Modal,
+    /// The page of a second native window (its own viewport id).
+    Viewport,
+}
+
+/// Opens a dropdown hosted in `host`, then clicks its "Hatch" row. Returns
+/// the layer under that row while the list was open, the host's own layer,
+/// and the option chosen.
+fn open_and_pick(host: Host) -> (Option<egui::LayerId>, egui::LayerId, Option<usize>) {
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(1.0);
+    let viewport = match host {
+        Host::Viewport => egui::ViewportId::from_hash_of("second window"),
+        _ => egui::ViewportId::ROOT,
+    };
+    let mut frame = 0u32;
+    let mut run = |events: Vec<Event>,
+                   control: &mut Option<Rect>,
+                   host_layer: &mut Option<egui::LayerId>,
+                   chosen: &mut Option<usize>|
+     -> egui::FullOutput {
+        frame += 1;
+        let mut input = RawInput {
+            time: Some(frame as f64 / 60.0),
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+            viewport_id: viewport,
+            ..Default::default()
+        };
+        input.viewports.insert(viewport, Default::default());
+        let mut body = |ui: &mut Ui| {
+            *host_layer = Some(ui.layer_id());
+            let r = Dropdown::new("host").width(200.0).options(NAMES).show(ui);
+            *control = Some(r.response.rect);
+            if r.chosen.is_some() {
+                *chosen = r.chosen;
+            }
+        };
+        let out = ctx.run_ui(input, |ui| match host {
+            Host::Panel | Host::Viewport => {
+                egui::CentralPanel::default().show(ui, |ui| body(ui));
+            }
+            Host::Modal => {
+                // A page under the dialog, as the drawing is under SDB's.
+                ui.allocate_space(ui.available_size());
+                egui::Window::new("Change internal units")
+                    .order(crate::layers::Layer::Modal.order())
+                    .fixed_pos(Pos2::new(100.0, 80.0))
+                    .fixed_size(Vec2::new(400.0, 300.0))
+                    .collapsible(false)
+                    .show(ui.ctx(), |ui| body(ui));
+            }
+        });
+        crate::layout_output(out)
+    };
+    let (mut control, mut host_layer, mut chosen) = (None, None, None);
+    for _ in 0..3 {
+        run(Vec::new(), &mut control, &mut host_layer, &mut chosen);
+    }
+    let at = control.expect("drawn").center();
+    let click = |pos: Pos2, pressed: bool| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    run(
+        vec![Event::PointerMoved(at)],
+        &mut control,
+        &mut host_layer,
+        &mut chosen,
+    );
+    run(
+        vec![click(at, true)],
+        &mut control,
+        &mut host_layer,
+        &mut chosen,
+    );
+    run(
+        vec![click(at, false)],
+        &mut control,
+        &mut host_layer,
+        &mut chosen,
+    );
+    let out = run(Vec::new(), &mut control, &mut host_layer, &mut chosen);
+    let row = texts(&out)
+        .into_iter()
+        .find(|(t, _)| t == "Hatch")
+        .map(|(_, p)| p)
+        .expect("the list is drawn");
+    let layer = ctx.layer_id_at(row);
+    run(
+        vec![Event::PointerMoved(row)],
+        &mut control,
+        &mut host_layer,
+        &mut chosen,
+    );
+    run(
+        vec![click(row, true)],
+        &mut control,
+        &mut host_layer,
+        &mut chosen,
+    );
+    run(
+        vec![click(row, false)],
+        &mut control,
+        &mut host_layer,
+        &mut chosen,
+    );
+    (layer, host_layer.expect("drawn"), chosen)
+}
+
+#[test]
+fn a_dropdown_in_a_modal_dialog_opens_above_it_and_its_row_is_clickable() {
+    let (layer, host, chosen) = open_and_pick(Host::Modal);
+    let layer = layer.expect("something under the row");
+    assert_eq!(host.order, crate::layers::Layer::Modal.order());
+    assert_ne!(layer, host, "the row is the list's, not the dialog's");
+    assert!(layer.order >= host.order, "{layer:?} under {host:?}");
+    assert_eq!(chosen, Some(1));
+}
+
+#[test]
+fn a_dropdown_in_a_plain_panel_or_a_second_window_opens_and_its_row_is_clickable() {
+    for host in [Host::Panel, Host::Viewport] {
+        let (layer, page, chosen) = open_and_pick(host);
+        let layer = layer.expect("something under the row");
+        assert_eq!(layer.order, egui::Order::Foreground, "{host:?}");
+        assert_ne!(layer, page, "{host:?}");
+        assert_eq!(chosen, Some(1), "{host:?}");
+    }
+}

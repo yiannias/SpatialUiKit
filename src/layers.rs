@@ -47,9 +47,42 @@ impl Layer {
     }
 }
 
+/// The order a popup (a dropdown's list, a context menu) opened from a
+/// surface in layer `parent` draws in: [`Layer::Floating`]'s, or the parent's
+/// own order when that is higher, so a list opened inside a dialog
+/// ([`Layer::Modal`]) is not drawn and hit-tested under the dialog. Pair it
+/// with [`keep_above`].
+pub fn popup_order(parent: egui::LayerId) -> egui::Order {
+    parent.order.max(Layer::Floating.order())
+}
+
+/// Keeps `popup` drawn, and hit-tested, directly above `parent` when the two
+/// share an order (a list in a dialog, or in a floating card), however the
+/// parent is clicked or raised. Call it every frame the popup shows. Does
+/// nothing when the popup's order is already higher. egui nests sublayers
+/// one level deep only.
+pub fn keep_above(ctx: &egui::Context, parent: egui::LayerId, popup: egui::LayerId) {
+    if parent.order == popup.order && parent != popup {
+        ctx.set_sublayer(parent, popup);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_popup_draws_at_least_at_the_floating_order_and_never_below_its_parent() {
+        use egui::{Id, LayerId, Order};
+        for parent in [Order::Background, Order::Middle, Order::Foreground] {
+            assert_eq!(
+                popup_order(LayerId::new(parent, Id::NULL)),
+                Order::Foreground
+            );
+        }
+        let modal = LayerId::new(Layer::Modal.order(), Id::NULL);
+        assert_eq!(popup_order(modal), Layer::Modal.order());
+    }
 
     /// Dialogs and the cursor prompt draw above furniture and drag feedback,
     /// so a card or popup can never cover a dialog.

@@ -803,8 +803,9 @@ impl<'a> StyleList<'a> {
             let stamp = rename_focus_stamp_id(ui.ctx());
             ui.memory_mut(|m| m.data.insert_temp(stamp, frame_nr));
             let mut close = false;
+            let parent_layer = ui.layer_id();
             let area = egui::Area::new(menu_id.with("area"))
-                .order(egui::Order::Foreground)
+                .order(crate::layers::popup_order(parent_layer))
                 .fixed_pos(at)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::menu(ui.style()).show(ui, |ui| {
@@ -834,6 +835,7 @@ impl<'a> StyleList<'a> {
                         }
                     });
                 });
+            crate::layers::keep_above(ui.ctx(), parent_layer, area.response.layer_id);
             let outside = ui.input(|i| {
                 i.pointer.any_pressed()
                     && i.pointer

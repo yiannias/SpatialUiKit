@@ -28,8 +28,8 @@
 use crate::dropdown::{choose_direction, paint_arrow, paint_text, row_rounding, DropdownStyle};
 use crate::runtime_fonts::{self, FaceState, FontBytes};
 use egui::{
-    Align2, Color32, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Role, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+    Align2, Color32, FontId, Id, Key, Modifiers, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2, WidgetInfo,
 };
 use std::sync::Arc;
 
@@ -573,8 +573,9 @@ impl<'a> FontPicker<'a> {
             let sample = self.sample.clone();
             let load = self.load;
             let search_id = id.with("search");
-            egui::Area::new(id.with("box"))
-                .order(Order::Foreground)
+            let parent_layer = ui.layer_id();
+            let shown = egui::Area::new(id.with("box"))
+                .order(crate::layers::popup_order(parent_layer))
                 .fixed_pos(box_rect.min)
                 .constrain(false)
                 .sense(Sense::hover())
@@ -745,6 +746,7 @@ impl<'a> FontPicker<'a> {
                         StrokeKind::Inside,
                     );
                 });
+            crate::layers::keep_above(&ctx, parent_layer, shown.response.layer_id);
             st.query = query;
             crate::dropdown::mark_open(&ctx);
             if close {
