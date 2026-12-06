@@ -8,10 +8,16 @@ struct Fx {
     frame: u32,
     text: String,
     field: Rect,
+    /// The field's minimum height (egui's default when 0).
+    height: f32,
 }
 
 impl Fx {
     fn new(text: &str) -> Self {
+        Self::with_height(text, 0.0)
+    }
+
+    fn with_height(text: &str, height: f32) -> Self {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
         let mut fx = Self {
@@ -19,6 +25,7 @@ impl Fx {
             frame: 0,
             text: text.to_owned(),
             field: Rect::NOTHING,
+            height,
         };
         fx.run(Vec::new());
         fx.run(Vec::new());
@@ -28,6 +35,7 @@ impl Fx {
     fn run(&mut self, events: Vec<Event>) {
         self.frame += 1;
         let text = &mut self.text;
+        let height = self.height;
         let mut field = Rect::NOTHING;
         let mut out = self.ctx.run_ui(
             RawInput {
@@ -39,7 +47,10 @@ impl Fx {
             |ui| {
                 let _ = ui.button("Before");
                 field = ui
-                    .add(ValueField::singleline(text).with(|e| e.id(egui::Id::unique("field"))))
+                    .add(ValueField::singleline(text).with(|e| {
+                        e.id(egui::Id::unique("field"))
+                            .min_size(Vec2::new(0.0, height))
+                    }))
                     .rect;
             },
         );
@@ -317,4 +328,76 @@ fn a_number_typed_with_its_suffix_reads_the_same() {
     fx.type_keys("135 %");
     fx.key(Key::Enter);
     assert_eq!(fx.commits, vec![135.0]);
+}
+
+#[test]
+fn a_second_click_puts_the_caret_by_how_far_across_not_how_high() {
+    // In a box taller than its text, egui put the caret at the start for a
+    // click above the line and at the end for one below it (Reviewer, real
+    // mouse: "40" then 5 gave "540"). A one-line field goes by the x only.
+    let mut fx = Fx::with_height("40", 40.0);
+    let end_x = fx.field.left() + 30.0;
+    for y in [fx.field.top() + 3.0, fx.field.bottom() - 3.0] {
+        fx.click(fx.inside(0.5));
+        fx.click(Pos2::new(end_x, y));
+        assert_eq!(fx.selection(), Some((2, 2)), "the caret at the end, y {y}");
+        let start = Pos2::new(fx.field.left() + 1.0, y);
+        fx.click(start);
+        assert_eq!(
+            fx.selection(),
+            Some((0, 0)),
+            "the caret at the start, y {y}"
+        );
+        fx.click(Pos2::new(390.0, 190.0));
+    }
+    fx.click(fx.inside(0.5));
+    fx.click(Pos2::new(end_x, fx.field.top() + 3.0));
+    fx.type_text("5");
+    assert_eq!(fx.text, "405");
+}
+
+#[test]
+fn a_drag_high_in_a_tall_field_selects_what_the_same_drag_on_the_line_does() {
+    let drag = |y_of: fn(Rect) -> f32| {
+        let mut fx = Fx::with_height("1200 mm", 40.0);
+        fx.click(fx.inside(0.5));
+        let y = y_of(fx.field);
+        let from = Pos2::new(fx.field.left() + 12.0, y);
+        fx.run(vec![Event::PointerMoved(from)]);
+        fx.press(from, true);
+        for x in [16.0, 22.0, 28.0] {
+            fx.run(vec![Event::PointerMoved(Pos2::new(fx.field.left() + x, y))]);
+        }
+        fx.press(Pos2::new(fx.field.left() + 28.0, y), false);
+        fx.run(Vec::new());
+        fx.selection().expect("a selection")
+    };
+    let on_line = drag(|r| r.center().y);
+    let (a, b) = on_line;
+    assert!(a > 0 && b > a && b < 7, "a dragged middle part: {a}..{b}");
+    assert_eq!(drag(|r| r.top() + 3.0), on_line, "high in the box");
+    assert_eq!(drag(|r| r.bottom() - 3.0), on_line, "low in the box");
+}
+
+#[test]
+fn a_second_click_near_the_end_of_the_text_puts_the_caret_at_the_end() {
+    let mut fx = Fx::new("40");
+    fx.click(fx.inside(0.1));
+    assert_eq!(fx.selection(), Some((0, 2)), "the first click selects all");
+    fx.click(fx.inside(0.9));
+    assert_eq!(fx.selection(), Some((2, 2)), "the caret at the end");
+    fx.type_text("5");
+    assert_eq!(fx.text, "405");
+}
+
+#[test]
+fn a_second_click_near_the_end_of_a_number_puts_the_caret_at_the_end() {
+    let mut fx = NumFx::new(100.0, false);
+    fx.click(fx.field.center());
+    let end = Pos2::new(fx.field.right() - 3.0, fx.field.center().y);
+    fx.click(end);
+    let state = egui::TextEdit::load_state(&fx.ctx, egui::Id::unique("percent")).expect("state");
+    let r = state.cursor.char_range().expect("a caret");
+    let (a, b): (usize, usize) = (r.primary.index.into(), r.secondary.index.into());
+    assert_eq!((a, b), (4, 4), "the caret after 100%");
 }

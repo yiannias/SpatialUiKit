@@ -2,7 +2,8 @@
 //! way (SDB TASK-800, Chris 2026-12-06). A click or Tab into an *unfocused*
 //! field selects its whole value, so typing replaces it (Settings' "120%"
 //! took a click as a caret, so typing 120 gave thousands); a click in a field
-//! that already has focus places the caret; a double-click selects a word; a
+//! that already has focus places the caret where it lands (by how far across,
+//! at any height in the box); a double-click selects a word; a
 //! drag selects what it covers.
 //!
 //! ```ignore
@@ -27,6 +28,7 @@ const CLICK_SLOP: f32 = 3.0;
 /// [`Self::show`] for the full output).
 pub struct ValueField<'t> {
     edit: TextEdit<'t>,
+    singleline: bool,
 }
 
 impl<'t> ValueField<'t> {
@@ -34,6 +36,7 @@ impl<'t> ValueField<'t> {
     pub fn singleline(text: &'t mut dyn TextBuffer) -> Self {
         Self {
             edit: TextEdit::singleline(text),
+            singleline: true,
         }
     }
 
@@ -41,6 +44,7 @@ impl<'t> ValueField<'t> {
     pub fn multiline(text: &'t mut dyn TextBuffer) -> Self {
         Self {
             edit: TextEdit::multiline(text),
+            singleline: false,
         }
     }
 
@@ -53,6 +57,9 @@ impl<'t> ValueField<'t> {
     /// Draws the field and returns egui's full output.
     pub fn show(self, ui: &mut Ui) -> TextEditOutput {
         let mut output = self.edit.show(ui);
+        if self.singleline {
+            caret_by_x(ui, &mut output);
+        }
         select_all_on_focus(ui, &mut output);
         output
     }
@@ -62,6 +69,64 @@ impl Widget for ValueField<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         self.show(ui).response.response
     }
+}
+
+/// A one-line field places the caret by how far across the click is, at any
+/// height in the box. egui reads a click more than a few points above the
+/// text line as "the start" and below it as "the end" (correct for a multi-line
+/// box), so in a box taller than its text a click near the end of "40" could
+/// put the caret before the 4 (Reviewer, real mouse, 2026-12-06). This redoes
+/// egui's own press, shift-click, and drag placement with the click's height
+/// moved onto the line; double- and triple-clicks are left to egui.
+fn caret_by_x(ui: &Ui, output: &mut TextEditOutput) {
+    let response = &output.response.response;
+    if !response.has_focus() {
+        return;
+    }
+    let Some(pointer) = response.interact_pointer_pos() else {
+        return;
+    };
+    let (pressed, shift) = ui.input(|i| (i.pointer.any_pressed(), i.modifiers.shift));
+    let pressing = response.hovered() && pressed;
+    // Whether this press places a caret (not a double- or triple-click,
+    // which egui answers with a word or line), kept for the drag after it.
+    let key = Id::unique(("spatial_ui_kit_value_field_caret", response.id));
+    let by_char = if pressing {
+        let caret = shift
+            || output
+                .state
+                .cursor
+                .char_range()
+                .is_none_or(|r| r.is_empty());
+        ui.data_mut(|d| d.insert_temp(key, caret));
+        caret
+    } else if ui.is_being_dragged(response.id) {
+        ui.data(|d| d.get_temp(key)).unwrap_or(false)
+    } else {
+        false
+    };
+    if !by_char {
+        return;
+    }
+    let Some(row) = output.galley.rows.first() else {
+        return;
+    };
+    let mut at = pointer - output.galley_pos;
+    at.y = (row.min_y() + row.max_y()) / 2.0;
+    let caret = output.galley.cursor_from_pos(at);
+    let range = match output.state.cursor.char_range() {
+        Some(mut range) if !pressing || shift => {
+            range.primary = caret;
+            range
+        }
+        _ => CCursorRange::one(caret),
+    };
+    if output.state.cursor.char_range() == Some(range) {
+        return;
+    }
+    output.state.cursor.set_char_range(Some(range));
+    output.cursor_range = Some(range);
+    output.state.clone().store(ui.ctx(), response.id);
 }
 
 /// What the field remembers between frames.
