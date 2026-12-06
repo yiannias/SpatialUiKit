@@ -1449,6 +1449,11 @@ impl<'a> Dropdown<'a> {
                                 }
                             });
                     }
+                    // The body is drawn in child uis, which do not grow the
+                    // Area: without this it registered no size, so the box was
+                    // no hit target and the wheel scrolled the page behind it
+                    // (Coder-4, 2026-12-05).
+                    pui.expand_to_include_rect(box_rect);
                     // Outline last, so rows never poke past the rounded corners.
                     pui.painter().rect_stroke(
                         box_rect,

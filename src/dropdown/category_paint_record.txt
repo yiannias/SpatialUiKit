@@ -83,9 +83,9 @@ text "Doors" at [49.0 126.0] #9B9B9EB4 false
 clip [[40.0 60.0] - [241.5 165.0]]
 text "Furniture with a very long name" at [49.0 147.0] #9B9B9EB4 false
 clip [[40.0 60.0] - [241.5 165.0]]
-rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #03030348 stroke 0 #00000000
 clip [[40.0 60.0] - [241.5 165.0]]
-rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #2626262D stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 168.0]]
 rect [[40.0 40.0] - [241.5 166.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #19191919
 == dark true mixed false y 40 open key cursor
@@ -122,9 +122,9 @@ text "Doors" at [49.0 126.0] #D9D9DDFB false
 clip [[40.0 60.0] - [241.5 165.0]]
 text "Furniture with a very long name" at [49.0 147.0] #D9D9DDFB false
 clip [[40.0 60.0] - [241.5 165.0]]
-rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #04040464 stroke 0 #00000000
 clip [[40.0 60.0] - [241.5 165.0]]
-rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #7676768C stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 168.0]]
 rect [[40.0 40.0] - [241.5 166.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #23232323
 == dark true mixed false y 40 after escape
@@ -225,9 +225,9 @@ text "Doors" at [49.0 147.0] #9B9B9EB4 false
 clip [[40.0 60.0] - [241.5 186.0]]
 text "Furniture with a very long name" at [49.0 168.0] #9B9B9EB4 false
 clip [[40.0 60.0] - [241.5 186.0]]
-rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #03030348 stroke 0 #00000000
 clip [[40.0 60.0] - [241.5 186.0]]
-rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #2626262D stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 189.0]]
 rect [[40.0 40.0] - [241.5 187.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #19191919
 == dark true mixed true y 40 open key cursor
@@ -264,9 +264,9 @@ text "Doors" at [49.0 147.0] #D9D9DDFB false
 clip [[40.0 60.0] - [241.5 186.0]]
 text "Furniture with a very long name" at [49.0 168.0] #D9D9DDFB false
 clip [[40.0 60.0] - [241.5 186.0]]
-rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #04040464 stroke 0 #00000000
 clip [[40.0 60.0] - [241.5 186.0]]
-rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #7676768C stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 189.0]]
 rect [[40.0 40.0] - [241.5 187.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #23232323
 == dark true mixed true y 40 after escape
@@ -365,9 +365,9 @@ text "Doors" at [49.0 601.0] #9B9B9EB4 false
 clip [[40.0 535.0] - [241.5 640.0]]
 text "Furniture with a very long name" at [49.0 622.0] #9B9B9EB4 false
 clip [[40.0 535.0] - [241.5 640.0]]
-rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #03030348 stroke 0 #00000000
 clip [[40.0 535.0] - [241.5 640.0]]
-rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #2626262D stroke 0 #00000000
 clip [[38.0 532.0] - [243.5 662.0]]
 rect [[40.0 534.0] - [241.5 660.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #19191919
 == dark true mixed false y 640 open key cursor
@@ -402,9 +402,9 @@ text "Doors" at [49.0 601.0] #D9D9DDFB false
 clip [[40.0 535.0] - [241.5 640.0]]
 text "Furniture with a very long name" at [49.0 622.0] #D9D9DDFB false
 clip [[40.0 535.0] - [241.5 640.0]]
-rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #04040464 stroke 0 #00000000
 clip [[40.0 535.0] - [241.5 640.0]]
-rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #7676768C stroke 0 #00000000
 clip [[38.0 532.0] - [243.5 662.0]]
 rect [[40.0 534.0] - [241.5 660.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #23232323
 == dark true mixed false y 640 after escape
@@ -503,9 +503,9 @@ text "Doors" at [49.0 126.0] #2A2A2AB4 false
 clip [[40.0 60.0] - [241.5 165.0]]
 text "Furniture with a very long name" at [49.0 147.0] #2A2A2AB4 false
 clip [[40.0 60.0] - [241.5 165.0]]
-rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #48484848 stroke 0 #00000000
 clip [[40.0 60.0] - [241.5 165.0]]
-rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #0B0B0B2D stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 168.0]]
 rect [[40.0 40.0] - [241.5 166.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4A4AB4
 == dark false mixed false y 40 open key cursor
@@ -542,9 +542,9 @@ text "Doors" at [49.0 126.0] #3B3B3BFB false
 clip [[40.0 60.0] - [241.5 165.0]]
 text "Furniture with a very long name" at [49.0 147.0] #3B3B3BFB false
 clip [[40.0 60.0] - [241.5 165.0]]
-rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #64646464 stroke 0 #00000000
 clip [[40.0 60.0] - [241.5 165.0]]
-rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 165.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #2020208C stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 168.0]]
 rect [[40.0 40.0] - [241.5 166.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #676767FB
 == dark false mixed false y 40 after escape
@@ -645,9 +645,9 @@ text "Doors" at [49.0 147.0] #2A2A2AB4 false
 clip [[40.0 60.0] - [241.5 186.0]]
 text "Furniture with a very long name" at [49.0 168.0] #2A2A2AB4 false
 clip [[40.0 60.0] - [241.5 186.0]]
-rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #48484848 stroke 0 #00000000
 clip [[40.0 60.0] - [241.5 186.0]]
-rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #0B0B0B2D stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 189.0]]
 rect [[40.0 40.0] - [241.5 187.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4A4AB4
 == dark false mixed true y 40 open key cursor
@@ -684,9 +684,9 @@ text "Doors" at [49.0 147.0] #3B3B3BFB false
 clip [[40.0 60.0] - [241.5 186.0]]
 text "Furniture with a very long name" at [49.0 168.0] #3B3B3BFB false
 clip [[40.0 60.0] - [241.5 186.0]]
-rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #64646464 stroke 0 #00000000
 clip [[40.0 60.0] - [241.5 186.0]]
-rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 60.0] - [241.5 186.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #2020208C stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 189.0]]
 rect [[40.0 40.0] - [241.5 187.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #676767FB
 == dark false mixed true y 40 after escape
@@ -785,9 +785,9 @@ text "Doors" at [49.0 601.0] #2A2A2AB4 false
 clip [[40.0 535.0] - [241.5 640.0]]
 text "Furniture with a very long name" at [49.0 622.0] #2A2A2AB4 false
 clip [[40.0 535.0] - [241.5 640.0]]
-rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #48484848 stroke 0 #00000000
 clip [[40.0 535.0] - [241.5 640.0]]
-rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #0B0B0B2D stroke 0 #00000000
 clip [[38.0 532.0] - [243.5 662.0]]
 rect [[40.0 534.0] - [241.5 660.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4A4AB4
 == dark false mixed false y 640 open key cursor
@@ -822,9 +822,9 @@ text "Doors" at [49.0 601.0] #3B3B3BFB false
 clip [[40.0 535.0] - [241.5 640.0]]
 text "Furniture with a very long name" at [49.0 622.0] #3B3B3BFB false
 clip [[40.0 535.0] - [241.5 640.0]]
-rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #64646464 stroke 0 #00000000
 clip [[40.0 535.0] - [241.5 640.0]]
-rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 0 #00000000
+rect [[239.5 535.0] - [241.5 640.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #2020208C stroke 0 #00000000
 clip [[38.0 532.0] - [243.5 662.0]]
 rect [[40.0 534.0] - [241.5 660.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #676767FB
 == dark false mixed false y 640 after escape

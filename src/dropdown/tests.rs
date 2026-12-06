@@ -993,6 +993,9 @@ fn an_open_list_closes_when_its_control_stops_being_drawn() {
 // ---- Paint record: the option list paints exactly as before the custom body
 // was added (Properties pod menus, 2026-12-05). A Category-shaped dropdown
 // (lazy options, indents, width 90, "Multiple" in italics) in every state.
+// Re-recorded once (Coder-4's hit-target fix, 2026-12-05): with the box a
+// hover target, the list's scrollbar track shades in while the pointer is
+// over the box; nothing else changed.
 
 fn record_shape(shape: &egui::Shape, out: &mut Vec<String>) {
     use egui::Shape;
@@ -1331,4 +1334,119 @@ fn a_custom_body_flips_up_like_a_list_when_there_is_no_room_below() {
         dropdown_owns_escape(&h.ctx),
         "Escape belongs to the open box"
     );
+}
+
+// ---- The open box is a hit target (Coder-4, 2026-12-05) ----------------------
+// The box's Area must cover the whole box, so `layer_id_at` over it is the
+// box's own layer (the wheel then scrolls the box, not the page behind it).
+
+fn box_layer_and_scroll(long: bool, custom: bool) -> (Option<egui::LayerId>, Option<f32>) {
+    let mut h = Harness::new();
+    let names: Vec<String> = (0..40).map(|i| format!("Option {i:02}")).collect();
+    let control = control_at(40.0);
+    let mut popup = None;
+    let mut show = |ui: &mut Ui| {
+        // A page behind the box, as Properties is behind a pod menu.
+        egui::ScrollArea::vertical()
+            .id_salt("page")
+            .show(ui, |ui| ui.allocate_space(Vec2::new(800.0, 2000.0)));
+        let dd = Dropdown::new("hit").at_rect(control).selected_text("Pick");
+        let dd = if custom {
+            dd.custom_body(if long { 1200.0 } else { 120.0 }, |ui, _| {
+                for n in 0..40 {
+                    ui.label(format!("Row {n:02}"));
+                }
+            })
+        } else {
+            dd.options(
+                names
+                    .iter()
+                    .map(String::as_str)
+                    .take(if long { 40 } else { 4 }),
+            )
+        };
+        popup = dd.show(ui).popup_rect;
+    };
+    h.settle(3, &mut show);
+    h.click(control.center(), &mut show);
+    h.frame(Vec::new(), &mut show);
+    drop(show);
+    let r = popup.expect("open");
+    let probe = Pos2::new(r.center().x, r.bottom() - 20.0);
+    let layer = h.ctx.layer_id_at(probe);
+    (layer, Some(r.height()))
+}
+
+/// The wheel over a long open box scrolls the box's rows, for an option list
+/// and a custom body.
+#[test]
+fn the_wheel_over_a_long_open_box_scrolls_the_box() {
+    for custom in [false, true] {
+        let mut h = Harness::new();
+        let names: Vec<String> = (0..40).map(|i| format!("Option {i:02}")).collect();
+        let control = control_at(40.0);
+        let popup = std::cell::Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("page")
+                .show(ui, |ui| ui.allocate_space(Vec2::new(800.0, 2000.0)));
+            let dd = Dropdown::new("wheel")
+                .at_rect(control)
+                .selected_text("Pick");
+            let dd = if custom {
+                dd.custom_body(1200.0, |ui, _| {
+                    for n in 0..40 {
+                        ui.label(format!("Option {n:02}"));
+                    }
+                })
+            } else {
+                dd.options(names.iter().map(String::as_str))
+            };
+            popup.set(dd.show(ui).popup_rect);
+        };
+        h.settle(3, &mut show);
+        h.click(control.center(), &mut show);
+        let before = text_pos(&h.frame(Vec::new(), &mut show), "Option 05");
+        let r = popup.get().expect("open");
+        let over = Pos2::new(r.center().x, r.bottom() - 40.0);
+        h.frame(vec![Event::PointerMoved(over)], &mut show);
+        for _ in 0..3 {
+            h.frame(
+                vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -120.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }],
+                &mut show,
+            );
+        }
+        h.settle(30, &mut show);
+        let out = h.frame(Vec::new(), &mut show);
+        let after = texts(&out)
+            .into_iter()
+            .rev()
+            .find(|(t, _)| t == "Option 05")
+            .map(|(_, p)| p);
+        assert!(
+            after.is_none_or(|p| p.y < before.y - 1.0),
+            "custom {custom}: the rows moved up ({before:?} -> {after:?})"
+        );
+    }
+}
+
+#[test]
+fn the_open_box_is_the_layer_under_the_pointer_for_options_and_custom_bodies() {
+    for custom in [false, true] {
+        for long in [false, true] {
+            let (layer, _) = box_layer_and_scroll(long, custom);
+            let layer = layer.expect("something under the pointer");
+            assert_eq!(
+                layer.order,
+                egui::Order::Foreground,
+                "custom {custom} long {long}: the box's layer, not the page ({layer:?})"
+            );
+        }
+    }
 }
