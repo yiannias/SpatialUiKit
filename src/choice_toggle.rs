@@ -99,6 +99,73 @@ pub fn choice_toggle<T: PartialEq + Clone>(
     current: &mut T,
     options: &[(T, &str)],
 ) -> Response {
+    show(ui, current, options, false)
+}
+
+/// A [`choice_toggle`] with options. Build, configure, [`Self::show`].
+///
+/// ```ignore
+/// ChoiceToggle::new(&mut style, &[(Normal, "Normal"), (Calligraphy, "Calligraphy")])
+///     .fit_labels()
+///     .show(ui);
+/// ```
+pub struct ChoiceToggle<'a, 'o, T> {
+    current: &'a mut T,
+    options: &'a [(T, &'o str)],
+    fit_labels: bool,
+}
+
+impl<'a, 'o, T: PartialEq + Clone> ChoiceToggle<'a, 'o, T> {
+    /// The same toggle [`choice_toggle`] draws.
+    pub fn new(current: &'a mut T, options: &'a [(T, &'o str)]) -> Self {
+        Self {
+            current,
+            options,
+            fit_labels: false,
+        }
+    }
+
+    /// Sizes each segment to its own label plus padding, instead of every
+    /// segment to the widest label, so options of different lengths share a
+    /// row in a narrow column (a docked Properties tab). Wraps, in order, only
+    /// when even the fitted segments don't fit. Off by default.
+    pub fn fit_labels(mut self) -> Self {
+        self.fit_labels = true;
+        self
+    }
+
+    /// Draws the toggle and writes the chosen value; see [`choice_toggle`].
+    pub fn show(self, ui: &mut Ui) -> Response {
+        show(ui, self.current, self.options, self.fit_labels)
+    }
+}
+
+/// Places `widths` (each a segment's own width) left to right in rows no wider
+/// than `usable`, in order, starting a new row when the next one doesn't fit.
+/// A segment wider than `usable` gets a row of its own, narrowed to `usable`.
+/// Returns each segment's (row, x offset, width) and the widest row's width.
+fn pack_rows(widths: &[f32], usable: f32) -> (Vec<(usize, f32, f32)>, f32) {
+    let mut placed = Vec::with_capacity(widths.len());
+    let (mut row, mut x, mut widest) = (0usize, 0.0_f32, 0.0_f32);
+    for &w in widths {
+        if x > 0.0 && x + w > usable + 0.01 {
+            row += 1;
+            x = 0.0;
+        }
+        let w = w.min(usable.max(0.0));
+        placed.push((row, x, w));
+        x += w;
+        widest = widest.max(x);
+    }
+    (placed, widest)
+}
+
+fn show<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    current: &mut T,
+    options: &[(T, &str)],
+    fit_labels: bool,
+) -> Response {
     let enabled = ui.is_enabled();
     let height = ui.spacing().interact_size.y;
     let font = egui::TextStyle::Button.resolve(ui.style());
@@ -113,7 +180,7 @@ pub fn choice_toggle<T: PartialEq + Clone>(
         ring,
     } = choice_colors(ui);
 
-    let widest = options
+    let label_ws: Vec<f32> = options
         .iter()
         .map(|(_, label)| {
             ui.painter()
@@ -121,21 +188,55 @@ pub fn choice_toggle<T: PartialEq + Clone>(
                 .size()
                 .x
         })
-        .fold(0.0_f32, f32::max);
-    let segment_w = widest + 2.0 * SEGMENT_PAD;
-    let natural = segment_w * options.len() as f32 + 2.0 * INNER_PAD;
+        .collect();
     let available = ui.available_width();
-    let track_w = if available.is_finite() {
-        natural.min(available)
+
+    // Each segment's rect, relative to the track's inner top-left corner.
+    let (track_w, track_h, local): (f32, f32, Vec<Rect>) = if fit_labels {
+        let widths: Vec<f32> = label_ws.iter().map(|w| w + 2.0 * SEGMENT_PAD).collect();
+        let usable = if available.is_finite() {
+            (available - 2.0 * INNER_PAD).max(0.0)
+        } else {
+            f32::INFINITY
+        };
+        let (placed, widest_row) = pack_rows(&widths, usable);
+        let rows = placed.last().map_or(1, |p| p.0 + 1);
+        let local = placed
+            .iter()
+            .map(|&(row, x, w)| {
+                Rect::from_min_size(Pos2::new(x, height * row as f32), Vec2::new(w, height))
+            })
+            .collect();
+        (
+            widest_row + 2.0 * INNER_PAD,
+            height * rows as f32 + 2.0 * INNER_PAD,
+            local,
+        )
     } else {
-        natural
+        let widest = label_ws.iter().copied().fold(0.0_f32, f32::max);
+        let segment_w = widest + 2.0 * SEGMENT_PAD;
+        let natural = segment_w * options.len() as f32 + 2.0 * INNER_PAD;
+        let track_w = if available.is_finite() {
+            natural.min(available)
+        } else {
+            natural
+        };
+        let plan = plan_rows(options.len(), segment_w, track_w);
+        let rows = plan.rows.max(1);
+        let seg_w = (track_w - 2.0 * INNER_PAD) / plan.per_row as f32;
+        let local = (0..options.len())
+            .map(|index| {
+                let (row, col) = (index / plan.per_row, index % plan.per_row);
+                Rect::from_min_size(
+                    Pos2::new(seg_w * col as f32, height * row as f32),
+                    Vec2::new(seg_w, height),
+                )
+            })
+            .collect();
+        (track_w, height * rows as f32 + 2.0 * INNER_PAD, local)
     };
-    let plan = plan_rows(options.len(), segment_w, track_w);
-    let rows = plan.rows.max(1);
-    let track_h = height * rows as f32 + 2.0 * INNER_PAD;
 
     let (track, mut response) = ui.allocate_exact_size(Vec2::new(track_w, track_h), Sense::hover());
-    let seg_w = (track.width() - 2.0 * INNER_PAD) / plan.per_row as f32;
     let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
 
     ui.painter()
@@ -143,14 +244,8 @@ pub fn choice_toggle<T: PartialEq + Clone>(
 
     let mut chosen = None;
     for (index, (value, label)) in options.iter().enumerate() {
-        let (row, col) = (index / plan.per_row, index % plan.per_row);
-        let rect = Rect::from_min_size(
-            Pos2::new(
-                track.left() + INNER_PAD + seg_w * col as f32,
-                track.top() + INNER_PAD + height * row as f32,
-            ),
-            Vec2::new(seg_w, height),
-        );
+        let rect =
+            local[index].translate(Vec2::new(track.left() + INNER_PAD, track.top() + INNER_PAD));
         let sense = if enabled {
             Sense::click()
         } else {
@@ -406,6 +501,144 @@ mod tests {
                 rows: 3
             }
         );
+    }
+
+    /// Every shape a choice toggle paints, as text, in a column `width` wide.
+    fn record_at(width: f32, labels: &[&str], fit: bool, dark: bool) -> (Vec<String>, Rect) {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        });
+        let options: Vec<(usize, &str)> = labels.iter().copied().enumerate().collect();
+        let mut value = 1usize;
+        let mut rect = Rect::NOTHING;
+        let output = crate::layout_output(ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                    Pos2::new(10.0, 10.0),
+                    Vec2::new(width, 150.0),
+                )));
+                rect = if fit {
+                    ChoiceToggle::new(&mut value, &options)
+                        .fit_labels()
+                        .show(&mut child)
+                        .rect
+                } else {
+                    // Existing callers' path, unchanged.
+                    choice_toggle(&mut child, &mut value, &options).rect
+                };
+            },
+        ));
+        let mut lines = Vec::new();
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                egui::Shape::Rect(r) => lines.push(format!(
+                    "rect {:?} r{} fill {:?} stroke {} {:?}",
+                    r.rect, r.corner_radius.nw, r.fill, r.stroke.width, r.stroke.color
+                )),
+                egui::Shape::Text(t) => lines.push(format!(
+                    "text {:?} at {:?} {:?}",
+                    t.galley.text(),
+                    t.pos,
+                    t.fallback_color
+                )),
+                other => lines.push(format!("{other:?}")),
+            }
+        }
+        (lines, rect)
+    }
+
+    fn label_rows(lines: &[String]) -> Vec<String> {
+        lines
+            .iter()
+            .filter(|l| l.starts_with("text"))
+            .cloned()
+            .collect()
+    }
+
+    /// The default look, recorded before `fit_labels` existed: equal-width
+    /// segments, in a wide column and wrapped in a narrow one, dark and light.
+    #[test]
+    fn the_default_toggle_paints_its_recorded_shapes() {
+        let mut got = String::new();
+        for dark in [true, false] {
+            for width in [300.0, 120.0] {
+                let (lines, rect) =
+                    record_at(width, &["Normal", "Calligraphy", "On paper"], false, dark);
+                got += &format!(
+                    "== dark {dark} width {width} -> {rect:?}\n{}\n",
+                    lines.join("\n")
+                );
+            }
+        }
+        let want = include_str!("choice_toggle_paint_record.txt");
+        if got.replace("\r\n", "\n") != want.replace("\r\n", "\n") {
+            let path = std::env::temp_dir().join("choice_toggle_paint_record.got.txt");
+            std::fs::write(&path, &got).ok();
+            panic!(
+                "the choice toggle paints differently; got written to {}",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn fit_labels_puts_two_labels_of_different_lengths_on_one_row_where_equal_widths_wrap() {
+        let labels = ["Normal", "Calligraphy"];
+        // The width the two fitted segments need, side by side.
+        let (_, fitted) = record_at(400.0, &labels, true, true);
+        let width = fitted.width();
+        let (_, equal) = record_at(width, &labels, false, true);
+        let (lines, fit) = record_at(width, &labels, true, true);
+        assert_eq!(fit.height(), fitted.height(), "one row: {fit:?}");
+        assert!(
+            equal.height() > fit.height() + 10.0,
+            "equal widths wrap: {equal:?}"
+        );
+        assert!(fit.width() <= width + 0.01, "{fit:?} in {width}");
+        assert_eq!(label_rows(&lines).len(), 2);
+        // A 230 px column holds them on one row as well.
+        let (_, column) = record_at(230.0, &labels, true, true);
+        assert_eq!(column.height(), fitted.height(), "one row at 230 px");
+    }
+
+    #[test]
+    fn fit_labels_sizes_each_segment_to_its_own_label() {
+        let (lines, rect) = record_at(400.0, &["Normal", "Calligraphy"], true, true);
+        // The chosen segment (index 1, the longer label) is the only chip.
+        let chip = lines
+            .iter()
+            .find(|l| l.starts_with("rect") && l.contains(" r4 "))
+            .expect("a chip");
+        let short_w = rect.width() - 2.0 * INNER_PAD - chip_width(chip);
+        assert!(chip_width(chip) > short_w + 20.0, "{chip} in {rect:?}");
+    }
+
+    fn chip_width(line: &str) -> f32 {
+        // "rect [[x0 y0] - [x1 y1]] ..."
+        let nums: Vec<f32> = line
+            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        nums[2] - nums[0]
+    }
+
+    #[test]
+    fn fit_labels_still_wraps_when_even_fitted_segments_do_not_fit() {
+        let (_, one) = record_at(400.0, &["Normal", "Calligraphy"], true, true);
+        let (lines, narrow) = record_at(one.width() - 10.0, &["Normal", "Calligraphy"], true, true);
+        assert!(
+            narrow.height() > one.height() + 10.0,
+            "two rows: {narrow:?}"
+        );
+        assert!(narrow.width() <= one.width() - 10.0 + 0.01);
+        assert_eq!(label_rows(&lines).len(), 2);
     }
 
     #[test]

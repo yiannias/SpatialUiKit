@@ -1,0 +1,26 @@
+== dark true width 300 -> [[10.0 10.0] - [266.6 34.0]]
+rect [[10.0 10.0] - [266.6 34.0]] r5 fill #14_14_18_FF stroke 0 #00_00_00_00
+text "Normal" at [32.7 14.5] #B4_B5_BC_FF
+rect [[96.2 12.0] - [180.4 32.0]] r4 fill #3D_67_85_FF stroke 0 #00_00_00_00
+text "Calligraphy" at [106.2 14.5] #F0_F0_F2_FF
+text "On paper" at [195.4 14.5] #B4_B5_BC_FF
+== dark true width 120 -> [[10.0 10.0] - [130.0 74.0]]
+rect [[10.0 10.0] - [130.0 74.0]] r5 fill #14_14_18_FF stroke 0 #00_00_00_00
+text "Normal" at [48.6 14.5] #B4_B5_BC_FF
+rect [[12.0 32.0] - [128.0 52.0]] r4 fill #3D_67_85_FF stroke 0 #00_00_00_00
+text "Calligraphy" at [37.9 34.5] #F0_F0_F2_FF
+text "On paper" at [42.9 54.5] #B4_B5_BC_FF
+== dark false width 300 -> [[10.0 10.0] - [266.6 34.0]]
+rect [[10.0 10.0] - [266.6 34.0]] r5 fill #E2_E3_E8_FF stroke 0 #00_00_00_00
+text "Normal" at [32.7 14.5] #4A_4C_54_FF
+rect [[96.2 12.0] - [180.4 32.0]] r4 fill #FF_FF_FF_FF stroke 0 #00_00_00_00
+rect [[96.2 12.0] - [180.4 32.0]] r4 fill #00_00_00_00 stroke 1 #00_00_00_18
+text "Calligraphy" at [106.2 14.5] #20_20_24_FF
+text "On paper" at [195.4 14.5] #4A_4C_54_FF
+== dark false width 120 -> [[10.0 10.0] - [130.0 74.0]]
+rect [[10.0 10.0] - [130.0 74.0]] r5 fill #E2_E3_E8_FF stroke 0 #00_00_00_00
+text "Normal" at [48.6 14.5] #4A_4C_54_FF
+rect [[12.0 32.0] - [128.0 52.0]] r4 fill #FF_FF_FF_FF stroke 0 #00_00_00_00
+rect [[12.0 32.0] - [128.0 52.0]] r4 fill #00_00_00_00 stroke 1 #00_00_00_18
+text "Calligraphy" at [37.9 34.5] #20_20_24_FF
+text "On paper" at [42.9 54.5] #4A_4C_54_FF
