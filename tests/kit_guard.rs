@@ -152,6 +152,15 @@ const RULES: &[Rule] = &[
         allowed: &[],
     },
     Rule {
+        name: "value field",
+        use_instead: "`value_field::ValueField` (a click or Tab into it selects the whole value, SDB TASK-800)",
+        needles: &[
+            concat!("TextEdit::", "singleline("),
+            concat!("TextEdit::", "multiline("),
+        ],
+        allowed: &[("value_field.rs", 2, "stays: the owner")],
+    },
+    Rule {
         name: "search field",
         use_instead: "`search::render_field`",
         needles: &[

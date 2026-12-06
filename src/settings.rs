@@ -1379,8 +1379,8 @@ fn render_field_row<A: Clone, Ctx>(
                             let mut val = value(ctx);
                             if ui
                                 .add(
-                                    egui::TextEdit::singleline(&mut val)
-                                        .desired_width(CONTROL_WIDGET_WIDTH),
+                                    crate::value_field::ValueField::singleline(&mut val)
+                                        .with(|e| e.desired_width(CONTROL_WIDGET_WIDTH)),
                                 )
                                 .changed()
                             {
@@ -1446,8 +1446,8 @@ fn render_field_row<A: Clone, Ctx>(
                                 let mut val = value(ctx);
                                 if ui
                                     .add(
-                                        egui::TextEdit::singleline(&mut val)
-                                            .desired_width(CONTROL_WIDGET_WIDTH - 28.0),
+                                        crate::value_field::ValueField::singleline(&mut val)
+                                            .with(|e| e.desired_width(CONTROL_WIDGET_WIDTH - 28.0)),
                                     )
                                     .changed()
                                 {

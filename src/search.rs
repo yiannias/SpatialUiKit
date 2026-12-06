@@ -248,13 +248,14 @@ pub fn render_field(
             egui::pos2(slot.center().x, rect.center().y - cap_drop),
             egui::vec2(text_width, box_height),
         ),
-        egui::TextEdit::singleline(query)
-            .hint_text(options.hint)
-            .font(font)
-            .desired_width(text_width)
-            .margin(egui::Margin::ZERO)
-            .frame(egui::Frame::NONE)
-            .align(egui::Align2::LEFT_CENTER),
+        crate::value_field::ValueField::singleline(query).with(|e| {
+            e.hint_text(options.hint)
+                .font(font)
+                .desired_width(text_width)
+                .margin(egui::Margin::ZERO)
+                .frame(egui::Frame::NONE)
+                .align(egui::Align2::LEFT_CENTER)
+        }),
     );
     let mut changed = text.changed();
     let mut action = None;

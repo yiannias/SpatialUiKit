@@ -1196,17 +1196,21 @@ fn rename_field(
             .max_rect(field.shrink2(Vec2::new(sk.len(6.0), 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            let text = egui::TextEdit::singleline(&mut edit.text)
-                .id(id)
-                .font(sk.font(20.0))
-                .text_color(colors(ui).text_strong)
-                .frame(egui::Frame::NONE)
-                .desired_width(f32::INFINITY);
-            response = Some(ui.add(if center {
-                text.align(egui::Align2::CENTER_TOP)
-            } else {
-                text
-            }));
+            let ink = colors(ui).text_strong;
+            let text = crate::value_field::ValueField::singleline(&mut edit.text).with(|e| {
+                let e = e
+                    .id(id)
+                    .font(sk.font(20.0))
+                    .text_color(ink)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(f32::INFINITY);
+                if center {
+                    e.align(egui::Align2::CENTER_TOP)
+                } else {
+                    e
+                }
+            });
+            response = Some(ui.add(text));
         },
     );
     let response = response.expect("field added");

@@ -39,6 +39,7 @@ pub mod theme;
 pub mod tooltips;
 pub mod tree_branches;
 pub mod type_find;
+pub mod value_field;
 pub mod virtual_list;
 pub use theme::section_label;
 pub mod tokens;
