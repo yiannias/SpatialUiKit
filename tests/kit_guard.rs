@@ -161,6 +161,19 @@ const RULES: &[Rule] = &[
         allowed: &[("value_field.rs", 2, "stays: the owner")],
     },
     Rule {
+        name: "changed mark",
+        use_instead: "`settings::changed_mark` (a dot before the label that turns into the reset arrow; Chris 2026-12-06)",
+        needles: &[
+            concat!("paint_changed_row", "_frame("),
+            concat!("changed_row_reset", "_button("),
+        ],
+        allowed: &[(
+            "settings.rs",
+            2,
+            "stays: the old names' own definitions, until the apps' hand-drawn rows move; then they go",
+        )],
+    },
+    Rule {
         name: "search field",
         use_instead: "`search::render_field`",
         needles: &[

@@ -68,12 +68,15 @@ pub enum SettingsNode<A, Ctx> {
 /// Default comparison and reset action for one editable Settings field.
 ///
 /// A field's default is app-specific, but every visual override should use
-/// the same frame and reset control. Keeping the comparison and action beside
-/// the field lets the shared renderer apply that treatment to every control
-/// kind without teaching the kit what an app's settings mean.
+/// the same mark and reset control ([`changed_mark`]). Keeping the
+/// comparison and action beside the field lets the shared renderer apply
+/// that treatment to every control kind without teaching the kit what an
+/// app's settings mean.
 pub struct ChangedRow<A, Ctx> {
     is_changed: Box<dyn Fn(&Ctx) -> bool + Send + Sync>,
     reset: Box<dyn Fn(&Ctx) -> A + Send + Sync>,
+    /// The default as the row shows it ("100%"), for the mark's hint.
+    default_text: Option<Box<dyn Fn(&Ctx) -> String + Send + Sync>>,
 }
 
 impl<A, Ctx> SettingsNode<A, Ctx> {
@@ -121,18 +124,44 @@ impl<A, Ctx> SettingsNode<A, Ctx> {
     ///
     /// This is a builder on the node returned by [`Field`] constructors so
     /// existing Settings trees remain source-compatible. The shared renderer
-    /// draws the same changed-row frame and reset arrow for every field type.
+    /// draws the same changed mark ([`changed_mark`]) for every field type.
     /// Non-field nodes are returned unchanged.
     pub fn with_changed_row(
         self,
         is_changed: impl Fn(&Ctx) -> bool + Send + Sync + 'static,
         reset: impl Fn(&Ctx) -> A + Send + Sync + 'static,
     ) -> Self {
+        self.changed_row(Box::new(is_changed), Box::new(reset), None)
+    }
+
+    /// [`Self::with_changed_row`], plus the default as the row would show it
+    /// ("100%"), which the mark's hint names: "Changed from default (100%).
+    /// Click to reset."
+    pub fn with_changed_row_default(
+        self,
+        is_changed: impl Fn(&Ctx) -> bool + Send + Sync + 'static,
+        reset: impl Fn(&Ctx) -> A + Send + Sync + 'static,
+        default_text: impl Fn(&Ctx) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.changed_row(
+            Box::new(is_changed),
+            Box::new(reset),
+            Some(Box::new(default_text)),
+        )
+    }
+
+    fn changed_row(
+        self,
+        is_changed: Box<dyn Fn(&Ctx) -> bool + Send + Sync>,
+        reset: Box<dyn Fn(&Ctx) -> A + Send + Sync>,
+        default_text: Option<Box<dyn Fn(&Ctx) -> String + Send + Sync>>,
+    ) -> Self {
         match self {
             Self::Field(mut field) => {
                 field.changed_row = Some(ChangedRow {
-                    is_changed: Box::new(is_changed),
-                    reset: Box::new(reset),
+                    is_changed,
+                    reset,
+                    default_text,
                 });
                 Self::Field(field)
             }
@@ -534,7 +563,36 @@ pub fn render_nav<A, Ctx>(
     filter: &str,
 ) -> Option<&'static str> {
     let filter_lower = filter.to_ascii_lowercase();
-    render_nav_filtered(ui, tree, &filter_lower, 0)
+    render_nav_filtered(ui, tree, &filter_lower, 0, None)
+}
+
+/// [`render_nav`], with the changed mark's dot ([`paint_changed_dot`]) at the
+/// end of each page row that holds a setting changed from its default
+/// ([`section_has_changes`]), so changes are findable from anywhere.
+pub fn render_nav_with_changes<A, Ctx>(
+    ui: &mut egui::Ui,
+    tree: &[SettingsNode<A, Ctx>],
+    filter: &str,
+    ctx: &Ctx,
+) -> Option<&'static str> {
+    let filter_lower = filter.to_ascii_lowercase();
+    render_nav_filtered(ui, tree, &filter_lower, 0, Some(ctx))
+}
+
+/// Whether `node`, or anything under it, is a field whose value differs from
+/// its default (its [`SettingsNode::with_changed_row`] comparison says so).
+/// For a page list that marks pages holding changes.
+pub fn section_has_changes<A, Ctx>(node: &SettingsNode<A, Ctx>, ctx: &Ctx) -> bool {
+    match node {
+        SettingsNode::Section { children, .. } | SettingsNode::Group { children, .. } => {
+            children.iter().any(|c| section_has_changes(c, ctx))
+        }
+        SettingsNode::Field(f) => f
+            .changed_row
+            .as_ref()
+            .is_some_and(|row| (row.is_changed)(ctx)),
+        SettingsNode::Custom { .. } => false,
+    }
 }
 
 fn render_nav_filtered<A, Ctx>(
@@ -542,6 +600,7 @@ fn render_nav_filtered<A, Ctx>(
     tree: &[SettingsNode<A, Ctx>],
     filter_lower: &str,
     depth: usize,
+    changes: Option<&Ctx>,
 ) -> Option<&'static str> {
     let mut clicked = None;
     for node in tree {
@@ -567,12 +626,17 @@ fn render_nav_filtered<A, Ctx>(
             if depth == 0 {
                 text = text.strong();
             }
-            if ui.selectable_label(false, text).clicked() {
+            let row = ui.selectable_label(false, text);
+            if row.clicked() {
                 clicked = Some(*id);
+            }
+            if changes.is_some_and(|ctx| section_has_changes(node, ctx)) {
+                let x = ui.max_rect().right() - row_unit(ui) * 0.6;
+                paint_changed_dot(ui, egui::pos2(x, row.rect.center().y));
             }
             ui.indent(*id, |ui| {
                 if let Some(child_clicked) =
-                    render_nav_filtered(ui, children, filter_lower, depth + 1)
+                    render_nav_filtered(ui, children, filter_lower, depth + 1, changes)
                 {
                     clicked = Some(child_clicked);
                 }
@@ -1237,9 +1301,126 @@ fn render_section_body<A: Clone, Ctx>(
     }
 }
 
-/// Draws the shared one-point frame used when a Settings value differs from
-/// its app-provided default. The app owns the comparison; the kit owns the
-/// consistent visual treatment across declarative control types.
+/// The changed mark's colour: the theme highlight (the platform link colour
+/// for the built-in Light look), darkened only when too faint to read, by the
+/// same rule as an on icon button ([`crate::icon_button::on_color`]).
+pub fn changed_mark_color(ui: &egui::Ui) -> egui::Color32 {
+    let highlight = crate::interface_tokens::theme_colors(ui)
+        .map_or(ui.visuals().hyperlink_color, |c| c.highlight);
+    crate::icon_button::on_color(ui.visuals(), highlight)
+}
+
+/// The changed mark at rest: a small dot in [`changed_mark_color`] centred
+/// on `center`. A host's own page list or row draws this one.
+pub fn paint_changed_dot(ui: &egui::Ui, center: egui::Pos2) {
+    ui.painter()
+        .circle_filled(center, row_unit(ui) * 0.17, changed_mark_color(ui));
+}
+
+/// Where the changed mark sits for a label whose text starts at
+/// `label_left_top`: just before it, centred on its first line.
+pub fn changed_mark_center(ui: &egui::Ui, label_left_top: egui::Pos2) -> egui::Pos2 {
+    let unit = row_unit(ui);
+    egui::pos2(
+        label_left_top.x - unit * CHANGED_MARK_OFFSET,
+        label_left_top.y + unit * 0.5,
+    )
+}
+
+/// How far before a label the changed mark's centre sits, in row units.
+const CHANGED_MARK_OFFSET: f32 = 0.8;
+
+/// The changed mark's hover hint, naming the default when known.
+fn changed_mark_hint(default_text: Option<&str>) -> String {
+    match default_text {
+        Some(d) => format!("Changed from default ({d}). Click to reset."),
+        None => "Changed from default. Click to reset.".to_owned(),
+    }
+}
+
+/// The id the kit's Settings renderer gives a field's changed mark.
+fn changed_mark_id(field_id: &'static str) -> egui::Id {
+    egui::Id::unique(("spatial_ui_kit_settings_changed_mark", field_id))
+}
+
+/// The one mark for a setting changed from its default (Chris 2026-12-06,
+/// SDB design note 2026-12-06_settings-changed-mark, option A with reset
+/// variant 2). At rest a small highlight-coloured dot at `center` (see
+/// [`changed_mark_center`]); while the pointer is anywhere on `row`, or the
+/// mark has keyboard focus, the dot turns into the reset arrow in the same
+/// colour. Its hint reads "Changed from default (`default_text`). Click to
+/// reset."; the returned response is `clicked()` when the user resets (a
+/// click, or Enter or Space with focus). Call it after the row is drawn, so
+/// `row` is known.
+pub fn changed_mark(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    center: egui::Pos2,
+    row: egui::Rect,
+    default_text: Option<&str>,
+) -> egui::Response {
+    use crate::tooltips::ResponseTooltipExt;
+
+    let side = row_unit(ui);
+    let rect = egui::Rect::from_center_size(center, egui::vec2(side, side));
+    let response = ui.interact(rect, id, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Reset to default")
+    });
+    let armed = response.hovered() || response.has_focus() || ui.rect_contains_pointer(row);
+    let color = changed_mark_color(ui);
+    if armed {
+        paint_reset_arrow(ui.painter(), center, side * 0.36, color);
+    } else {
+        paint_changed_dot(ui, center);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            3.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    response.hover_hint(changed_mark_hint(default_text))
+}
+
+/// The reset arrow: a three-quarter circle of `radius` round `center`, with
+/// its head at the open end.
+fn paint_reset_arrow(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    color: egui::Color32,
+) {
+    let points: Vec<egui::Pos2> = (0..=18)
+        .map(|i| {
+            let angle =
+                -std::f32::consts::FRAC_PI_2 - std::f32::consts::TAU * 0.78 * i as f32 / 18.0;
+            center + egui::vec2(angle.cos(), angle.sin()) * radius
+        })
+        .collect();
+    let end = *points.last().expect("reset arrow has an arc endpoint");
+    let stroke = egui::Stroke::new(crate::glyphs::stroke::REGULAR, color);
+    painter.add(egui::Shape::line(points, stroke));
+    let angle = -std::f32::consts::FRAC_PI_2 - std::f32::consts::TAU * 0.78;
+    let tangent = egui::vec2(angle.sin(), -angle.cos());
+    let normal = egui::vec2(-tangent.y, tangent.x);
+    let tip = end + tangent * (radius * 0.35);
+    let back = end - tangent * (radius * 0.25);
+    painter.add(egui::Shape::line(
+        vec![
+            back + normal * (radius * 0.5),
+            tip,
+            back - normal * (radius * 0.5),
+        ],
+        stroke,
+    ));
+}
+
+/// Draws the old one-point changed-row frame. Superseded by [`changed_mark`]
+/// (the frame read as *selected*, Chris 2026-12-06); the kit's own rows no
+/// longer use it. Stays until the apps' hand-drawn rows move, then goes.
 pub fn paint_changed_row_frame(ui: &egui::Ui, row: egui::Rect) {
     ui.painter().rect_stroke(
         row,
@@ -1249,9 +1430,11 @@ pub fn paint_changed_row_frame(ui: &egui::Ui, row: egui::Rect) {
     );
 }
 
-/// Draws the trailing Settings reset arrow and returns its click response.
-/// The button is shared so dropdowns, sliders, path fields and toggles use
-/// one reset affordance.
+/// Draws the old trailing reset arrow and returns its click response.
+/// Superseded by [`changed_mark`], which puts the reset where the dot is
+/// (the far-right arrow "has always annoyed me a bit", Chris 2026-12-06); the
+/// kit's own rows no longer use it. Stays until the apps' hand-drawn rows
+/// move, then goes.
 pub fn changed_row_reset_button(ui: &mut egui::Ui) -> egui::Response {
     use crate::tooltips::ResponseTooltipExt;
 
@@ -1261,31 +1444,12 @@ pub fn changed_row_reset_button(ui: &mut egui::Ui) -> egui::Response {
         ui.painter()
             .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
     }
-    let center = rect.center();
-    let radius = side * 0.28;
-    let points: Vec<egui::Pos2> = (0..=18)
-        .map(|i| {
-            let angle =
-                -std::f32::consts::FRAC_PI_2 - std::f32::consts::TAU * 0.78 * i as f32 / 18.0;
-            center + egui::vec2(angle.cos(), angle.sin()) * radius
-        })
-        .collect();
-    let end = *points.last().expect("reset arrow has an arc endpoint");
-    let stroke = egui::Stroke::new(crate::glyphs::stroke::REGULAR, ui.visuals().text_color());
-    ui.painter().add(egui::Shape::line(points, stroke));
-    let angle = -std::f32::consts::FRAC_PI_2 - std::f32::consts::TAU * 0.78;
-    let tangent = egui::vec2(angle.sin(), -angle.cos());
-    let normal = egui::vec2(-tangent.y, tangent.x);
-    let tip = end + tangent * (radius * 0.35);
-    let back = end - tangent * (radius * 0.25);
-    ui.painter().add(egui::Shape::line(
-        vec![
-            back + normal * (radius * 0.5),
-            tip,
-            back - normal * (radius * 0.5),
-        ],
-        stroke,
-    ));
+    paint_reset_arrow(
+        ui.painter(),
+        rect.center(),
+        side * 0.28,
+        ui.visuals().text_color(),
+    );
     response.hover_hint("Reset to default")
 }
 
@@ -1310,6 +1474,7 @@ fn render_field_row<A: Clone, Ctx>(
     };
     let label_indent = field_label_indent(ui, field);
     let slot = mark.as_ref().map(|_| crate::search::reserve_row_band(ui));
+    let mut name_rect = egui::Rect::NOTHING;
     let label_rect = ui
         .add_enabled_ui(field.enabled, |ui| {
             ui.scope(|ui| {
@@ -1329,18 +1494,19 @@ fn render_field_row<A: Clone, Ctx>(
                     None => egui::RichText::new(field.label).color(name_col).into(),
                 };
                 let menu = host.label_menu_enabled(ui.ctx());
-                let name = |ui: &mut egui::Ui| {
+                let name = |ui: &mut egui::Ui| -> egui::Rect {
                     if menu {
                         let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
                         r.context_menu(|ui| host.label_context_menu(ui, field.id));
+                        r.rect
                     } else {
-                        ui.label(text);
+                        ui.label(text).rect
                     }
                 };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(label_indent);
-                    name(ui);
+                    name_rect = name(ui);
                 });
             });
         })
@@ -1353,8 +1519,7 @@ fn render_field_row<A: Clone, Ctx>(
     let control_rect = ui
         .add_enabled_ui(field.enabled, |ui| {
             ui.horizontal_top(|ui| {
-                let reset_width = if changed_row.is_some() { 30.0 } else { 0.0 };
-                let content_width = (widths.control - reset_width).max(0.0);
+                let content_width = widths.control;
                 ui.vertical(|ui| {
                     crate::search::apply_row_dim(ui, mark.as_ref());
                     // The *column* takes the remaining content-pane width; each
@@ -1587,20 +1752,29 @@ fn render_field_row<A: Clone, Ctx>(
                         });
                     }
                 });
-                if let Some(changed_row) = changed_row {
-                    let response = changed_row_reset_button(ui);
-                    if response.clicked() {
-                        actions.push((changed_row.reset)(ctx));
-                    }
-                }
             });
         })
         .response
         .rect;
 
     let row = label_rect.union(control_rect);
-    if changed_row.is_some() {
-        paint_changed_row_frame(ui, row);
+    if let Some(changed_row) = changed_row {
+        let center = changed_mark_center(ui, name_rect.left_top());
+        let default_text = changed_row.default_text.as_ref().map(|text| text(ctx));
+        if field.enabled {
+            let mark = changed_mark(
+                ui,
+                changed_mark_id(field.id),
+                center,
+                row,
+                default_text.as_deref(),
+            );
+            if mark.clicked() {
+                actions.push((changed_row.reset)(ctx));
+            }
+        } else {
+            paint_changed_dot(ui, center);
+        }
     }
     if let (Some(mark), Some(slot)) = (&mark, slot) {
         crate::search::paint_row_band(ui, slot, row, mark);
@@ -2142,3 +2316,6 @@ mod outline_hierarchy_tests {
 
 #[cfg(test)]
 mod slider_row_tests;
+
+#[cfg(test)]
+mod changed_mark_tests;
