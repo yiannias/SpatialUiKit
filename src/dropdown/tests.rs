@@ -1736,3 +1736,101 @@ fn a_dropdown_in_a_plain_panel_or_a_second_window_opens_and_its_row_is_clickable
         assert_eq!(chosen, Some(1), "{host:?}");
     }
 }
+
+/// Codex-3 / Reviewer 2026-12-06: in SDB's "Change internal units" dialog the
+/// open list showed the dialog's labels through its rows. Paints the dialog
+/// (a question, the dropdown, a label under it), opens the list, and returns
+/// the shapes in paint order.
+fn dialog_with_open_list() -> (Vec<String>, Rect) {
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(1.0);
+    ctx.set_visuals(egui::Visuals::dark());
+    let mut frame = 0u32;
+    let mut control = Rect::NOTHING;
+    let mut popup = None;
+    let mut run = |events: Vec<Event>, control: &mut Rect, popup: &mut Option<Rect>| {
+        frame += 1;
+        let out = ctx.run_ui(
+            RawInput {
+                time: Some(frame as f64 / 60.0),
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.allocate_space(ui.available_size());
+                egui::Window::new("Change internal units")
+                    .order(crate::layers::Layer::Modal.order())
+                    .fixed_pos(Pos2::new(100.0, 80.0))
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(ui.ctx(), |ui| {
+                        ui.label("Choose the new project unit.");
+                        let r = Dropdown::new("units").options(NAMES).show(ui);
+                        *control = r.response.rect;
+                        *popup = r.popup_rect;
+                        ui.label("UNDER THE LIST");
+                        ui.label("ALSO UNDER");
+                    });
+            },
+        );
+        crate::layout_output(out)
+    };
+    for _ in 0..3 {
+        run(Vec::new(), &mut control, &mut popup);
+    }
+    let at = control.center();
+    let click = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    run(vec![Event::PointerMoved(at)], &mut control, &mut popup);
+    run(vec![click(true)], &mut control, &mut popup);
+    run(vec![click(false)], &mut control, &mut popup);
+    // The first frame the list is painted (egui sizes a new area on the
+    // frame it opens): what a screenshot right after the click shows.
+    let out = run(Vec::new(), &mut control, &mut popup);
+    let mut v = Vec::new();
+    for c in &out.shapes {
+        record_shape(&c.shape, &mut v);
+    }
+    (v, popup.expect("open"))
+}
+
+#[test]
+fn a_list_open_in_a_dialog_is_painted_after_everything_in_the_dialog() {
+    let (shapes, popup) = dialog_with_open_list();
+    let last_dialog_text = shapes
+        .iter()
+        .rposition(|s| s.contains("UNDER THE LIST") || s.contains("ALSO UNDER"))
+        .expect("the dialog's labels");
+    let first_row = shapes
+        .iter()
+        .position(|s| s.contains("\"Hatch\""))
+        .expect("the list's rows");
+    assert!(
+        first_row > last_dialog_text,
+        "the dialog's labels are painted over the list (popup {popup:?}):\n{}",
+        shapes.join("\n")
+    );
+}
+
+#[test]
+fn a_list_open_in_a_dialog_is_opaque_from_its_first_frame() {
+    let (shapes, popup) = dialog_with_open_list();
+    let fill = shapes
+        .iter()
+        .find(|s| s.starts_with(&format!("rect {popup:?}")) && !s.contains("fill #00000000"))
+        .expect("the list's box fill");
+    assert!(
+        fill.contains("FF stroke"),
+        "the box is painted solid, not fading in: {fill}"
+    );
+    let row = shapes
+        .iter()
+        .find(|s| s.contains("\"Hatch\""))
+        .expect("a row");
+    assert!(row.contains("FF false"), "the row text is solid: {row}");
+}

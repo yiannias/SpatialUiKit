@@ -576,6 +576,10 @@ impl<'a> FontPicker<'a> {
             let parent_layer = ui.layer_id();
             let shown = egui::Area::new(id.with("box"))
                 .order(crate::layers::popup_order(parent_layer))
+                // A list appears solid at once: egui fades a new area in, and a
+                // screenshot or a quick look caught it see-through (Reviewer,
+                // 2026-12-06, the internal units dialog).
+                .fade_in(false)
                 .fixed_pos(box_rect.min)
                 .constrain(false)
                 .sense(Sense::hover())
