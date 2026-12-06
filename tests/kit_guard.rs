@@ -138,11 +138,6 @@ const RULES: &[Rule] = &[
         ],
         allowed: &[
             ("style_list.rs", 1, "stays: the owner paints the view glyphs"),
-            (
-                "sketch.rs",
-                2,
-                "stays until removed: the deprecated `view_mode_dropdown`, no callers",
-            ),
         ],
     },
     Rule {

@@ -70,7 +70,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 
 ### Possible Duplicates (Listed, Not Changed)
 
-1. **`sketch::style_list` vs `style_list`.** Two style lists. The two List / Thumbnails switches are one since SDB TASK-488 step 6: `style_list::view_mode_switch`; `sketch::view_mode_dropdown` is deprecated, with no callers.
+1. **`sketch::style_list` vs `style_list`.** Two style lists. The two List / Thumbnails switches are one since SDB TASK-488 step 6: `style_list::view_mode_switch` (the old `sketch::view_mode_dropdown` is removed).
 2. **`sketch::sketch_checkbox`.** A kit-drawn check box. Fine for picking items from a list, never for a setting (use `off_on_switch`); SDB's on/off guard counts each use.
 3. **`navigation`'s tree guides vs `tree_branches`.** `navigation` draws its parent-to-child guides as square corners (`paint_guides`), the look Chris replaced with the rounded `tree_branches` bend (TASK-490).
 4. **`navigation::render_tree` vs `settings::render_nav`.** Two tree navigators in the kit; SDB adds a third (`settings_nav`). Inventory step 14 makes one.

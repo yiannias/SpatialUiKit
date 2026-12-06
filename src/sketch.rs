@@ -261,56 +261,6 @@ pub enum StyleListMode {
     Thumbnails,
 }
 
-/// The small "List ▾" / "Thumbnails ▾" pulldown in the top-right corner of a
-/// style list frame, underlined as in the sketch.
-#[deprecated(note = "one view switch (SDB TASK-488 step 6): use `style_list::view_mode_switch`")]
-pub fn view_mode_dropdown(
-    ui: &mut egui::Ui,
-    sk: &SketchFrame,
-    rect: Rect,
-    mode: &mut StyleListMode,
-) {
-    let response = ui.interact(rect, ui.scope_id().with("style_list_mode"), Sense::click());
-    let painter = ui.painter();
-    let label = match mode {
-        StyleListMode::List => "List",
-        StyleListMode::Thumbnails => "Thumbnails",
-    };
-    let color = if response.hovered() {
-        colors(ui).text_strong
-    } else {
-        colors(ui).text_muted
-    };
-    let arrow_w = sk.len(12.0);
-    painter.text(
-        Pos2::new(rect.right() - arrow_w - sk.len(10.0), rect.center().y),
-        Align2::RIGHT_CENTER,
-        label,
-        sk.font(14.0),
-        color,
-    );
-    let c = Pos2::new(rect.right() - arrow_w * 0.5 - sk.len(4.0), rect.center().y);
-    let h = arrow_w * 0.35;
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            c + Vec2::new(-h * 1.2, -h * 0.6),
-            c + Vec2::new(h * 1.2, -h * 0.6),
-            c + Vec2::new(0.0, h * 0.8),
-        ],
-        color,
-        Stroke::NONE,
-    ));
-    painter.hline(
-        rect.x_range(),
-        rect.bottom(),
-        Stroke::new(1.0, colors(ui).frame),
-    );
-    egui::Popup::menu(&response).show(|ui| {
-        ui.selectable_value(mode, StyleListMode::List, "List");
-        ui.selectable_value(mode, StyleListMode::Thumbnails, "Thumbnails");
-    });
-}
-
 /// The closure that paints a [`StyleListRow`]'s thumbnail into the given rect.
 /// Named so the row's field type stays readable; the lifetime ties the closure
 /// to whatever the host borrows while painting.
