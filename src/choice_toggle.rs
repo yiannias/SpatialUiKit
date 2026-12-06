@@ -99,7 +99,7 @@ pub fn choice_toggle<T: PartialEq + Clone>(
     current: &mut T,
     options: &[(T, &str)],
 ) -> Response {
-    show(ui, current, options, false)
+    show(ui, current, options, false, &[])
 }
 
 /// A [`choice_toggle`] with options. Build, configure, [`Self::show`].
@@ -113,6 +113,7 @@ pub struct ChoiceToggle<'a, 'o, T> {
     current: &'a mut T,
     options: &'a [(T, &'o str)],
     fit_labels: bool,
+    hints: &'a [&'o str],
 }
 
 impl<'a, 'o, T: PartialEq + Clone> ChoiceToggle<'a, 'o, T> {
@@ -122,7 +123,17 @@ impl<'a, 'o, T: PartialEq + Clone> ChoiceToggle<'a, 'o, T> {
             current,
             options,
             fit_labels: false,
+            hints: &[],
         }
+    }
+
+    /// A hover hint per option, in the options' order, shown through the
+    /// app-wide tooltip switch as [`icon_choice_toggle`]'s are. An option with
+    /// no entry (the list is shorter) or an empty one gets no hint. The
+    /// segment still names itself by its label to accessibility tools.
+    pub fn hints(mut self, hints: &'a [&'o str]) -> Self {
+        self.hints = hints;
+        self
     }
 
     /// Sizes each segment to its own label plus padding, instead of every
@@ -154,7 +165,7 @@ impl<'a, 'o, T: PartialEq + Clone> ChoiceToggle<'a, 'o, T> {
 
     /// Draws the toggle and writes the chosen value; see [`choice_toggle`].
     pub fn show(self, ui: &mut Ui) -> Response {
-        show(ui, self.current, self.options, self.fit_labels)
+        show(ui, self.current, self.options, self.fit_labels, self.hints)
     }
 }
 
@@ -197,6 +208,7 @@ fn show<T: PartialEq + Clone>(
     current: &mut T,
     options: &[(T, &str)],
     fit_labels: bool,
+    hints: &[&str],
 ) -> Response {
     let enabled = ui.is_enabled();
     let height = ui.spacing().interact_size.y;
@@ -278,6 +290,13 @@ fn show<T: PartialEq + Clone>(
         let seg = ui.interact(rect, response.id.with(("choice_segment", index)), sense);
         let selected = value == current;
         seg.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, *label));
+        let seg = match hints.get(index) {
+            Some(hint) if !hint.is_empty() => {
+                use crate::tooltips::ResponseTooltipExt as _;
+                seg.hover_hint(*hint)
+            }
+            _ => seg,
+        };
         if enabled && seg.clicked() {
             chosen = Some(value.clone());
         }
@@ -658,6 +677,76 @@ mod tests {
                 assert_eq!(painted.height(), row_h, "one row at zoom {zoom} fit {fit}");
             }
         }
+    }
+
+    /// Hovers segment `hover` (of three, the third without a hint) for a
+    /// second and returns every text painted in the tooltip layer.
+    fn tooltip_texts(hints: &[&str], hover: usize) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let options = [(0u8, "Ortho"), (1u8, "Polar"), (2u8, "Free")];
+        let mut value = 0u8;
+        let mut rect = Rect::NOTHING;
+        let mut tips = Vec::new();
+        for frame in 0..30 {
+            let events = if frame == 1 {
+                let seg_w = (rect.width() - 2.0 * INNER_PAD) / 3.0;
+                let x = rect.left() + INNER_PAD + seg_w * (hover as f32 + 0.5);
+                vec![egui::Event::PointerMoved(Pos2::new(x, rect.center().y))]
+            } else {
+                Vec::new()
+            };
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64 * 0.1),
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    rect = ChoiceToggle::new(&mut value, &options)
+                        .hints(hints)
+                        .show(ui)
+                        .rect;
+                },
+            );
+            // The visible tooltip areas this frame, by their rects.
+            let tooltip_rects: Vec<Rect> = ctx.memory(|m| {
+                m.areas()
+                    .visible_layer_ids()
+                    .into_iter()
+                    .filter(|l| l.order == egui::Order::Tooltip)
+                    .filter_map(|l| m.area_rect(l.id))
+                    .collect()
+            });
+            tips = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => {
+                        let at = t.visual_bounding_rect();
+                        tooltip_rects
+                            .iter()
+                            .any(|r| r.contains_rect(at))
+                            .then(|| t.galley.text().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+        }
+        tips
+    }
+
+    #[test]
+    fn hovering_a_segment_shows_its_own_hint_in_the_tooltip_layer() {
+        let hints = ["Ortho (F8)", "Polar (F10)"];
+        assert_eq!(tooltip_texts(&hints, 0), vec!["Ortho (F8)".to_owned()]);
+        assert_eq!(tooltip_texts(&hints, 1), vec!["Polar (F10)".to_owned()]);
+        // The third option has no entry: no hint.
+        assert!(tooltip_texts(&hints, 2).is_empty());
+        // No hints at all: nothing in the tooltip layer.
+        assert!(tooltip_texts(&[], 1).is_empty());
     }
 
     #[test]
