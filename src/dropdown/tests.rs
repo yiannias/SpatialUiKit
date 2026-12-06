@@ -989,3 +989,346 @@ fn an_open_list_closes_when_its_control_stops_being_drawn() {
     h.settle(2, &mut |ui| fx.show(ui));
     assert!(fx.last.as_ref().unwrap().popup_rect.is_none());
 }
+
+// ---- Paint record: the option list paints exactly as before the custom body
+// was added (Properties pod menus, 2026-12-05). A Category-shaped dropdown
+// (lazy options, indents, width 90, "Multiple" in italics) in every state.
+
+fn record_shape(shape: &egui::Shape, out: &mut Vec<String>) {
+    use egui::Shape;
+    let c = |c: Color32| format!("#{:02X}{:02X}{:02X}{:02X}", c.r(), c.g(), c.b(), c.a());
+    match shape {
+        Shape::Vec(v) => v.iter().for_each(|s| record_shape(s, out)),
+        Shape::Noop => {}
+        Shape::Rect(r) => out.push(format!(
+            "rect {:?} r{:?} fill {} stroke {} {}",
+            r.rect,
+            r.corner_radius,
+            c(r.fill),
+            r.stroke.width,
+            c(r.stroke.color)
+        )),
+        Shape::Text(t) => out.push(format!(
+            "text {:?} at {:?} {} {}",
+            t.galley.text(),
+            t.pos,
+            c(t.fallback_color),
+            t.galley
+                .job
+                .sections
+                .first()
+                .map_or(false, |s| s.format.italics)
+        )),
+        Shape::LineSegment { points, stroke } => out.push(format!(
+            "line {points:?} {} {}",
+            stroke.width,
+            c(stroke.color)
+        )),
+        Shape::Path(p) => out.push(format!(
+            "path {:?} closed {} fill {} stroke {} {}",
+            p.points,
+            p.closed,
+            c(p.fill),
+            p.stroke.width,
+            format!("{:?}", p.stroke.color)
+        )),
+        Shape::Circle(ci) => out.push(format!(
+            "circle {:?} {} fill {} stroke {} {}",
+            ci.center,
+            ci.radius,
+            c(ci.fill),
+            ci.stroke.width,
+            c(ci.stroke.color)
+        )),
+        other => out.push(format!("other {other:?}")),
+    }
+}
+
+fn record(out: &egui::FullOutput) -> String {
+    let mut v = Vec::new();
+    for c in &out.shapes {
+        v.push(format!("clip {:?}", c.clip_rect));
+        record_shape(&c.shape, &mut v);
+    }
+    v.join("\n")
+}
+
+const CATEGORIES: [(&str, usize); 6] = [
+    ("None", 0),
+    ("Walls", 0),
+    ("Exterior", 1),
+    ("Interior", 1),
+    ("Doors", 0),
+    ("Furniture with a very long name", 0),
+];
+
+struct CategoryFx {
+    current: &'static str,
+    mixed: bool,
+    control: Rect,
+    picked: Vec<usize>,
+}
+
+impl CategoryFx {
+    fn show(&mut self, ui: &mut Ui) {
+        let mut child = ui.new_child(UiBuilder::new().max_rect(self.control));
+        let current = self.current;
+        let mixed = self.mixed;
+        let dd = Dropdown::new("category_record")
+            .selected_text(if mixed { "Multiple" } else { current })
+            .italic_text(mixed)
+            .width(90.0)
+            .lazy_options(move || {
+                let options = CATEGORIES
+                    .iter()
+                    .map(|&(n, d)| DropdownOption::new(n).indent(d as f32 * 12.0))
+                    .collect();
+                let selected = if mixed {
+                    None
+                } else {
+                    CATEGORIES.iter().position(|&(n, _)| n == current)
+                };
+                (options, selected)
+            });
+        if let Some(i) = dd.show(&mut child).chosen {
+            self.picked.push(i);
+        }
+    }
+}
+
+fn category_record_all() -> String {
+    let mut s = String::new();
+    for dark in [true, false] {
+        for (mixed, y) in [(false, 40.0), (true, 40.0), (false, 640.0)] {
+            let mut h = Harness::new();
+            h.ctx.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            let mut fx = CategoryFx {
+                current: "Walls",
+                mixed,
+                control: Rect::from_min_size(Pos2::new(40.0, y), Vec2::new(90.0, 22.0)),
+                picked: Vec::new(),
+            };
+            let name = format!("dark {dark} mixed {mixed} y {y}");
+            let mut show = |ui: &mut Ui| fx.show(ui);
+            h.settle(3, &mut show);
+            let out = h.frame(Vec::new(), &mut show);
+            s += &format!("== {name} closed\n{}\n", record(&out));
+            let c = Pos2::new(80.0, y + 11.0);
+            h.frame(vec![Event::PointerMoved(c)], &mut show);
+            let out = h.frame(Vec::new(), &mut show);
+            s += &format!("== {name} closed hover\n{}\n", record(&out));
+            h.click(c, &mut show);
+            let out = h.frame(Vec::new(), &mut show);
+            s += &format!("== {name} open\n{}\n", record(&out));
+            let row = if y > 300.0 { y - 30.0 } else { y + 34.0 };
+            h.frame(vec![Event::PointerMoved(Pos2::new(80.0, row))], &mut show);
+            let out = h.frame(Vec::new(), &mut show);
+            s += &format!("== {name} open row hover\n{}\n", record(&out));
+            h.key(Key::ArrowDown, &mut show);
+            let out = h.frame(Vec::new(), &mut show);
+            s += &format!("== {name} open key cursor\n{}\n", record(&out));
+            h.key(Key::Escape, &mut show);
+            let out = h.frame(Vec::new(), &mut show);
+            s += &format!("== {name} after escape\n{}\n", record(&out));
+            drop(show);
+            assert!(fx.picked.is_empty());
+        }
+    }
+    s
+}
+
+#[test]
+fn the_category_dropdown_paints_exactly_what_it_painted_before_the_custom_body() {
+    let got = category_record_all();
+    let want = include_str!("category_paint_record.txt");
+    if got.replace("\r\n", "\n") != want.replace("\r\n", "\n") {
+        let path = std::env::temp_dir().join("category_paint_record.got.txt");
+        std::fs::write(&path, &got).ok();
+        panic!(
+            "the Category dropdown paints differently; got written to {}",
+            path.display()
+        );
+    }
+}
+
+// ---- Custom body (the Properties pod menus, 2026-12-05) ----------------------
+
+/// A Color-pod-shaped box: two swatch buttons, a slider, a hint line and a
+/// "Default" button that closes it.
+struct CustomFx {
+    control: Rect,
+    built: u32,
+    picked: Vec<&'static str>,
+    slider: f32,
+    last: Option<DropdownResponse>,
+}
+
+impl CustomFx {
+    fn new(control: Rect) -> Self {
+        Self {
+            control,
+            built: 0,
+            picked: Vec::new(),
+            slider: 0.0,
+            last: None,
+        }
+    }
+    fn show(&mut self, ui: &mut Ui) {
+        let built = &mut self.built;
+        let picked = &mut self.picked;
+        let slider = &mut self.slider;
+        let out = Dropdown::new("pod")
+            .selected_text("ByLayer")
+            .at_rect(self.control)
+            .custom_body(120.0, |ui, body| {
+                *built += 1;
+                for name in ["Red", "Blue"] {
+                    if ui.button(name).clicked() {
+                        picked.push(name);
+                    }
+                }
+                ui.add(egui::Slider::new(slider, 0.0..=100.0));
+                ui.label("Hint line");
+                if ui.button("Default").clicked() {
+                    picked.push("Default");
+                    body.close();
+                }
+            })
+            .show(ui);
+        self.last = Some(out);
+    }
+}
+
+fn custom_open(h: &mut Harness, fx: &mut CustomFx) {
+    h.settle(3, &mut |ui| fx.show(ui));
+    let c = fx.control.center();
+    h.click(c, &mut |ui| fx.show(ui));
+}
+
+#[test]
+fn a_custom_body_opens_as_one_box_below_the_field_at_its_width() {
+    let mut h = Harness::new();
+    let mut fx = CustomFx::new(control_at(40.0));
+    h.settle(3, &mut |ui| fx.show(ui));
+    assert_eq!(fx.built, 0, "the body is not drawn while closed");
+    custom_open(&mut h, &mut fx);
+    let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+    let last = fx.last.as_ref().unwrap();
+    let r = last.popup_rect.expect("open");
+    assert_eq!(last.direction, Some(Direction::Down));
+    assert_eq!(r.min, fx.control.min, "the box starts at the field");
+    assert_eq!(r.width(), fx.control.width(), "as wide as the field");
+    assert_eq!(r.height(), 28.0 + 120.0 + 1.0, "field row, body, edge");
+    for label in ["ByLayer", "Red", "Blue", "Hint line", "Default"] {
+        let p = text_pos(&out, label);
+        assert!(r.contains(p), "{label} inside the box at {p:?}");
+    }
+    assert!(
+        text_pos(&out, "Red").y > fx.control.bottom(),
+        "the body hangs below the field row"
+    );
+    assert!(!texts(&out).iter().any(|(t, _)| t == "No options"));
+}
+
+#[test]
+fn a_custom_body_keeps_its_widgets_live_and_closes_on_escape_outside_or_close() {
+    let mut h = Harness::new();
+    let mut fx = CustomFx::new(control_at(40.0));
+    custom_open(&mut h, &mut fx);
+    let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+    // A click on a swatch reaches it and the box stays open.
+    let red = text_pos(&out, "Red");
+    h.click(red, &mut |ui| fx.show(ui));
+    assert_eq!(fx.picked, vec!["Red"]);
+    assert!(fx.last.as_ref().unwrap().popup_rect.is_some(), "still open");
+    // Arrow keys belong to the body (a focused slider), not to the box.
+    h.key(Key::ArrowDown, &mut |ui| fx.show(ui));
+    assert!(fx.last.as_ref().unwrap().popup_rect.is_some());
+    // Escape closes.
+    h.key(Key::Escape, &mut |ui| fx.show(ui));
+    assert!(
+        fx.last.as_ref().unwrap().popup_rect.is_none(),
+        "Escape closes"
+    );
+    // A press outside closes.
+    custom_open(&mut h, &mut fx);
+    assert!(fx.last.as_ref().unwrap().popup_rect.is_some());
+    h.click(Pos2::new(700.0, 600.0), &mut |ui| fx.show(ui));
+    assert!(
+        fx.last.as_ref().unwrap().popup_rect.is_none(),
+        "outside closes"
+    );
+    // The body closes it itself.
+    custom_open(&mut h, &mut fx);
+    let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+    let default = text_pos(&out, "Default");
+    h.click(default, &mut |ui| fx.show(ui));
+    assert_eq!(fx.picked, vec!["Red", "Default"]);
+    assert!(
+        fx.last.as_ref().unwrap().popup_rect.is_none(),
+        "close() closes"
+    );
+    // Clicking the field row closes too, as in every dropdown.
+    custom_open(&mut h, &mut fx);
+    h.click(fx.control.center(), &mut |ui| fx.show(ui));
+    assert!(fx.last.as_ref().unwrap().popup_rect.is_none());
+}
+
+#[test]
+fn a_custom_body_drags_its_slider() {
+    let mut h = Harness::new();
+    let mut fx = CustomFx::new(control_at(40.0));
+    custom_open(&mut h, &mut fx);
+    let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+    // The slider sits between "Blue" and "Hint line"; drag along its rail.
+    let y = (text_pos(&out, "Blue").y + text_pos(&out, "Hint line").y) / 2.0;
+    let (from, to) = (
+        Pos2::new(fx.control.left() + 12.0, y),
+        Pos2::new(fx.control.left() + 90.0, y),
+    );
+    let mut show = |ui: &mut Ui| fx.show(ui);
+    h.frame(vec![Event::PointerMoved(from)], &mut show);
+    h.frame(
+        vec![Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }],
+        &mut show,
+    );
+    h.frame(vec![Event::PointerMoved(to)], &mut show);
+    h.frame(
+        vec![Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+        &mut show,
+    );
+    drop(show);
+    assert!(fx.slider > 0.0, "the slider moved: {}", fx.slider);
+    assert!(fx.last.as_ref().unwrap().popup_rect.is_some(), "still open");
+}
+
+#[test]
+fn a_custom_body_flips_up_like_a_list_when_there_is_no_room_below() {
+    let mut h = Harness::new();
+    let mut fx = CustomFx::new(control_at(640.0));
+    custom_open(&mut h, &mut fx);
+    let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+    let last = fx.last.as_ref().unwrap();
+    let r = last.popup_rect.expect("open");
+    assert_eq!(last.direction, Some(Direction::Up));
+    assert_eq!(r.max, fx.control.max, "the box ends at the field");
+    assert!(text_pos(&out, "Red").y < fx.control.top());
+    assert!(
+        dropdown_owns_escape(&h.ctx),
+        "Escape belongs to the open box"
+    );
+}

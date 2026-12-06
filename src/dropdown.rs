@@ -37,6 +37,15 @@
 //! letter jumps to the next option starting with it. A click anywhere outside
 //! closes it. Every control and row announces itself to accessibility tools
 //! (`widget_info`).
+//!
+//! # Custom contents
+//!
+//! [`Dropdown::custom_body`] fills the box below the control row with the
+//! caller's own contents (swatches, a slider, hint lines, a footer) instead
+//! of options: the same merged box, placement, width (the control's, or
+//! [`Dropdown::min_popup_width`]), opening and closing, and layer. There are
+//! no options, so the only key is Esc, which closes it; a press outside the
+//! box closes it too, and the body closes it with [`DropdownBody::close`].
 
 use egui::{
     Align, Align2, Color32, CornerRadius, Event, EventFilter, FontId, Id, Key, Layout, Modifiers,
@@ -412,6 +421,23 @@ pub struct DropdownResponse {
     pub direction: Option<Direction>,
 }
 
+/// What a [`Dropdown::custom_body`] can ask of its dropdown.
+#[derive(Debug, Default)]
+pub struct DropdownBody {
+    close: bool,
+}
+
+impl DropdownBody {
+    /// Closes the box after this frame (a pick was made, "Full Color
+    /// Picker..." opened another window).
+    pub fn close(&mut self) {
+        self.close = true;
+    }
+}
+
+/// The caller's contents of a custom box, drawn only while it is open.
+type CustomBody<'a> = Box<dyn FnOnce(&mut Ui, &mut DropdownBody) + 'a>;
+
 /// Builds the options (and the selected index) only once the list is open.
 type LazyOptions<'a> = Box<dyn FnOnce() -> (Vec<DropdownOption<'a>>, Option<usize>) + 'a>;
 
@@ -443,6 +469,7 @@ pub struct Dropdown<'a> {
     empty_text: String,
     bounds: Option<Rect>,
     style: Option<DropdownStyle>,
+    custom: Option<(f32, CustomBody<'a>)>,
 }
 
 impl<'a> Dropdown<'a> {
@@ -470,6 +497,7 @@ impl<'a> Dropdown<'a> {
             empty_text: "No options".to_owned(),
             bounds: None,
             style: None,
+            custom: None,
         }
     }
     /// Text of the closed control; by default the selected option's text.
@@ -583,6 +611,21 @@ impl<'a> Dropdown<'a> {
         self
     }
 
+    /// Fills the box below the control row with `body` instead of options
+    /// (see "Custom contents" above). `height` is the body's natural height:
+    /// the box asks for it and scrolls the body when less fits. `body` runs
+    /// only while the box is open, inside it, at the box's width; give the
+    /// closed control its text with [`Self::selected_text`] (and
+    /// [`Self::control_thumb`]). Options added as well are ignored.
+    pub fn custom_body(
+        mut self,
+        height: f32,
+        body: impl FnOnce(&mut Ui, &mut DropdownBody) + 'a,
+    ) -> Self {
+        self.custom = Some((height.max(0.0), Box::new(body)));
+        self
+    }
+
     /// Shows the dropdown over `items` and returns the item chosen this frame.
     /// `label` names each item and `is_current` marks the current one (shown
     /// on top, highlighted). The convenience form for a list of values (enum
@@ -676,6 +719,14 @@ impl<'a> Dropdown<'a> {
         let enabled = ui.is_enabled();
         let now = ui.ctx().cumulative_frame_nr();
         let mut st: State = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+        let custom_h = self.custom.as_ref().map(|(h, _)| *h);
+        let mut custom = self.custom.take();
+        if custom_h.is_some() {
+            self.options.clear();
+            self.lazy = None;
+            self.selected = None;
+            self.layout = DropdownLayout::List;
+        }
         // Closed when disabled, or when the control was not drawn for a frame
         // (its panel closed or scrolled away while the list was open).
         if st.open && (!enabled || now > st.seen.saturating_add(1)) {
@@ -792,7 +843,9 @@ impl<'a> Dropdown<'a> {
         };
         let grid_gap = 4.0;
         let grid_pad = 4.0;
-        let body_h = if n == 0 {
+        let body_h = if let Some(h) = custom_h {
+            h
+        } else if n == 0 {
             row_h
         } else if list_mode {
             others.len() as f32 * row_h
@@ -832,14 +885,18 @@ impl<'a> Dropdown<'a> {
         // A list shows at most `DEFAULT_VISIBLE_ROWS` rows and scrolls beyond
         // that, so a long list still opens downward where a short window could
         // not hold it whole; a grid is capped by its caller.
-        let cap = self.max_popup_height.unwrap_or(if list_mode {
+        let cap = self.max_popup_height.unwrap_or(if custom_h.is_some() {
+            f32::INFINITY
+        } else if list_mode {
             ctrl_h + DEFAULT_VISIBLE_ROWS * row_h + 1.0
         } else {
             f32::INFINITY
         });
         let wanted = (ctrl_h + body_h + 1.0).min(cap.max(ctrl_h + row_h));
         let min_below = ctrl_h
-            + if list_mode {
+            + if let Some(h) = custom_h {
+                h.min(4.0 * row_h)
+            } else if list_mode {
                 4.0 * row_h
             } else {
                 tile.y + 2.0 * grid_pad
@@ -910,7 +967,21 @@ impl<'a> Dropdown<'a> {
 
         // Keyboard. (Not on the frame that opened it: the Enter or Space that
         // opened it is still in this frame's input.)
-        if st.open && !just_opened {
+        // A custom box: Esc or a press outside closes it. Its body may hold
+        // focus (a slider, a field), so the control's focus is not required.
+        if st.open && !just_opened && custom_h.is_some() {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                st.open = false;
+            }
+            if st.open && ui.input(|i| i.pointer.any_pressed()) {
+                if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                    if !box_rect.contains(p) {
+                        st.open = false;
+                    }
+                }
+            }
+        }
+        if st.open && !just_opened && custom_h.is_none() {
             // Keys act only while the control has focus. A press or hover in
             // the box keeps (re-takes) it; focus moved elsewhere closes the list.
             let pointer_in = ui
@@ -924,7 +995,7 @@ impl<'a> Dropdown<'a> {
                 }
             }
         }
-        if st.open && !just_opened {
+        if st.open && !just_opened && custom_h.is_none() {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     id,
@@ -1107,7 +1178,8 @@ impl<'a> Dropdown<'a> {
                     // Header row: the control itself, at the box's edge.
                     let inner_header = header_rect.shrink(1.0);
                     let h_resp = pui.interact(header_rect, id.with("header"), Sense::CLICK);
-                    let has_body = n > 0 && (!list_mode || !others.is_empty() || !header_is_option);
+                    let has_body = custom_h.is_some()
+                        || (n > 0 && (!list_mode || !others.is_empty() || !header_is_option));
                     let head_round = row_rounding(ri, !up || !has_body, up || !has_body);
                     if header_is_option || !list_mode {
                         pui.painter()
@@ -1152,194 +1224,231 @@ impl<'a> Dropdown<'a> {
                     );
                     body.set_clip_rect(body_rect.intersect(pui.clip_rect()));
                     let visible_h = body_rect.height();
-                    egui::ScrollArea::vertical()
-                        .id_salt(id.with("scroll"))
-                        .max_height(visible_h)
-                        // A scrollable dropdown needs an always-visible cue;
-                        // relying on the platform's hover-only scrollbar made
-                        // the remainder of long choice lists look unavailable.
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
-                        )
-                        .auto_shrink([false, false])
-                        // Opening upward, the options nearest the control are at
-                        // the bottom: start there.
-                        .stick_to_bottom(up)
-                        .show(&mut body, |sui| {
-                            sui.spacing_mut().item_spacing = Vec2::ZERO;
-                            if n == 0 {
-                                let (rect, _) = sui.allocate_exact_size(
-                                    Vec2::new(popup_w - 2.0, row_h),
-                                    Sense::hover(),
-                                );
-                                sui.painter().text(
-                                    Pos2::new(rect.left() + pad, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    &self.empty_text,
-                                    font.clone(),
-                                    style.text.gamma_multiply(0.6),
-                                );
-                            } else if list_mode {
-                                let m = visual_rows.len();
-                                for (k, &i) in visual_rows.iter().enumerate() {
-                                    let opt = &self.options[i];
-                                    if opt.heading {
-                                        let (rect, _) = sui.allocate_exact_size(
-                                            Vec2::new(popup_w - 2.0, row_h),
-                                            Sense::hover(),
-                                        );
-                                        sui.painter().text(
-                                            Pos2::new(rect.left() + pad + 1.0, rect.center().y),
-                                            Align2::LEFT_CENTER,
-                                            &opt.text,
-                                            FontId::proportional((font.size * 0.85).max(8.0)),
-                                            style.text.gamma_multiply(0.55),
-                                        );
-                                        continue;
-                                    }
-                                    let (rect, row) = sui.allocate_exact_size(
+                    if let Some((_, paint)) = custom.take() {
+                        // The caller's own contents, at the box's width; a
+                        // scrollbar only when the body does not fit.
+                        egui::ScrollArea::vertical()
+                            .id_salt(id.with("scroll"))
+                            .max_height(visible_h)
+                            .auto_shrink([false, false])
+                            .stick_to_bottom(up)
+                            .show(&mut body, |sui| {
+                                let mut ctl = DropdownBody::default();
+                                paint(sui, &mut ctl);
+                                if ctl.close {
+                                    close = true;
+                                }
+                            });
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt(id.with("scroll"))
+                            .max_height(visible_h)
+                            // A scrollable dropdown needs an always-visible cue;
+                            // relying on the platform's hover-only scrollbar made
+                            // the remainder of long choice lists look unavailable.
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                            )
+                            .auto_shrink([false, false])
+                            // Opening upward, the options nearest the control are at
+                            // the bottom: start there.
+                            .stick_to_bottom(up)
+                            .show(&mut body, |sui| {
+                                sui.spacing_mut().item_spacing = Vec2::ZERO;
+                                if n == 0 {
+                                    let (rect, _) = sui.allocate_exact_size(
                                         Vec2::new(popup_w - 2.0, row_h),
-                                        Sense::CLICK,
+                                        Sense::hover(),
                                     );
-                                    let rect = rect.translate(Vec2::new(1.0, 0.0));
-                                    let round = row_rounding(ri, up && k == 0, !up && k == m - 1);
-                                    let is_cursor = st.kbd && st.cursor == Some(i);
-                                    if row.hovered() {
-                                        hovered_any = Some(i);
-                                    }
-                                    if row.hovered() || is_cursor {
-                                        sui.painter().rect_filled(rect, round, style.hover_fill);
-                                    }
-                                    if is_cursor && focus {
-                                        sui.painter().rect_stroke(
-                                            rect,
-                                            round,
-                                            style.focus,
-                                            StrokeKind::Inside,
+                                    sui.painter().text(
+                                        Pos2::new(rect.left() + pad, rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        &self.empty_text,
+                                        font.clone(),
+                                        style.text.gamma_multiply(0.6),
+                                    );
+                                } else if list_mode {
+                                    let m = visual_rows.len();
+                                    for (k, &i) in visual_rows.iter().enumerate() {
+                                        let opt = &self.options[i];
+                                        if opt.heading {
+                                            let (rect, _) = sui.allocate_exact_size(
+                                                Vec2::new(popup_w - 2.0, row_h),
+                                                Sense::hover(),
+                                            );
+                                            sui.painter().text(
+                                                Pos2::new(rect.left() + pad + 1.0, rect.center().y),
+                                                Align2::LEFT_CENTER,
+                                                &opt.text,
+                                                FontId::proportional((font.size * 0.85).max(8.0)),
+                                                style.text.gamma_multiply(0.55),
+                                            );
+                                            continue;
+                                        }
+                                        let (rect, row) = sui.allocate_exact_size(
+                                            Vec2::new(popup_w - 2.0, row_h),
+                                            Sense::CLICK,
                                         );
-                                    }
-                                    if is_cursor && st.scroll_to_cursor {
-                                        sui.scroll_to_rect(rect, None);
-                                    }
-                                    let mut left = rect.left() + pad + opt.indent;
-                                    if let Some(paint) = &opt.thumb {
-                                        let t = Rect::from_min_size(
-                                            Pos2::new(left, rect.center().y - thumb_side / 2.0),
-                                            Vec2::splat(thumb_side),
+                                        let rect = rect.translate(Vec2::new(1.0, 0.0));
+                                        let round =
+                                            row_rounding(ri, up && k == 0, !up && k == m - 1);
+                                        let is_cursor = st.kbd && st.cursor == Some(i);
+                                        if row.hovered() {
+                                            hovered_any = Some(i);
+                                        }
+                                        if row.hovered() || is_cursor {
+                                            sui.painter().rect_filled(
+                                                rect,
+                                                round,
+                                                style.hover_fill,
+                                            );
+                                        }
+                                        if is_cursor && focus {
+                                            sui.painter().rect_stroke(
+                                                rect,
+                                                round,
+                                                style.focus,
+                                                StrokeKind::Inside,
+                                            );
+                                        }
+                                        if is_cursor && st.scroll_to_cursor {
+                                            sui.scroll_to_rect(rect, None);
+                                        }
+                                        let mut left = rect.left() + pad + opt.indent;
+                                        if let Some(paint) = &opt.thumb {
+                                            let t = Rect::from_min_size(
+                                                Pos2::new(left, rect.center().y - thumb_side / 2.0),
+                                                Vec2::splat(thumb_side),
+                                            );
+                                            paint(sui, t);
+                                            left = t.right() + 6.0;
+                                        }
+                                        let shown = paint_text(
+                                            sui,
+                                            Pos2::new(left, rect.center().y),
+                                            rect.right() - left - pad,
+                                            &opt.text,
+                                            opt.italic,
+                                            &font,
+                                            style.text,
                                         );
-                                        paint(sui, t);
-                                        left = t.right() + 6.0;
-                                    }
-                                    let shown = paint_text(
-                                        sui,
-                                        Pos2::new(left, rect.center().y),
-                                        rect.right() - left - pad,
-                                        &opt.text,
-                                        opt.italic,
-                                        &font,
-                                        style.text,
-                                    );
-                                    row.widget_info(|| {
-                                        WidgetInfo::selected(Role::Button, true, false, &opt.text)
-                                    });
-                                    let row = if let Some(tip) = &opt.tooltip {
-                                        row.on_hover_text(tip)
-                                    } else if shown != opt.text {
-                                        row.on_hover_text(&opt.text)
-                                    } else {
-                                        row
-                                    };
-                                    if row.clicked() {
-                                        chosen = Some(i);
-                                        close = true;
-                                    }
-                                }
-                            } else {
-                                let rows = n.div_ceil(cols);
-                                let grid_h = 2.0 * grid_pad
-                                    + rows as f32 * tile.y
-                                    + (rows.saturating_sub(1)) as f32 * grid_gap;
-                                let (area, _) = sui.allocate_exact_size(
-                                    Vec2::new(popup_w - 2.0, grid_h),
-                                    Sense::hover(),
-                                );
-                                let origin = area.min + Vec2::new(grid_pad + 1.0, grid_pad);
-                                for (i, opt) in self.options.iter().enumerate() {
-                                    let (cx, cy) = (i % cols, i / cols);
-                                    let tr = Rect::from_min_size(
-                                        origin
-                                            + Vec2::new(
-                                                cx as f32 * (tile.x + grid_gap),
-                                                cy as f32 * (tile.y + grid_gap),
-                                            ),
-                                        tile,
-                                    );
-                                    let resp = sui.interact(tr, id.with(("tile", i)), Sense::CLICK);
-                                    let is_cur = Some(i) == selected;
-                                    let is_cursor = st.kbd && st.cursor == Some(i);
-                                    if resp.hovered() {
-                                        hovered_any = Some(i);
-                                    }
-                                    if is_cur {
-                                        sui.painter().rect_filled(tr, 4.0, style.selected_fill);
-                                    } else if resp.hovered() || is_cursor {
-                                        sui.painter().rect_filled(tr, 4.0, style.hover_fill);
-                                    }
-                                    if is_cur || is_cursor {
-                                        let stroke = if is_cursor && focus {
-                                            style.focus
+                                        row.widget_info(|| {
+                                            WidgetInfo::selected(
+                                                Role::Button,
+                                                true,
+                                                false,
+                                                &opt.text,
+                                            )
+                                        });
+                                        let row = if let Some(tip) = &opt.tooltip {
+                                            row.on_hover_text(tip)
+                                        } else if shown != opt.text {
+                                            row.on_hover_text(&opt.text)
                                         } else {
-                                            Stroke::new(1.5, style.text.gamma_multiply(0.85))
+                                            row
                                         };
-                                        sui.painter().rect_stroke(
-                                            tr,
-                                            4.0,
-                                            stroke,
-                                            StrokeKind::Inside,
-                                        );
+                                        if row.clicked() {
+                                            chosen = Some(i);
+                                            close = true;
+                                        }
                                     }
-                                    if is_cursor && st.scroll_to_cursor {
-                                        sui.scroll_to_rect(tr, None);
-                                    }
-                                    let tfont = self.tile_font.as_ref().unwrap_or(&font);
-                                    let label_h = tfont.size + 6.0;
-                                    if let Some(paint) = &opt.thumb {
-                                        let t = Rect::from_min_max(
-                                            tr.min + Vec2::splat(3.0),
-                                            Pos2::new(tr.right() - 3.0, tr.bottom() - label_h),
+                                } else {
+                                    let rows = n.div_ceil(cols);
+                                    let grid_h = 2.0 * grid_pad
+                                        + rows as f32 * tile.y
+                                        + (rows.saturating_sub(1)) as f32 * grid_gap;
+                                    let (area, _) = sui.allocate_exact_size(
+                                        Vec2::new(popup_w - 2.0, grid_h),
+                                        Sense::hover(),
+                                    );
+                                    let origin = area.min + Vec2::new(grid_pad + 1.0, grid_pad);
+                                    for (i, opt) in self.options.iter().enumerate() {
+                                        let (cx, cy) = (i % cols, i / cols);
+                                        let tr = Rect::from_min_size(
+                                            origin
+                                                + Vec2::new(
+                                                    cx as f32 * (tile.x + grid_gap),
+                                                    cy as f32 * (tile.y + grid_gap),
+                                                ),
+                                            tile,
                                         );
-                                        paint(sui, t);
-                                        paint_text_centered(
-                                            sui,
-                                            Rect::from_min_max(
-                                                Pos2::new(tr.left() + 2.0, tr.bottom() - label_h),
-                                                Pos2::new(tr.right() - 2.0, tr.bottom()),
-                                            ),
-                                            &opt.text,
-                                            tfont,
-                                            style.text,
+                                        let resp =
+                                            sui.interact(tr, id.with(("tile", i)), Sense::CLICK);
+                                        let is_cur = Some(i) == selected;
+                                        let is_cursor = st.kbd && st.cursor == Some(i);
+                                        if resp.hovered() {
+                                            hovered_any = Some(i);
+                                        }
+                                        if is_cur {
+                                            sui.painter().rect_filled(tr, 4.0, style.selected_fill);
+                                        } else if resp.hovered() || is_cursor {
+                                            sui.painter().rect_filled(tr, 4.0, style.hover_fill);
+                                        }
+                                        if is_cur || is_cursor {
+                                            let stroke = if is_cursor && focus {
+                                                style.focus
+                                            } else {
+                                                Stroke::new(1.5, style.text.gamma_multiply(0.85))
+                                            };
+                                            sui.painter().rect_stroke(
+                                                tr,
+                                                4.0,
+                                                stroke,
+                                                StrokeKind::Inside,
+                                            );
+                                        }
+                                        if is_cursor && st.scroll_to_cursor {
+                                            sui.scroll_to_rect(tr, None);
+                                        }
+                                        let tfont = self.tile_font.as_ref().unwrap_or(&font);
+                                        let label_h = tfont.size + 6.0;
+                                        if let Some(paint) = &opt.thumb {
+                                            let t = Rect::from_min_max(
+                                                tr.min + Vec2::splat(3.0),
+                                                Pos2::new(tr.right() - 3.0, tr.bottom() - label_h),
+                                            );
+                                            paint(sui, t);
+                                            paint_text_centered(
+                                                sui,
+                                                Rect::from_min_max(
+                                                    Pos2::new(
+                                                        tr.left() + 2.0,
+                                                        tr.bottom() - label_h,
+                                                    ),
+                                                    Pos2::new(tr.right() - 2.0, tr.bottom()),
+                                                ),
+                                                &opt.text,
+                                                tfont,
+                                                style.text,
+                                            );
+                                        } else {
+                                            paint_text_centered(
+                                                sui,
+                                                tr.shrink2(Vec2::new(2.0, 0.0)),
+                                                &opt.text,
+                                                tfont,
+                                                style.text,
+                                            );
+                                        }
+                                        resp.widget_info(|| {
+                                            WidgetInfo::selected(
+                                                Role::Button,
+                                                true,
+                                                is_cur,
+                                                &opt.text,
+                                            )
+                                        });
+                                        let resp = resp.on_hover_text(
+                                            opt.tooltip.as_deref().unwrap_or(&opt.text),
                                         );
-                                    } else {
-                                        paint_text_centered(
-                                            sui,
-                                            tr.shrink2(Vec2::new(2.0, 0.0)),
-                                            &opt.text,
-                                            tfont,
-                                            style.text,
-                                        );
-                                    }
-                                    resp.widget_info(|| {
-                                        WidgetInfo::selected(Role::Button, true, is_cur, &opt.text)
-                                    });
-                                    let resp = resp
-                                        .on_hover_text(opt.tooltip.as_deref().unwrap_or(&opt.text));
-                                    if resp.clicked() {
-                                        chosen = Some(i);
-                                        close = true;
+                                        if resp.clicked() {
+                                            chosen = Some(i);
+                                            close = true;
+                                        }
                                     }
                                 }
-                            }
-                        });
+                            });
+                    }
                     // Outline last, so rows never poke past the rounded corners.
                     pui.painter().rect_stroke(
                         box_rect,
