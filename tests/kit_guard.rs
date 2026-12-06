@@ -146,6 +146,21 @@ const RULES: &[Rule] = &[
         ],
     },
     Rule {
+        name: "icon button",
+        use_instead: "`icon_button::IconButton` (or `icon_button::paint_state` for a host that paints its own content)",
+        // The on-state 1 px frame in 70% of the highlight: only a copy of
+        // the icon button's look draws it.
+        needles: &[
+            concat!("gamma_multiply(0.7)),egui::", "StrokeKind::Inside"),
+            concat!("gamma_multiply(0.7)),", "StrokeKind::Inside"),
+        ],
+        allowed: &[(
+            "mini_ribbon.rs",
+            1,
+            "follow-up: the mini ribbon's buttons rest in the inactive text colour in dark mode too; moving them changes that",
+        )],
+    },
+    Rule {
         name: "search field",
         use_instead: "`search::render_field`",
         needles: &[

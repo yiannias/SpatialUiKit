@@ -13,6 +13,7 @@ pub mod font_picker;
 pub mod fonts;
 pub mod form;
 pub mod glyphs;
+pub mod icon_button;
 pub mod idle_input;
 pub mod interface_tokens;
 pub mod layers;
