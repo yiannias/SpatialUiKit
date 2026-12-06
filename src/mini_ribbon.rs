@@ -397,32 +397,18 @@ impl RibbonHost for MiniHost<'_> {
         let (rect, response) = ui.allocate_exact_size(size, sense);
         let entry = self.entry(key);
         if ui.is_rect_visible(rect) {
-            let accent = self.theme.tool_accent;
-            let visuals = ui.visuals();
-            let hovered = enabled && response.hovered();
-            // Monochrome at rest; color only for state (armed tool).
-            let fg = if !enabled {
-                visuals.weak_text_color().gamma_multiply(0.6)
-            } else if selected {
-                accent
-            } else if hovered {
-                visuals.strong_text_color()
-            } else {
-                visuals.widgets.inactive.fg_stroke.color
-            };
-            if selected {
-                ui.painter()
-                    .rect_filled(rect, 6.0, accent.gamma_multiply(0.16));
-                ui.painter().rect_stroke(
-                    rect,
-                    6.0,
-                    egui::Stroke::new(1.0, accent.gamma_multiply(0.7)),
-                    egui::StrokeKind::Inside,
-                );
-            } else if hovered {
-                ui.painter()
-                    .rect_filled(rect, 6.0, visuals.widgets.hovered.weak_bg_fill);
-            }
+            // The kit's one icon-button look (Chris 2026-12-05: "Yes, move
+            // it."): monochrome at rest, colour only for state (armed tool).
+            let fg = crate::icon_button::paint_state(
+                ui,
+                rect,
+                self.theme.tool_accent,
+                crate::icon_button::IconButtonState {
+                    on: selected,
+                    enabled,
+                    hovered: response.hovered(),
+                },
+            );
             let icon_rect = self.icon_rect(rect);
             let glyph = entry.map_or(key, |entry| entry.glyph);
             if !(self.glyphs)(ui.painter(), ui.ctx(), icon_rect, glyph, fg) {
@@ -616,5 +602,126 @@ mod tests {
         frame(vec![press(true)]);
         let (actions, _) = frame(vec![press(false)]);
         assert_eq!(actions, vec!["t.line"]);
+    }
+
+    /// Every shape a mini ribbon paints: dark and light, one button on, one
+    /// hovered, one at rest, one disabled. Taken before the move onto the
+    /// kit icon button; re-recorded once after it, where only the dark rest
+    /// colour changed (Chris 2026-12-05: "Yes, move it.").
+    fn paint_record() -> String {
+        fn glyph(
+            p: &egui::Painter,
+            _: &egui::Context,
+            r: egui::Rect,
+            _: &str,
+            c: egui::Color32,
+        ) -> bool {
+            p.rect_filled(r.shrink(4.0), 0.0, c);
+            true
+        }
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            let hex = |c: egui::Color32| format!("{:?}", c);
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Noop => {}
+                egui::Shape::Rect(r) => out.push(format!(
+                    "rect {:?} {:?} fill {} stroke {} {}",
+                    r.rect,
+                    r.corner_radius,
+                    hex(r.fill),
+                    r.stroke.width,
+                    hex(r.stroke.color)
+                )),
+                egui::Shape::Text(t) => out.push(format!(
+                    "text {:?} at {:?} {}",
+                    t.galley.text(),
+                    t.pos,
+                    hex(t.fallback_color)
+                )),
+                other => out.push(format!("{other:?}")),
+            }
+        }
+        let mut s = String::new();
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            let mut g = groups("t.line");
+            g[1].items.push(MiniRibbonItem {
+                id: "t.off",
+                glyph: "off",
+                label: "Off",
+                tooltip: "",
+                action: "t.off",
+                selected: false,
+                enabled: false,
+                flyout: Vec::new(),
+            });
+            let mut out = None;
+            for frame in 0..3 {
+                let events = if frame > 0 {
+                    vec![egui::Event::PointerMoved(egui::pos2(70.0, 30.0))]
+                } else {
+                    Vec::new()
+                };
+                out = Some(crate::layout_output(ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = show_floating(
+                            ui,
+                            "record",
+                            egui::pos2(0.0, 0.0),
+                            600.0,
+                            &g,
+                            &MiniRibbonStyle::default(),
+                            &theme(),
+                            &glyph,
+                        );
+                    },
+                )));
+            }
+            let mut v = Vec::new();
+            for c in &out.unwrap().shapes {
+                walk(&c.shape, &mut v);
+            }
+            s += &format!(
+                "== dark {dark}
+{}
+",
+                v.join(
+                    "
+"
+                )
+            );
+        }
+        s
+    }
+
+    #[test]
+    fn the_mini_ribbon_paints_its_recorded_shapes() {
+        let got = paint_record();
+        let want = include_str!("mini_ribbon_paint_record.txt");
+        if got.replace(
+            "
+", "
+",
+        ) != want.replace(
+            "
+", "
+",
+        ) {
+            let path = std::env::temp_dir().join("mini_ribbon_paint_record.got.txt");
+            std::fs::write(&path, &got).ok();
+            panic!(
+                "the mini ribbon paints differently; got written to {}",
+                path.display()
+            );
+        }
     }
 }

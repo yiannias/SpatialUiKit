@@ -154,11 +154,7 @@ const RULES: &[Rule] = &[
             concat!("gamma_multiply(0.7)),egui::", "StrokeKind::Inside"),
             concat!("gamma_multiply(0.7)),", "StrokeKind::Inside"),
         ],
-        allowed: &[(
-            "mini_ribbon.rs",
-            1,
-            "follow-up: the mini ribbon's buttons rest in the inactive text colour in dark mode too; moving them changes that",
-        )],
+        allowed: &[],
     },
     Rule {
         name: "search field",
