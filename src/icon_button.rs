@@ -56,12 +56,53 @@ pub fn content_color(
     if !state.enabled {
         visuals.weak_text_color().gamma_multiply(DISABLED_FADE)
     } else if state.on {
-        highlight
+        on_color(visuals, highlight)
     } else if state.hovered {
         visuals.strong_text_color()
     } else {
         rest_color(visuals)
     }
+}
+
+/// The contrast an on button's content keeps against its own tint: the text
+/// floor, since B, I, and U are letters.
+pub const ON_MIN_CONTRAST: f32 = 4.5;
+
+/// The on-state content (and, at [`ON_FRAME`], frame) colour: `highlight`
+/// itself when it reads at [`ON_MIN_CONTRAST`] against its [`ON_TINT`] tint,
+/// else `highlight` mixed toward the strong text colour just far enough to
+/// (Chris 2026-12-05, option A of the Designer's light-scheme note). One rule
+/// for every scheme: in Neutral White it darkens Mint and Yellow; in Dark it
+/// leaves Mint, Orange, and Yellow as they are. The tint is measured over the
+/// window fill: the floating surface icon buttons sit on (SDB sets it to the
+/// theme's popup background, which matches its surfaces; the mini ribbon sets
+/// it to its own surface).
+pub fn on_color(visuals: &egui::Visuals, highlight: Color32) -> Color32 {
+    mix(
+        highlight,
+        visuals.strong_text_color(),
+        readable_mix(visuals, highlight),
+    )
+}
+
+/// How far (0 to 1, in 1/255 steps) [`on_color`] mixes `highlight` toward
+/// the strong text colour.
+fn readable_mix(visuals: &egui::Visuals, highlight: Color32) -> f32 {
+    let ground = mix(visuals.window_fill, highlight, ON_TINT);
+    let strong = visuals.strong_text_color();
+    (0..=255u16)
+        .map(|i| i as f32 / 255.0)
+        .find(|&t| {
+            let c = mix(highlight, strong, t);
+            crate::os_style::contrast_ratio(c, ground) >= ON_MIN_CONTRAST
+        })
+        .unwrap_or(1.0)
+}
+
+/// `a` mixed toward `b` by `t`, per sRGB channel (as egui blends a faded
+/// colour over an opaque fill).
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    a.lerp_to_gamma(b, t)
 }
 
 /// Paints the state chrome into `rect` (on: tint and frame; hovered: the
@@ -75,7 +116,7 @@ pub fn paint_state(ui: &Ui, rect: Rect, highlight: Color32, state: IconButtonSta
         ui.painter().rect_stroke(
             rect,
             RADIUS,
-            Stroke::new(1.0, highlight.gamma_multiply(ON_FRAME)),
+            Stroke::new(1.0, on_color(visuals, highlight).gamma_multiply(ON_FRAME)),
             StrokeKind::Inside,
         );
     } else if hovered {

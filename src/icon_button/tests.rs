@@ -366,3 +366,107 @@ fn a_group_passes_its_buttons_clicks_through() {
     drop(show);
     assert_eq!(clicked, vec![1]);
 }
+
+/// Neutral White as SDB builds it: white surfaces, `#0F1013` strong text.
+fn neutral_white() -> egui::Visuals {
+    let mut v = egui::Visuals::light();
+    v.panel_fill = Color32::WHITE;
+    v.window_fill = Color32::WHITE;
+    v.widgets.active.fg_stroke.color = Color32::from_rgb(0x0F, 0x10, 0x13);
+    v
+}
+
+const MINT: Color32 = Color32::from_rgb(104, 222, 158);
+const ORANGE: Color32 = Color32::from_rgb(255, 178, 82);
+const YELLOW: Color32 = Color32::from_rgb(250, 214, 64);
+const THEME_GREEN: Color32 = Color32::from_rgb(0x1E, 0x8F, 0x5A);
+
+fn tint_over(ground: Color32, highlight: Color32) -> Color32 {
+    let ch = |g: u8, h: u8| (g as f32 * (1.0 - ON_TINT) + h as f32 * ON_TINT).round() as u8;
+    Color32::from_rgb(
+        ch(ground.r(), highlight.r()),
+        ch(ground.g(), highlight.g()),
+        ch(ground.b(), highlight.b()),
+    )
+}
+
+fn on() -> IconButtonState {
+    IconButtonState {
+        on: true,
+        enabled: true,
+        hovered: false,
+    }
+}
+
+#[test]
+fn on_in_neutral_white_mint_and_yellow_reach_text_contrast_on_their_tint() {
+    let v = neutral_white();
+    for hi in [MINT, YELLOW, THEME_GREEN] {
+        let ground = tint_over(Color32::WHITE, hi);
+        assert!(
+            crate::os_style::contrast_ratio(hi, ground) < 4.5,
+            "{hi:?} fails as is"
+        );
+        let fg = content_color(&v, hi, on());
+        let ratio = crate::os_style::contrast_ratio(fg, ground);
+        assert!(ratio >= 4.5, "{hi:?} -> {fg:?} only {ratio:.2}:1");
+        // Only as far as needed: one step less of the strong text is short.
+        let t = readable_mix(&v, hi);
+        assert!(t > 0.0);
+        let less = mix(hi, v.strong_text_color(), t - 1.0 / 255.0);
+        assert!(
+            crate::os_style::contrast_ratio(less, ground) < 4.5,
+            "{hi:?} mixed further than needed"
+        );
+    }
+}
+
+#[test]
+fn on_in_neutral_white_the_frame_takes_the_adjusted_colour_and_the_tint_the_highlight() {
+    let mut fx = Fx::new(false);
+    fx.ctx.set_visuals(neutral_white());
+    for hi in [MINT, YELLOW] {
+        let mut show = |ui: &mut Ui| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(AT));
+            IconButton::letter("B", AT.size(), hi)
+                .on(true)
+                .show(&mut child);
+        };
+        fx.run(Vec::new(), &mut show);
+        let out = fx.run(Vec::new(), &mut show);
+        let fg = content_color(&neutral_white(), hi, on());
+        assert_ne!(fg, hi);
+        assert_eq!(
+            rects(&out),
+            vec![
+                (AT, hi.gamma_multiply(ON_TINT), 0.0, Color32::TRANSPARENT),
+                (AT, Color32::TRANSPARENT, 1.0, fg.gamma_multiply(ON_FRAME)),
+            ]
+        );
+        assert_eq!(texts(&out), vec![("B".to_owned(), fg)]);
+    }
+}
+
+#[test]
+fn on_in_dark_mint_orange_and_yellow_paint_exactly_as_before() {
+    let mut fx = Fx::new(true);
+    for hi in [MINT, ORANGE, YELLOW] {
+        let mut show = |ui: &mut Ui| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(AT));
+            IconButton::letter("B", AT.size(), hi)
+                .on(true)
+                .show(&mut child);
+        };
+        fx.run(Vec::new(), &mut show);
+        let out = fx.run(Vec::new(), &mut show);
+        // The record from before the readability rule.
+        assert_eq!(
+            rects(&out),
+            vec![
+                (AT, hi.gamma_multiply(0.16), 0.0, Color32::TRANSPARENT),
+                (AT, Color32::TRANSPARENT, 1.0, hi.gamma_multiply(0.7)),
+            ]
+        );
+        assert_eq!(texts(&out), vec![("B".to_owned(), hi)]);
+    }
+}
