@@ -134,10 +134,42 @@ impl<'a, 'o, T: PartialEq + Clone> ChoiceToggle<'a, 'o, T> {
         self
     }
 
+    /// The track's width with every option on one row, honoring
+    /// [`Self::fit_labels`], at `ui`'s current style and zoom: what
+    /// [`Self::show`] paints when the column is at least this wide. For a host
+    /// deciding whether the toggle fits beside its label or goes under it.
+    pub fn one_row_width(&self, ui: &Ui) -> f32 {
+        let label_ws = label_widths(ui, self.options);
+        if self.fit_labels {
+            label_ws
+                .iter()
+                .map(|w| w + 2.0 * SEGMENT_PAD)
+                .fold(0.0_f32, |x, w| x + w)
+                + 2.0 * INNER_PAD
+        } else {
+            let widest = label_ws.iter().copied().fold(0.0_f32, f32::max);
+            (widest + 2.0 * SEGMENT_PAD) * self.options.len() as f32 + 2.0 * INNER_PAD
+        }
+    }
+
     /// Draws the toggle and writes the chosen value; see [`choice_toggle`].
     pub fn show(self, ui: &mut Ui) -> Response {
         show(ui, self.current, self.options, self.fit_labels)
     }
+}
+
+/// Each option's label width in the toggle's font.
+fn label_widths<T>(ui: &Ui, options: &[(T, &str)]) -> Vec<f32> {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    options
+        .iter()
+        .map(|(_, label)| {
+            ui.painter()
+                .layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
+        .collect()
 }
 
 /// Places `widths` (each a segment's own width) left to right in rows no wider
@@ -180,15 +212,7 @@ fn show<T: PartialEq + Clone>(
         ring,
     } = choice_colors(ui);
 
-    let label_ws: Vec<f32> = options
-        .iter()
-        .map(|(_, label)| {
-            ui.painter()
-                .layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE)
-                .size()
-                .x
-        })
-        .collect();
+    let label_ws = label_widths(ui, options);
     let available = ui.available_width();
 
     // Each segment's rect, relative to the track's inner top-left corner.
@@ -606,6 +630,34 @@ mod tests {
         // A 230 px column holds them on one row as well.
         let (_, column) = record_at(230.0, &labels, true, true);
         assert_eq!(column.height(), fitted.height(), "one row at 230 px");
+    }
+
+    #[test]
+    fn one_row_width_is_the_painted_one_row_width_with_fit_labels_on_and_off() {
+        let options = [(0u8, "On paper"), (1u8, "Real size"), (2u8, "Calligraphy")];
+        for zoom in [1.0, 1.25] {
+            for fit in [false, true] {
+                let ctx = egui::Context::default();
+                ctx.set_zoom_factor(zoom);
+                let mut value = 0u8;
+                let (mut predicted, mut painted, mut row_h) = (0.0, Rect::NOTHING, 0.0);
+                let _ = crate::layout_output(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 200.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let toggle = ChoiceToggle::new(&mut value, &options);
+                        let toggle = if fit { toggle.fit_labels() } else { toggle };
+                        predicted = toggle.one_row_width(ui);
+                        row_h = ui.spacing().interact_size.y + 2.0 * INNER_PAD;
+                        painted = toggle.show(ui).rect;
+                    },
+                ));
+                assert_eq!(painted.width(), predicted, "zoom {zoom} fit {fit}");
+                assert_eq!(painted.height(), row_h, "one row at zoom {zoom} fit {fit}");
+            }
+        }
     }
 
     #[test]
