@@ -37,7 +37,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 | `type_find` | `TypeFind` | Typing letters to jump in a list or tree that has no search box. | None |
 | `navigation` | `render_tree`, `NavigationNode`, `NavigationEvent` | Tree rows for navigators built from app data (the Symbol Editor look). | None |
 | `tree_branches` | `paint_elbow`, `elbow_points` | The one rounded branch from a parent's trunk to a child row. | "A tree's branch from parent to child" |
-| `settings` | `SettingsNode`, `Field`, `render_content`, `render_nav`, `render_search` | A declarative Settings tree: navigation, search, and rows. | None |
+| `settings` | `SettingsNode`, `Field`, `render_content`, `render_nav` | A declarative Settings tree: navigation, search, and rows. | None |
 
 ### Windows, Menus, and Chrome
 
@@ -51,7 +51,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 | `ribbon` | `RibbonModule`, `RibbonGroup`, `RibbonButton`, `RibbonFlyout`, `RibbonHost` | The main ribbon: groups, pods, and hold flyouts. | None |
 | `mini_ribbon` | `show`, `show_floating`, `MiniRibbonGroup`, `MiniRibbonItem` | A small floating ribbon for one pane's tools (Pattern Editor, Symbol Editor). | None |
 | `dock` | `DockRegion`, `detect_tab_drag`, `classify_drag_release`, `draw_detach_ghost` | Docking, tabbing, and floating panels. | None |
-| `command_status_panel` | `fit_to_viewport`, `FeedEntry`, `feed_color` | The floating command and status panel over the viewport, with its notification feed. | None |
+| `command_status_panel` | `fit_to_viewport`, `FeedEntry`, `feed_color_with` | The floating command and status panel over the viewport, with its notification feed. | None |
 | `idle_input` | `IdleInputState`, `AliasResolver`, `capsule` | Typing a command alias with no input box, and the capsule that shows it. | None |
 | `sketch` | `framed_region`, `truncate_middle`, `style_list`, `sketch_checkbox` | Older sketch-style widgets: framed regions, text truncation, a thumbnail style list, a check box. | None (see Possible Duplicates) |
 

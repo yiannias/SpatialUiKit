@@ -67,13 +67,6 @@ pub fn feed_mark(kind: FeedKind) -> Option<FeedMark> {
     }
 }
 
-/// Text color for a feed entry's `FeedKind`, in the built-in Dark theme's
-/// colours. The panel itself paints with [`feed_color_with`] and the theme
-/// in force.
-pub fn feed_color(kind: FeedKind) -> egui::Color32 {
-    feed_color_with(kind, &crate::interface_tokens::InterfaceColors::DARK)
-}
-
 /// Text color for a feed entry's `FeedKind` from a theme's interface colours
 /// (SDB TASK-384).
 pub fn feed_color_with(
@@ -577,31 +570,18 @@ pub fn annunciator(
 
 /// Renders the panel's translucent rounded-rect frame at the given opacity
 /// (0.25-1.0, clamped), with the historical hardcoded near-black base color.
-/// Identical styling in both apps. Kept as-is (rather than repointing at
-/// [`panel_frame_with_background`]'s new default) so the host app, which has no
-/// surface-color theming yet, is unaffected by the host app's own theming work.
+/// Identical styling in both apps. A themed app uses [`panel_frame_themed`].
 pub fn panel_frame(opacity: f32) -> egui::Frame {
     panel_frame_themed(opacity, crate::theme::DARK_SURFACE_BACKGROUND, 14)
 }
 
-/// Same as [`panel_frame`], but with a caller-supplied base fill color
-/// instead of the hardcoded near-black -- lets a themeable app match this
-/// panel's background to its own "surface" token (`theme::SurfaceTokens`)
-/// rather than the two drifting independently. Added 2026-09-05 for the host app's
-/// ribbon/dock/CSP surface-color unification; `alpha` (opacity) still comes
-/// from `opacity`, not from `background`'s own alpha channel. Kept as a
-/// thin wrapper over [`panel_frame_themed`] (this panel's historical corner
-/// radius, 14) for existing callers -- the host app itself has since moved to that
-/// function directly, to also share the ribbon/dock's own radius.
-pub fn panel_frame_with_background(opacity: f32, background: egui::Color32) -> egui::Frame {
-    panel_frame_themed(opacity, background, 14)
-}
-
-/// Same as [`panel_frame_with_background`], with the corner radius also
-/// caller-supplied -- added 2026-09-05, same session, so the host app could match
-/// this panel's corners to `spatial_ui_kit::ribbon::FRAME_RADIUS` (8) rather
-/// than this panel's own historical 14, per Chris: the docked panels, the
-/// ribbon, and the CSP should all round the same amount.
+/// Same as [`panel_frame`], with a caller-supplied base fill color and
+/// corner radius -- lets a themeable app match this panel's background to its
+/// own "surface" token (`theme::SurfaceTokens`) and its corners to
+/// `spatial_ui_kit::ribbon::FRAME_RADIUS` (8) rather than this panel's own
+/// historical 14, per Chris (2026-09-05): the docked panels, the ribbon, and
+/// the CSP should all round the same amount. `alpha` (opacity) still comes
+/// from `opacity`, not from `background`'s own alpha channel.
 pub fn panel_frame_themed(
     opacity: f32,
     background: egui::Color32,

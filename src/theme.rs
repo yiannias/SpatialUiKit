@@ -395,33 +395,13 @@ fn no_rim_width() -> DimensionToken {
     DimensionToken::new(0.0)
 }
 
-/// Paints a floating surface's edge from its tokens: the hairline border
-/// *inside* `rect`, then the rim as a stroke of `rim_width` just *outside*
-/// it (same corner radius grown by the rim width). Call it after the fill and
-/// content rect are known. Does nothing for a token that is transparent or
-/// zero-width. The painter's clip is widened by the rim so a surface sitting
-/// at the edge of its parent's clip rect does not lose its outer line.
-pub fn paint_surface_edge(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    corner_radius: f32,
-    tokens: &SurfaceTokens,
-) {
-    let border_w = tokens.border_width.px().unwrap_or(0.0);
-    let border = tokens.border_color.color32().unwrap_or_default();
-    let rim_w = tokens.rim_width.px().unwrap_or(0.0);
-    let rim = tokens.rim_color.color32().unwrap_or_default();
-    paint_edge(
-        painter,
-        rect,
-        corner_radius,
-        (border_w, border),
-        (rim_w, rim),
-    );
-}
-
-/// [`paint_surface_edge`] with already-resolved `(width, color)` pairs, for
-/// callers that carry resolved colours rather than tokens.
+/// Paints a floating surface's edge from resolved `(width, color)` pairs
+/// (`SurfaceTokens::border_*` and `rim_*`): the hairline border *inside*
+/// `rect`, then the rim as a stroke of its width just *outside* it (same
+/// corner radius grown by the rim width). Call it after the fill and content
+/// rect are known. Does nothing for a pair that is transparent or zero-width.
+/// The painter's clip is widened by the rim so a surface sitting at the edge
+/// of its parent's clip rect does not lose its outer line.
 pub fn paint_edge(
     painter: &egui::Painter,
     rect: egui::Rect,

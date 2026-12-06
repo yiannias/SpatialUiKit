@@ -71,7 +71,7 @@ pub struct RibbonButton<A> {
     /// Hover text shown on a disabled button explaining why.
     pub disabled_hint: &'static str,
     /// A hold-past-threshold flyout attached to this button -- see
-    /// [`RibbonFlyout`] and [`button_with_flyout`]. `None` for the common
+    /// [`RibbonFlyout`] and [`button_with_flyout_joined`]. `None` for the common
     /// case of a plain single-action button.
     ///
     /// **Breaking, 2026-09-24:** this field is new on `RibbonButton`, so
@@ -201,7 +201,7 @@ pub trait RibbonHost {
 
     /// The icon's own sub-rect within a button's full `button_rect` --
     /// used to place the "hold for more" hover-hint triangle
-    /// ([`button_with_flyout`]) at its lower-right corner, above any
+    /// ([`button_with_flyout_joined`]) at its lower-right corner, above any
     /// caption. Defaults to the whole button rect, which is correct for a
     /// host with no separate icon/caption split. A host that draws a
     /// caption below a smaller icon box (the host app's `SdbRibbonHost`) overrides
@@ -214,7 +214,7 @@ pub trait RibbonHost {
     /// This one button's own footprint width, height still `button_size().y`
     /// -- used both to size the module frame's content width (so it matches
     /// what `icon_button` actually draws) and, per-button, by
-    /// [`draw_button_row`]/[`button_with_flyout`] to allocate that width.
+    /// [`draw_button_row`]/[`button_with_flyout_joined`] to allocate that width.
     /// Defaults to `button_size().x`, i.e. every button the same fixed
     /// width, which is what every host did before this method existed (the host app
     /// still does).
@@ -337,7 +337,7 @@ const LABEL_STRIP_W: f32 = 16.0;
 /// `pub` since 2026-09-05: Chris asked for the docked side panels' own
 /// corner radius (`sdb_app::frame::docked_side_area`) and the Command &
 /// Status Panel's corner radius
-/// (`spatial_ui_kit::command_status_panel::panel_frame_with_background`) to
+/// (`spatial_ui_kit::command_status_panel::panel_frame_themed`) to
 /// match this one number instead of each guessing its own -- same
 /// motivation as `GAP`'s own `pub` doc comment.
 pub const FRAME_RADIUS: f32 = 8.0;
@@ -666,7 +666,7 @@ fn module_frame_at(
 /// Paints the activation flash: a brief amber pulse over a just-clicked
 /// button, keyed by `flash_id` in egui temp data (not caller state, since
 /// it's pure presentation). Shared by [`draw_button_row`] and
-/// [`button_with_flyout`] so a flyout button's main click gets the same
+/// [`button_with_flyout_joined`] so a flyout button's main click gets the same
 /// feedback as a plain one.
 fn paint_flash(ui: &egui::Ui, rect: egui::Rect, flash_id: egui::Id) {
     if let Some(t0) = ui.ctx().data(|d| d.get_temp::<f64>(flash_id)) {
@@ -692,7 +692,7 @@ fn paint_flash(ui: &egui::Ui, rect: egui::Rect, flash_id: egui::Id) {
 /// Draws one button group's row of icon buttons (no label -- the caller's
 /// [`module_frame`] already drew one) into `ui`, which is expected to already
 /// be scoped to the group's content area with a left-to-right layout. Every
-/// button goes through [`button_with_flyout`] -- a plain button (`flyout:
+/// button goes through [`button_with_flyout_joined`] -- a plain button (`flyout:
 /// None`) behaves exactly as before.
 fn draw_button_row<A: Clone>(
     ui: &mut egui::Ui,
@@ -714,10 +714,10 @@ fn draw_button_row<A: Clone>(
 }
 
 /// Whether `key`'s button currently has a hold in progress or its flyout
-/// open -- the same temp-data state [`button_with_flyout`] itself tracks,
+/// open -- the same temp-data state [`button_with_flyout_joined`] itself tracks,
 /// exposed so a host's `icon_button` can suppress its own hover tooltip
 /// while true. Without this, the tooltip (attached inside `icon_button`,
-/// which runs *before* `button_with_flyout` knows whether a hold started)
+/// which runs *before* `button_with_flyout_joined` knows whether a hold started)
 /// pops up over the flyout's own first item the moment the hold opens it --
 /// `docs/design/2026-09-24_ribbon-pods-spec.md`'s flyout-fixes item (a).
 pub fn is_holding(ctx: &egui::Context, key: &str) -> bool {
@@ -731,7 +731,7 @@ pub fn is_holding(ctx: &egui::Context, key: &str) -> bool {
     held_open || pressing
 }
 
-/// Pure hold-tracking update for [`button_with_flyout`], decoupled from
+/// Pure hold-tracking update for [`button_with_flyout_joined`], decoupled from
 /// egui so it's directly unit-testable: given the previous press/held state
 /// and this frame's raw pointer facts, returns the updated `(press_start,
 /// held_open)`. `pressed_on_button` is true only the frame the pointer goes
@@ -757,7 +757,7 @@ fn update_hold_state(
 }
 
 /// What releasing the pointer resolves to for a button with a flyout --
-/// pure, so [`button_with_flyout`]'s release-frame decision is directly
+/// pure, so [`button_with_flyout_joined`]'s release-frame decision is directly
 /// unit-testable without simulating real egui pointer input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReleaseOutcome {
@@ -807,23 +807,11 @@ fn resolve_release(
 /// A disabled button never opens its flyout (it can't even fire its own
 /// click). All state lives in egui temp memory keyed off `button.key`, so
 /// nothing needs to be threaded back to the caller between frames.
-pub fn button_with_flyout<A: Clone>(
-    ui: &mut egui::Ui,
-    host: &dyn RibbonHost,
-    button: &RibbonButton<A>,
-) -> Vec<A> {
-    button_with_flyout_joined(ui, host, button, Join::Flare, Join::Flare)
-}
-
-/// As [`button_with_flyout`], with explicit end-condition [`Join`]s for the
-/// flyout's own left/right sides -- [`draw_button_row`] uses this, deriving
-/// `left`/`right` from the button's position in its group (`Flush` on the
-/// pod's own first/last button's outer side, `Flare` everywhere else). A
-/// caller that draws its own button row by hand (an app's `RibbonModule::
-/// Custom` render) and wants correct end conditions should call this
-/// directly instead of the plain `button_with_flyout`, which always flares
-/// both sides (the historical behavior, and still correct for a button that
-/// is never at a pod's own edge).
+///
+/// `left` and `right` are the end-condition [`Join`]s for the flyout's own
+/// sides: [`draw_button_row`] derives them from the button's position in its
+/// group (`Flush` on the pod's own first/last button's outer side, `Flare`
+/// everywhere else); a button never at a pod's edge flares both.
 pub fn button_with_flyout_joined<A: Clone>(
     ui: &mut egui::Ui,
     host: &dyn RibbonHost,
@@ -1441,7 +1429,7 @@ pub fn paint_flow_out(
 /// always paints after the module frame's own `Middle`-order painting this
 /// frame). Drawn in a Foreground `Area` so it never affects the ribbon row's
 /// own height/layout. Returns the index of the item released over, this
-/// frame, if any -- the caller (`button_with_flyout`) decides whether that
+/// frame, if any -- the caller (`button_with_flyout_joined`) decides whether that
 /// counts as a pick (only while `presence.interactive`, i.e. not while
 /// closing).
 /// Fraction of the final width/height/radius the flyout starts at, at
@@ -1531,7 +1519,7 @@ fn draw_flyout_column<A>(
     // from a small neck to the final shape, using the same `presence.reveal`
     // (already `MotionSpec::EXPAND`'s springy back-out while opening,
     // `MotionSpec::COLLAPSE`'s plain ease-out while closing -- see
-    // `button_with_flyout`). Overshoot on each is capped at
+    // `button_with_flyout_joined`). Overshoot on each is capped at
     // `MotionSpec::EXPAND_OVERSHOOT_CAP_PX`, paint-only, and never feeds back
     // into ribbon layout (this whole function draws into a Foreground `Area`
     // that never affects row height).
@@ -2295,7 +2283,7 @@ mod tests {
     // ---------------------------------------------------------------
     // Pure interaction-logic tests (`update_hold_state`/`resolve_release`).
     //
-    // These exercise the exact decision logic `button_with_flyout` runs,
+    // These exercise the exact decision logic `button_with_flyout_joined` runs,
     // without going through egui's own pointer/hit-testing pipeline --
     // headless `egui::Context` passes can drive `RawInput::time`
     // deterministically (see `motion.rs`'s own tests), but egui's hit
@@ -2387,7 +2375,7 @@ mod tests {
     /// A held-open flyout that starts closing must keep rendering
     /// (non-interactively) until its collapse animation finishes, then stop
     /// -- the same `Presence` guarantee `motion.rs` tests directly, here
-    /// exercised through the exact id `button_with_flyout` derives for its
+    /// exercised through the exact id `button_with_flyout_joined` derives for its
     /// own presence state.
     #[test]
     fn closing_keeps_rendering_then_stops() {
@@ -2494,7 +2482,7 @@ mod tests {
         let closed_h = measure(&ctx, 0.0);
 
         // Force the flyout open directly in temp data -- the same keys
-        // `button_with_flyout` itself writes.
+        // `button_with_flyout_joined` itself writes.
         let id_root = egui::Id::unique(("ribbon_flyout_button", "test_btn"));
         ctx.data_mut(|d| {
             d.insert_temp(id_root.with("press_start"), 0.0_f64);

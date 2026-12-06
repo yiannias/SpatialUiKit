@@ -731,26 +731,6 @@ pub fn render_menu_bar<A: Clone, Ctx>(
     actions
 }
 
-/// Render [`render_menu_bar`] with the shared full-screen hide/reveal policy.
-/// Existing callers keep the old always-visible behavior until they opt in.
-pub fn render_menu_bar_with_visibility<A: Clone, Ctx>(
-    ui: &mut egui::Ui,
-    tree: &[MenuNode<A, Ctx>],
-    ctx: &Ctx,
-    host: &impl MenuHost,
-    hide_in_full_screen: bool,
-) -> (MenuBarVisibility, Vec<A>) {
-    let visibility = menu_bar_visibility(ui.ctx(), hide_in_full_screen);
-    if !visibility.visible {
-        return (visibility, Vec::new());
-    }
-    let actions = render_menu_bar(ui, tree, ctx, host);
-    if !actions.is_empty() {
-        note_menu_bar_item_used(ui.ctx());
-    }
-    (visibility, actions)
-}
-
 #[cfg(test)]
 mod visibility_tests {
     use super::*;

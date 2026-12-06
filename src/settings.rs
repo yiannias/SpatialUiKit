@@ -494,64 +494,6 @@ pub trait SettingsHost {
 /// Compatibility re-exports. New code should use the shared search module.
 pub use crate::search::{match_range, RowMark};
 
-/// Search box for the nav pane, pinned above the tree per the sketch's "🔍
-/// Search" box. The app owns `query`'s storage (e.g. `egui::Memory`'s
-/// per-frame temp data, keyed by a stable `Id` -- no persistence to disk
-/// needed, it's ephemeral UI state); this just draws the widget. Feed the
-/// same string into [`render_nav`]'s `filter` param.
-///
-/// A fully-rounded pill with the icon *inside* the field, rather than a bare
-/// `egui::TextEdit` with an emoji glued on beside it -- Chris, 2026-08-30,
-/// comparing it unfavorably to 1Password's Windows search field: "much less
-/// comfortable and nice." `corner_radius` = half the field height (a true
-/// pill, not `os_style`'s flat 4px control radius -- search fields read as
-/// a distinct, softer affordance in most native UIs, this one included).
-pub fn render_search_sized(ui: &mut egui::Ui, query: &mut String, height: f32) {
-    render_search_sized_response(ui, query, height);
-}
-
-/// [`render_search_sized`] returning the text field's response, so a host can
-/// react to Enter (`lost_focus`) to step through matches.
-pub fn render_search_sized_response(
-    ui: &mut egui::Ui,
-    query: &mut String,
-    height: f32,
-) -> egui::Response {
-    crate::search::render_field(
-        ui,
-        query,
-        crate::search::SearchFieldOptions {
-            hint: "Search",
-            height,
-            count: crate::search::SearchCount::Hidden,
-        },
-    )
-    .text
-}
-
-/// [`render_search_sized`] with the original, taller padding-driven height.
-pub fn render_search(ui: &mut egui::Ui, query: &mut String) {
-    // Deliberately no `set_min_height`/`horizontal_centered` -- either
-    // stretches to whatever height the surrounding container currently
-    // offers, and since that container (a `Panel::top` in the host app's settings
-    // panel) remembers *this* frame's content height for the *next*
-    // frame's available space, the two compound into runaway growth every
-    // frame (caught live, 2026-08-30: the field grew to fill the entire
-    // nav pane within seconds). Padding via `inner_margin` alone gives the
-    // same taller, more comfortable look without depending on available
-    // height at all -- the field's size is purely intrinsic (icon + text
-    // line + fixed margin), so there's nothing to feed back into.
-    crate::search::render_field(
-        ui,
-        query,
-        crate::search::SearchFieldOptions {
-            hint: "Search",
-            height: ui.spacing().interact_size.y + 8.0,
-            count: crate::search::SearchCount::Hidden,
-        },
-    );
-}
-
 fn label_contains(label: &str, filter_lower: &str) -> bool {
     label.to_ascii_lowercase().contains(filter_lower)
 }
