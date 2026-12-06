@@ -163,3 +163,158 @@ fn a_drag_into_an_unfocused_field_still_selects_what_it_drags_over() {
         "a dragged part, not all: {a}..{b}"
     );
 }
+
+// ---- NumberField: typed numbers commit on Enter or focus loss --------------
+
+/// A Settings-like host: a percent box whose committed value the "app"
+/// applies as the window zoom on the next frame, as Interface Scale does.
+struct NumFx {
+    ctx: egui::Context,
+    frame: u32,
+    /// The app's value.
+    saved: f64,
+    /// Every value the box committed, in order.
+    commits: Vec<f64>,
+    field: Rect,
+    zoom: bool,
+}
+
+impl NumFx {
+    fn new(saved: f64, zoom: bool) -> Self {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut fx = Self {
+            ctx,
+            frame: 0,
+            saved,
+            commits: Vec::new(),
+            field: Rect::NOTHING,
+            zoom,
+        };
+        fx.run(Vec::new());
+        fx.run(Vec::new());
+        fx
+    }
+
+    fn run(&mut self, events: Vec<Event>) {
+        self.frame += 1;
+        if self.zoom {
+            // Re-applied every frame, as the app does with its scale.
+            self.ctx.set_zoom_factor(self.saved as f32 / 100.0);
+        }
+        let mut value = self.saved;
+        let mut field = Rect::NOTHING;
+        let mut committed = false;
+        let mut out = self.ctx.run_ui(
+            RawInput {
+                time: Some(self.frame as f64 * 0.05),
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 300.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = ui.button("Before");
+                let r = NumberField::new(&mut value, 75.0..=200.0)
+                    .step(5.0)
+                    .suffix("%")
+                    .id(egui::Id::unique("percent"))
+                    .show(ui);
+                committed = r.changed();
+                field = r.rect;
+            },
+        );
+        out.textures_delta.clear();
+        if committed {
+            self.commits.push(value);
+            self.saved = value;
+        }
+        self.field = field;
+    }
+
+    fn click(&mut self, at: Pos2) {
+        self.run(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            self.run(vec![Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.run(Vec::new());
+    }
+
+    fn type_keys(&mut self, s: &str) {
+        for ch in s.chars() {
+            self.run(vec![Event::Text(ch.to_string())]);
+            self.run(Vec::new());
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        for pressed in [true, false] {
+            self.run(vec![Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.run(Vec::new());
+    }
+}
+
+#[test]
+fn a_typed_number_commits_once_on_enter_not_per_keystroke_even_with_zoom_reapplied() {
+    for zoom in [false, true] {
+        let mut fx = NumFx::new(100.0, zoom);
+        fx.click(fx.field.center());
+        fx.type_keys("120");
+        assert!(
+            fx.commits.is_empty(),
+            "zoom {zoom}: nothing applied while typing: {:?}",
+            fx.commits
+        );
+        assert_eq!(fx.saved, 100.0, "zoom {zoom}");
+        fx.key(Key::Enter);
+        assert_eq!(fx.commits, vec![120.0], "zoom {zoom}");
+        assert_eq!(fx.saved, 120.0, "zoom {zoom}");
+    }
+}
+
+#[test]
+fn a_typed_number_commits_on_focus_loss_and_is_clamped_and_snapped_to_the_step() {
+    let mut fx = NumFx::new(100.0, false);
+    fx.click(fx.field.center());
+    fx.type_keys("122");
+    // Clicking elsewhere ends the edit: 122 snaps to the 5% step.
+    fx.click(Pos2::new(590.0, 290.0));
+    assert_eq!(fx.commits, vec![120.0]);
+    fx.click(fx.field.center());
+    fx.type_keys("999");
+    fx.key(Key::Enter);
+    assert_eq!(fx.commits, vec![120.0, 200.0], "clamped to the range");
+}
+
+#[test]
+fn escape_or_unreadable_text_keeps_the_old_value() {
+    let mut fx = NumFx::new(100.0, false);
+    fx.click(fx.field.center());
+    fx.type_keys("150");
+    fx.key(Key::Escape);
+    fx.click(fx.field.center());
+    fx.type_keys("abc");
+    fx.key(Key::Enter);
+    assert!(fx.commits.is_empty(), "{:?}", fx.commits);
+    assert_eq!(fx.saved, 100.0);
+}
+
+#[test]
+fn a_number_typed_with_its_suffix_reads_the_same() {
+    let mut fx = NumFx::new(100.0, false);
+    fx.click(fx.field.center());
+    fx.type_keys("135 %");
+    fx.key(Key::Enter);
+    assert_eq!(fx.commits, vec![135.0]);
+}

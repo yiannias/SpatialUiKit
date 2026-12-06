@@ -123,5 +123,124 @@ pub fn select_all_on_focus(ui: &Ui, output: &mut TextEditOutput) {
     }
 }
 
+/// A typed number box: a [`ValueField`] that holds what is typed while it has
+/// focus and commits only on Enter or when focus leaves it, so a value the
+/// app applies at once (Interface Scale re-zooms the window) is never applied
+/// half typed. egui's `DragValue` commits and clamps on every keystroke, so
+/// typing 120 into a 75-200% box went 1 -> 75, then 752 -> 200 (SDB TASK-800,
+/// Reviewer 2026-12-06). Escape, or text that is not a number, keeps the old
+/// value. The committed value is clamped to the range and, with
+/// [`Self::step`], snapped to it. The response is `changed()` on the commit
+/// frame only.
+pub struct NumberField<'a> {
+    value: &'a mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    step: Option<f64>,
+    decimals: Option<usize>,
+    suffix: &'a str,
+    width: f32,
+    id: Option<Id>,
+}
+
+impl<'a> NumberField<'a> {
+    /// A box editing `value` within `range`.
+    pub fn new(value: &'a mut f64, range: std::ops::RangeInclusive<f64>) -> Self {
+        Self {
+            value,
+            range,
+            step: None,
+            decimals: None,
+            suffix: "",
+            width: 56.0,
+            id: None,
+        }
+    }
+
+    /// Snaps a committed value to multiples of `step` (as a slider's step).
+    pub fn step(mut self, step: f64) -> Self {
+        self.step = (step > 0.0).then_some(step);
+        self
+    }
+
+    /// Decimals shown (default: none for a whole-number step, else 2).
+    pub fn decimals(mut self, decimals: usize) -> Self {
+        self.decimals = Some(decimals);
+        self
+    }
+
+    /// Text shown after the number ("%"); a typed suffix is ignored.
+    pub fn suffix(mut self, suffix: &'a str) -> Self {
+        self.suffix = suffix;
+        self
+    }
+
+    /// The box's width (default 56).
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// A stable id (default: the next automatic id in `ui`).
+    pub fn id(mut self, id: Id) -> Self {
+        self.id = Some(id);
+        self
+    }
+
+    fn format(&self, v: f64) -> String {
+        let decimals = self.decimals.unwrap_or(match self.step {
+            Some(s) if s.fract() == 0.0 => 0,
+            Some(_) => 2,
+            None => 0,
+        });
+        format!("{v:.decimals$}{}", self.suffix)
+    }
+
+    fn parse(&self, text: &str) -> Option<f64> {
+        let t = text.trim();
+        let t = t.strip_suffix(self.suffix.trim()).unwrap_or(t).trim();
+        let v: f64 = t.parse().ok().filter(|v: &f64| v.is_finite())?;
+        let v = match self.step {
+            Some(s) => (v / s).round() * s,
+            None => v,
+        };
+        Some(v.clamp(*self.range.start(), *self.range.end()))
+    }
+
+    /// Draws the box; `changed()` on the frame a typed value is committed.
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let id = self.id.unwrap_or_else(|| ui.next_auto_id());
+        let text_key = Id::unique(("spatial_ui_kit_number_field", id));
+        let editing: Option<String> = ui.data(|d| d.get_temp(text_key));
+        let was_focused = ui.memory(|m| m.has_focus(id));
+        let mut text = match (&editing, was_focused) {
+            (Some(t), true) => t.clone(),
+            _ => self.format(*self.value),
+        };
+        let width = self.width;
+        let mut response = ui.add(ValueField::singleline(&mut text).with(|e| {
+            e.id(id)
+                .desired_width(width)
+                .align(egui::Align2::RIGHT_CENTER)
+        }));
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        // Typing changes the text, not the value: `changed()` means a commit.
+        response.flags.set(egui::response::Flags::CHANGED, false);
+        if response.has_focus() {
+            ui.data_mut(|d| d.insert_temp(text_key, text.clone()));
+        } else if was_focused || response.lost_focus() {
+            ui.data_mut(|d| d.remove::<String>(text_key));
+            if !escape {
+                if let Some(v) = self.parse(&text) {
+                    if v != *self.value {
+                        *self.value = v;
+                        response.mark_changed();
+                    }
+                }
+            }
+        }
+        response
+    }
+}
+
 #[cfg(test)]
 mod tests;

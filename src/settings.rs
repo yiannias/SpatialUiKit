@@ -1496,23 +1496,45 @@ fn render_field_row<A: Clone, Ctx>(
                             // affecting sliders anywhere else in the app. The value
                             // readout suffix (e.g. "110%") draws past the track, so
                             // the track itself is narrower than the full width.
-                            ui.spacing_mut().slider_width = CONTROL_WIDGET_WIDTH - 70.0;
-                            let response = ui.add(
-                                egui::Slider::new(&mut val, range.clone())
-                                    .step_by(*step as f64)
-                                    // Whole-number steps read "110%", not "110.0%".
-                                    .fixed_decimals(if step.fract() == 0.0 { 0 } else { 2 })
-                                    .suffix(*suffix),
-                            );
-                            if response.dragged() {
-                                ui.data_mut(|d| d.insert_temp(drag_id, val));
-                            } else if response.drag_stopped() {
-                                ui.data_mut(|d| d.remove::<f32>(drag_id));
-                                actions.push(on_change(val));
-                            } else if response.changed() {
-                                // Keyboard or a single click on the track.
-                                actions.push(on_change(val));
-                            }
+                            //
+                            // The value box beside the track is the kit's
+                            // `NumberField`, not egui's own (`DragValue`): that
+                            // one committed and clamped on every keystroke, so
+                            // typing 120 into Interface Scale applied 1 (clamped
+                            // to 75%), re-zoomed, and ended at 200% (TASK-800).
+                            // This box selects all on a click, holds the typed
+                            // text, and applies it on Enter or focus loss.
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().slider_width = CONTROL_WIDGET_WIDTH - 70.0;
+                                let response = ui.add(
+                                    egui::Slider::new(&mut val, range.clone())
+                                        .step_by(*step as f64)
+                                        .show_value(false),
+                                );
+                                if response.dragged() {
+                                    ui.data_mut(|d| d.insert_temp(drag_id, val));
+                                } else if response.drag_stopped() {
+                                    ui.data_mut(|d| d.remove::<f32>(drag_id));
+                                    actions.push(on_change(val));
+                                } else if response.changed() {
+                                    // Keyboard or a single click on the track.
+                                    actions.push(on_change(val));
+                                }
+                                let mut typed = val as f64;
+                                // Whole-number steps read "110%", not "110.0%".
+                                let typed_box = crate::value_field::NumberField::new(
+                                    &mut typed,
+                                    *range.start() as f64..=*range.end() as f64,
+                                )
+                                .step(*step as f64)
+                                .suffix(suffix)
+                                .width(56.0)
+                                .id(egui::Id::unique(("settings_slider_value", field.id)))
+                                .show(ui);
+                                if typed_box.changed() {
+                                    actions.push(on_change(typed as f32));
+                                }
+                            });
                         }
                     }
 
@@ -2117,3 +2139,6 @@ mod outline_hierarchy_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod slider_row_tests;
