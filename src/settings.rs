@@ -1418,41 +1418,6 @@ fn paint_reset_arrow(
     ));
 }
 
-/// Draws the old one-point changed-row frame. Superseded by [`changed_mark`]
-/// (the frame read as *selected*, Chris 2026-12-06); the kit's own rows no
-/// longer use it. Stays until the apps' hand-drawn rows move, then goes.
-pub fn paint_changed_row_frame(ui: &egui::Ui, row: egui::Rect) {
-    ui.painter().rect_stroke(
-        row,
-        0.0,
-        egui::Stroke::new(1.0, ui.visuals().selection.stroke.color),
-        egui::StrokeKind::Inside,
-    );
-}
-
-/// Draws the old trailing reset arrow and returns its click response.
-/// Superseded by [`changed_mark`], which puts the reset where the dot is
-/// (the far-right arrow "has always annoyed me a bit", Chris 2026-12-06); the
-/// kit's own rows no longer use it. Stays until the apps' hand-drawn rows
-/// move, then goes.
-pub fn changed_row_reset_button(ui: &mut egui::Ui) -> egui::Response {
-    use crate::tooltips::ResponseTooltipExt;
-
-    let side = ui.spacing().interact_size.y.min(22.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
-    if response.hovered() || response.has_focus() {
-        ui.painter()
-            .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
-    }
-    paint_reset_arrow(
-        ui.painter(),
-        rect.center(),
-        side * 0.28,
-        ui.visuals().text_color(),
-    );
-    response.hover_hint("Reset to default")
-}
-
 fn render_field_row<A: Clone, Ctx>(
     ui: &mut egui::Ui,
     ctx: &Ctx,

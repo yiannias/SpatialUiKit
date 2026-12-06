@@ -167,11 +167,7 @@ const RULES: &[Rule] = &[
             concat!("paint_changed_row", "_frame("),
             concat!("changed_row_reset", "_button("),
         ],
-        allowed: &[(
-            "settings.rs",
-            2,
-            "stays: the old names' own definitions, until the apps' hand-drawn rows move; then they go",
-        )],
+        allowed: &[],
     },
     Rule {
         name: "search field",
