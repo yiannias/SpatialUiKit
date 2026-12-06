@@ -690,15 +690,7 @@ mod tests {
             for c in &out.unwrap().shapes {
                 walk(&c.shape, &mut v);
             }
-            s += &format!(
-                "== dark {dark}
-{}
-",
-                v.join(
-                    "
-"
-                )
-            );
+            s += &format!("== dark {dark}\n{}\n", v.join("\n"));
         }
         s
     }
@@ -707,15 +699,9 @@ mod tests {
     fn the_mini_ribbon_paints_its_recorded_shapes() {
         let got = paint_record();
         let want = include_str!("mini_ribbon_paint_record.txt");
-        if got.replace(
-            "
-", "
-",
-        ) != want.replace(
-            "
-", "
-",
-        ) {
+        // Line endings: a CRLF checkout (git archive with autocrlf) gives the
+        // record file CRLF; compare without them.
+        if got.replace("\r\n", "\n") != want.replace("\r\n", "\n") {
             let path = std::env::temp_dir().join("mini_ribbon_paint_record.got.txt");
             std::fs::write(&path, &got).ok();
             panic!(
