@@ -421,6 +421,10 @@ pub struct DropdownResponse {
     pub direction: Option<Direction>,
 }
 
+/// Paints the control row's contents: the row's rect, and whether the box is
+/// open (see [`Dropdown::face`]).
+pub type FacePaint<'a> = Box<dyn Fn(&Ui, Rect, bool) + 'a>;
+
 /// What a [`Dropdown::custom_body`] can ask of its dropdown.
 #[derive(Debug, Default)]
 pub struct DropdownBody {
@@ -470,7 +474,7 @@ pub struct Dropdown<'a> {
     bounds: Option<Rect>,
     style: Option<DropdownStyle>,
     custom: Option<(f32, CustomBody<'a>)>,
-    own_face: bool,
+    face: Option<FacePaint<'a>>,
 }
 
 impl<'a> Dropdown<'a> {
@@ -499,7 +503,7 @@ impl<'a> Dropdown<'a> {
             bounds: None,
             style: None,
             custom: None,
-            own_face: false,
+            face: None,
         }
     }
     /// Text of the closed control; by default the selected option's text.
@@ -613,13 +617,14 @@ impl<'a> Dropdown<'a> {
         self
     }
 
-    /// The caller paints the closed control: closed, the kit paints no fill,
-    /// face, text, thumbnail, outline or focus ring (the hit area, focus,
-    /// keys and opening stay the kit's). Open, the box and its header row
-    /// are painted as always. For controls that keep their own face (SDB's
-    /// Properties pods: label left, preview right, override frame).
-    pub fn own_face(mut self) -> Self {
-        self.own_face = true;
+    /// The caller paints the control row's contents: `paint(ui, rect,
+    /// open)` is called for the closed control and, while open, for the
+    /// box's top row, and the kit paints no text, thumbnail or arrow in
+    /// either. The fill, outline, hover and focus looks, hit area, keys and
+    /// click-to-close stay the kit's. For controls that keep their own face
+    /// open and closed (SDB's Properties pods: label left, preview right).
+    pub fn face(mut self, paint: impl Fn(&Ui, Rect, bool) + 'a) -> Self {
+        self.face = Some(Box::new(paint));
         self
     }
 
@@ -1120,10 +1125,9 @@ impl<'a> Dropdown<'a> {
             }
         }
 
-        // The closed face is always painted (unless the caller paints its
-        // own); when open the box covers it.
+        // The closed face is always painted; when open the box covers it.
         let focus = response.has_focus();
-        if !self.own_face {
+        {
             let fill = if response.hovered() && enabled {
                 style.control_fill_hovered
             } else {
@@ -1147,7 +1151,10 @@ impl<'a> Dropdown<'a> {
                 arrow_w,
                 arrow_color: arrow_color(ui, style.text),
             };
-            paint_face(ui, control, &face);
+            match &self.face {
+                Some(paint) => paint(ui, control, false),
+                None => paint_face(ui, control, &face),
+            }
             let stroke = if st.open {
                 style.border_strong
             } else if response.hovered() && enabled {
@@ -1221,7 +1228,10 @@ impl<'a> Dropdown<'a> {
                         arrow_w,
                         arrow_color: arrow_color(pui, style.text),
                     };
-                    paint_face(pui, header_rect, &face);
+                    match &self.face {
+                        Some(paint) => paint(pui, header_rect, true),
+                        None => paint_face(pui, header_rect, &face),
+                    }
                     h_resp.widget_info(|| {
                         WidgetInfo::selected(Role::Button, true, header_is_option, &text)
                     });
