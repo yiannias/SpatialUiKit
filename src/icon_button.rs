@@ -218,5 +218,48 @@ impl<'a> IconButton<'a> {
     }
 }
 
+/// Gap between a group's outline and the buttons inside it, and between
+/// neighbouring buttons in a group.
+pub const GROUP_GAP: f32 = 2.0;
+/// Corner radius of a group's outline: the buttons' [`RADIUS`] plus the gap,
+/// so the corners nest.
+pub const GROUP_RADIUS: f32 = RADIUS + GROUP_GAP;
+
+/// The outline colour of a group: the theme's `frame` token (framed regions),
+/// else the egui separator colour.
+pub fn group_stroke_color(ui: &Ui) -> Color32 {
+    crate::interface_tokens::theme_colors(ui)
+        .map_or(ui.visuals().widgets.noninteractive.bg_stroke.color, |c| {
+            c.frame
+        })
+}
+
+/// A frame that visually groups related icon buttons (alignment; bold,
+/// italic, underline): a 1 px outline in the theme's `frame` colour, no
+/// fill, its corners nesting around the buttons' own, the buttons laid out
+/// in a row [`GROUP_GAP`] apart. It groups only; it has no state or input of
+/// its own (Chris 2026-12-05, the text editor bar).
+///
+/// ```ignore
+/// icon_button::group(ui, |ui| {
+///     IconButton::letter(RichText::new("B").strong(), size, accent).on(bold).show(ui);
+///     IconButton::letter(RichText::new("I").italics(), size, accent).on(italic).show(ui);
+/// });
+/// ```
+pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let stroke = Stroke::new(1.0, group_stroke_color(ui));
+    egui::Frame::NONE
+        .stroke(stroke)
+        .corner_radius(GROUP_RADIUS)
+        .inner_margin(GROUP_GAP)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GROUP_GAP;
+                add(ui)
+            })
+            .inner
+        })
+}
+
 #[cfg(test)]
 mod tests;

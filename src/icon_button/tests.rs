@@ -250,3 +250,119 @@ fn paint_state_returns_the_content_colour_for_every_state() {
         );
     });
 }
+
+fn group_of_three(ui: &mut Ui) -> (Vec<Rect>, Rect) {
+    let paint = |_: &Painter, _: Rect, _: Color32| {};
+    let mut buttons = Vec::new();
+    let out = group(ui, |ui| {
+        for on in [true, false, false] {
+            buttons.push(
+                IconButton::glyph(&paint, Vec2::new(30.0, 28.0), HIGHLIGHT)
+                    .on(on)
+                    .show(ui)
+                    .rect,
+            );
+        }
+    });
+    (buttons, out.response.rect)
+}
+
+#[test]
+fn a_group_outlines_its_buttons_with_nesting_corners_and_two_point_gaps() {
+    for (dark, tokens) in [(true, false), (false, false), (true, true)] {
+        let mut fx = Fx::new(dark);
+        if tokens {
+            let mut colors = InterfaceColors::DARK;
+            colors.frame = Color32::from_rgb(1, 2, 3);
+            crate::interface_tokens::set_interface_colors(&fx.ctx, Some(colors));
+        }
+        let mut got = (Vec::new(), Rect::NOTHING);
+        let out = {
+            let mut show = |ui: &mut Ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                    Pos2::new(10.0, 10.0),
+                    Vec2::new(280.0, 100.0),
+                )));
+                got = group_of_three(&mut child);
+            };
+            fx.run(Vec::new(), &mut show);
+            fx.run(Vec::new(), &mut show)
+        };
+        let (buttons, outer) = got;
+        // The buttons sit 2 apart, 2 (plus the 1 px line) inside the outline.
+        assert_eq!(buttons[1].left() - buttons[0].right(), GROUP_GAP);
+        assert_eq!(buttons[2].left() - buttons[1].right(), GROUP_GAP);
+        assert_eq!(buttons[0].left() - outer.left(), GROUP_GAP + 1.0);
+        assert_eq!(buttons[0].top() - outer.top(), GROUP_GAP + 1.0);
+        assert_eq!(outer.right() - buttons[2].right(), GROUP_GAP + 1.0);
+        assert_eq!(outer.bottom() - buttons[0].bottom(), GROUP_GAP + 1.0);
+        // One outline: no fill, 1 px, the frame colour, radius 8.
+        let want = if tokens {
+            Color32::from_rgb(1, 2, 3)
+        } else if dark {
+            InterfaceColors::DARK.frame
+        } else {
+            fx.ctx
+                .global_style()
+                .visuals
+                .widgets
+                .noninteractive
+                .bg_stroke
+                .color
+        };
+        let frames: Vec<_> = rects(&out)
+            .into_iter()
+            .filter(|(r, ..)| *r == outer)
+            .collect();
+        assert_eq!(
+            frames,
+            vec![(outer, Color32::TRANSPARENT, 1.0, want)],
+            "dark {dark} tokens {tokens}"
+        );
+        // The on button's own tint and frame still paint inside it.
+        assert!(rects(&out)
+            .iter()
+            .any(|(r, f, ..)| *r == buttons[0] && *f == HIGHLIGHT.gamma_multiply(ON_TINT)));
+    }
+}
+
+#[test]
+fn a_group_passes_its_buttons_clicks_through() {
+    let mut fx = Fx::new(true);
+    let mut clicked = Vec::new();
+    let paint = |_: &Painter, _: Rect, _: Color32| {};
+    let rect = std::cell::Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
+            Pos2::new(10.0, 10.0),
+            Vec2::new(280.0, 100.0),
+        )));
+        group(&mut child, |ui| {
+            for i in 0..2 {
+                let r = IconButton::glyph(&paint, Vec2::new(30.0, 28.0), HIGHLIGHT).show(ui);
+                if i == 1 {
+                    rect.set(r.rect);
+                }
+                if r.clicked() {
+                    clicked.push(i);
+                }
+            }
+        });
+    };
+    fx.run(Vec::new(), &mut show);
+    let at = rect.get().center();
+    fx.run(vec![Event::PointerMoved(at)], &mut show);
+    for pressed in [true, false] {
+        fx.run(
+            vec![Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }],
+            &mut show,
+        );
+    }
+    drop(show);
+    assert_eq!(clicked, vec![1]);
+}
