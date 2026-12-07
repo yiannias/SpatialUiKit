@@ -31,8 +31,9 @@ use crate::os_style::contrast_ratio;
 
 /// The bubble's fill: pale tracing-paper onionskin.
 pub const ONIONSKIN: Color32 = crate::interface_tokens::HELP_ONIONSKIN;
-/// How much of the fill shows: 72%, so the rows behind show through.
-pub const FILL_OPACITY: f32 = 0.72;
+/// How much of the fill shows: 86% (Blend, Chris 2026-12-07), so the rows
+/// behind show faintly through.
+pub const FILL_OPACITY: f32 = 0.86;
 /// The diagram's highlighted part: a deep blue that reads on onionskin in both
 /// themes (the design note's Q4 blue).
 pub const DIAGRAM_HIGHLIGHT: Color32 = crate::interface_tokens::HELP_DIAGRAM_HIGHLIGHT;
@@ -47,8 +48,10 @@ const TEXT_WIDTH_UNITS: f32 = 22.0;
 const GAP_UNITS: f32 = 0.5;
 /// The wedge's length (from the bubble to the row), in body text heights.
 const NUB_LENGTH_UNITS: f32 = 0.7;
-/// The wedge's base width, in body text heights.
+/// The wedge's base width, in body text heights (wider than its length).
 const NUB_BASE_UNITS: f32 = 1.0;
+/// The fillet where the wedge eases into the bubble's edge, in body text heights.
+const FILLET_UNITS: f32 = 0.25;
 /// The corner radius, in body text heights.
 const RADIUS_UNITS: f32 = 0.6;
 /// The gap kept between the bubble and the window's edge, in points.
@@ -415,41 +418,44 @@ fn paint(
         (ink.opacity * 255.0).round() as u8,
     );
     painter.rect_filled(bubble, radius, shown);
-    let wedge = match placement.side {
-        Side::Right => {
-            let (a, b) = span(centre.y, base / 2.0, bubble.top(), bubble.bottom());
-            vec![
-                Pos2::new(bubble.left(), a),
-                Pos2::new(bubble.left(), b),
-                Pos2::new(row.right(), centre.y),
-            ]
+    // The wedge: its base sits on the bubble's edge, eased into it by a small
+    // fillet, and narrows to a round tip at the row. Drawn as one shape with
+    // the bubble, its outline continuing the bubble's own.
+    let half = base / 2.0;
+    let fillet = FILLET_UNITS * m.unit;
+    let edge = half + fillet;
+    let (base_at, tip) = match placement.side {
+        Side::Right | Side::Left => {
+            let x = if placement.side == Side::Right {
+                bubble.left()
+            } else {
+                bubble.right()
+            };
+            let y = clamp_centre(centre.y, bubble.top(), bubble.bottom(), edge);
+            (
+                Pos2::new(x, y),
+                Pos2::new(row_edge_x(placement.side, row), centre.y),
+            )
         }
-        Side::Left => {
-            let (a, b) = span(centre.y, base / 2.0, bubble.top(), bubble.bottom());
-            vec![
-                Pos2::new(bubble.right(), a),
-                Pos2::new(bubble.right(), b),
-                Pos2::new(row.left(), centre.y),
-            ]
-        }
-        Side::Below => {
-            let (a, b) = span(centre.x, base / 2.0, bubble.left(), bubble.right());
-            vec![
-                Pos2::new(a, bubble.top()),
-                Pos2::new(b, bubble.top()),
-                Pos2::new(centre.x, row.bottom()),
-            ]
-        }
-        Side::Above => {
-            let (a, b) = span(centre.x, base / 2.0, bubble.left(), bubble.right());
-            vec![
-                Pos2::new(a, bubble.bottom()),
-                Pos2::new(b, bubble.bottom()),
-                Pos2::new(centre.x, row.top()),
-            ]
+        Side::Below | Side::Above => {
+            let y = if placement.side == Side::Below {
+                bubble.top()
+            } else {
+                bubble.bottom()
+            };
+            let x = clamp_centre(centre.x, bubble.left(), bubble.right(), edge);
+            (
+                Pos2::new(x, y),
+                Pos2::new(centre.x, row_edge_y(placement.side, row)),
+            )
         }
     };
-    painter.add(egui::Shape::convex_polygon(wedge, shown, Stroke::NONE));
+    let (wedge, outline) = wedge(base_at, tip, half, fillet, shown);
+    painter.add(egui::Shape::mesh(wedge));
+    painter.add(egui::epaint::PathShape::line(
+        outline,
+        Stroke::new(1.0, ink.ink.gamma_multiply(0.35)),
+    ));
     painter.rect_stroke(
         bubble,
         radius,
@@ -466,11 +472,76 @@ fn paint(
     }
 }
 
-/// The two ends of a wedge's base: `half` either side of `centre`, kept
-/// within `start..end` where the bubble's edge allows.
-fn span(centre: f32, half: f32, start: f32, end: f32) -> (f32, f32) {
-    let a = slide(centre - half, 2.0 * half, start, end);
-    (a, a + 2.0 * half)
+/// A centre along an edge `lo..hi` for a wedge of half-length `edge`: kept
+/// clear of the bubble's corners where the edge allows.
+fn clamp_centre(centre: f32, lo: f32, hi: f32, edge: f32) -> f32 {
+    let (a, b) = (lo + edge, hi - edge);
+    if a <= b {
+        centre.clamp(a, b)
+    } else {
+        (lo + hi) / 2.0
+    }
+}
+
+fn row_edge_x(side: Side, row: Rect) -> f32 {
+    if side == Side::Right {
+        row.right()
+    } else {
+        row.left()
+    }
+}
+
+fn row_edge_y(side: Side, row: Rect) -> f32 {
+    if side == Side::Below {
+        row.bottom()
+    } else {
+        row.top()
+    }
+}
+
+/// The wedge from `base` (on the bubble's edge, `half` either side of it) to
+/// `tip`. Its outline runs out of the bubble's edge along a fillet of
+/// `fillet` points, then along a flank that narrows as a half-ellipse to the
+/// round tip. Returns the fan of triangles that fills it (from the base
+/// centre, so it is right for the concave fillet too) and the outline, which
+/// is not closed: the base lies along the bubble's edge.
+fn wedge(base: Pos2, tip: Pos2, half: f32, fillet: f32, fill: Color32) -> (egui::Mesh, Vec<Pos2>) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let axis = tip - base;
+    let len = axis.length().max(f32::EPSILON);
+    let along = axis / len;
+    let across = Vec2::new(-along.y, along.x);
+    let at = |a: f32, w: f32| base + along * a + across * w;
+    // Along the axis (a) and across it (w), from the base out to the tip.
+    let mut upper: Vec<(f32, f32)> = Vec::new();
+    const ARC: usize = 8;
+    for k in 0..=ARC {
+        let t = PI + FRAC_PI_2 * k as f32 / ARC as f32;
+        upper.push((fillet + fillet * t.cos(), half + fillet + fillet * t.sin()));
+    }
+    let flank = fillet.min(len * 0.5);
+    const FLANK: usize = 12;
+    for k in 1..=FLANK {
+        let u = k as f32 / FLANK as f32;
+        upper.push((
+            flank + (len - flank) * u,
+            half * (1.0 - u * u).max(0.0).sqrt(),
+        ));
+    }
+    // The whole outline: out along the upper side, back along the lower one.
+    let mut outline_aw = upper.clone();
+    outline_aw.extend(upper.iter().rev().skip(1).map(|&(a, w)| (a, -w)));
+    let outline: Vec<Pos2> = outline_aw.iter().map(|&(a, w)| at(a, w)).collect();
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(base, fill);
+    for &p in &outline {
+        mesh.colored_vertex(p, fill);
+    }
+    for i in 1..outline.len() {
+        mesh.add_triangle(0, i as u32, i as u32 + 1);
+    }
+    // The base chord lies along the bubble's edge, so the outline stops there.
+    (mesh, outline)
 }
 
 /// Draws a hover bubble for the widget at `row` (see
@@ -747,11 +818,39 @@ mod tests {
         );
     }
 
+    /// The wedge is wider at its base than it is long, and its outline stays
+    /// within the span from the base to the tip, ending in one round tip.
     #[test]
-    fn the_fill_is_onionskin_at_72_percent_by_default() {
+    fn the_wedge_is_wider_at_its_base_than_long_and_ends_in_a_round_tip() {
+        let base = Pos2::new(100.0, 100.0);
+        let tip = Pos2::new(90.0, 100.0);
+        let (mesh, outline) = wedge(base, tip, 5.0, 2.5, Color32::RED);
+        assert!(!mesh.indices.is_empty());
+        let across = outline
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::NEG_INFINITY, f32::max)
+            - outline.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        assert!(across > 10.0, "base {across} wider than length 10");
+        for p in &outline {
+            assert!(
+                p.x <= base.x + 1e-3 && p.x >= tip.x - 1e-3,
+                "{p:?} outside the span"
+            );
+        }
+        // The tip is a single point at the end of the span.
+        let at_tip: Vec<_> = outline
+            .iter()
+            .filter(|p| (p.x - tip.x).abs() < 1e-3)
+            .collect();
+        assert!(at_tip.len() <= 2, "one rounded tip: {at_tip:?}");
+    }
+
+    #[test]
+    fn the_fill_is_onionskin_at_86_percent_by_default() {
         let ctx = Context::default();
         assert_eq!(help_bubble_fill(&ctx), ONIONSKIN);
-        assert!((FILL_OPACITY - 0.72).abs() < f32::EPSILON);
+        assert!((FILL_OPACITY - 0.86).abs() < f32::EPSILON);
         set_help_bubble_fill(&ctx, Some(Color32::RED));
         assert_eq!(help_bubble_fill(&ctx), Color32::RED);
         set_help_bubble_fill(&ctx, None);
