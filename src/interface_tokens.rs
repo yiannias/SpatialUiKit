@@ -429,10 +429,13 @@ pub const HELP_ONIONSKIN: egui::Color32 = egui::Color32::from_rgb(252, 246, 218)
 /// both themes (TASK-832, design note Q4).
 pub const HELP_DIAGRAM_HIGHLIGHT: egui::Color32 = egui::Color32::from_rgb(0x1B, 0x4F, 0x9C);
 
-/// The help bubble's dark ink (sentence and lines), and its light ink for a
-/// fill dark enough that the dark one reads worse.
+/// The help bubble's inks: a warm dark (sentence and lines), pure black and
+/// white for the fills the warm ones cannot read on.
 pub const HELP_INK_DARK: egui::Color32 = egui::Color32::from_rgb(0x1E, 0x1B, 0x14);
 pub const HELP_INK_LIGHT: egui::Color32 = egui::Color32::from_rgb(255, 255, 255);
+/// Pure black, the last ink a mid-grey fill can read with (4.5:1 over #808080
+/// needs it; the warm dark ink reaches 4.4).
+pub const HELP_INK_BLACK: egui::Color32 = egui::Color32::from_rgb(0, 0, 0);
 
 /// The off track a theme without its own gets: its `well`. A light theme's
 /// well is close to white, where the white knob would vanish, so there it is

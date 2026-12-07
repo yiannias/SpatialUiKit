@@ -68,6 +68,35 @@ fn open_key() -> Id {
     Id::unique("spatial_ui_kit_help_bubble_open")
 }
 
+fn last_shown_key() -> Id {
+    Id::unique("spatial_ui_kit_help_bubble_last_shown")
+}
+
+/// Seconds a hover bubble still waits before it shows: the plain hints' open
+/// delay (egui's `interaction.tooltip_delay`, counted from the last pointer
+/// movement, click or scroll), and none within egui's grace time of a bubble
+/// having just shown, so a move from one row to the next shows at once.
+fn hover_wait(ctx: &Context) -> f32 {
+    let (delay, grace) = {
+        let style = ctx.global_style();
+        (
+            style.interaction.tooltip_delay,
+            style.interaction.tooltip_grace_time,
+        )
+    };
+    let now = ctx.input(|i| i.time);
+    let last = ctx.data(|d| d.get_temp::<f64>(last_shown_key()));
+    if last.is_some_and(|t| now - t < f64::from(grace)) {
+        return 0.0;
+    }
+    let since = ctx.input(|i| {
+        i.time_since_last_scroll()
+            .min(i.pointer.time_since_last_movement())
+            .min(i.pointer.time_since_last_click())
+    });
+    (delay - since).max(0.0)
+}
+
 /// Turns help bubbles on or off for the whole app (default: off, so a hover
 /// hint shows the plain sentence as it always has). SDB turns them on only at
 /// its Guided help level. Held in egui's temporary memory: set it from the
@@ -209,7 +238,9 @@ fn fit_into(rect: Rect, inner: Rect) -> Rect {
 }
 
 /// The colours a bubble's sentence and diagram are drawn in, picked against
-/// the fill over the window's background.
+/// the fill as it shows over the worst background it can sit on, and the
+/// opacity the fill is drawn at (the default [`FILL_OPACITY`], raised only as
+/// far as the contrast needs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HelpInk {
     /// The sentence's colour.
@@ -218,47 +249,93 @@ pub struct HelpInk {
     pub ink: Color32,
     /// The diagram's highlighted part ([`DIAGRAM_HIGHLIGHT`], adjusted to read).
     pub highlight: Color32,
+    /// The fill's opacity, from [`FILL_OPACITY`] up.
+    pub opacity: f32,
 }
 
-/// The colours for a bubble with fill `fill` in a window whose background is
-/// `visuals.window_fill`. Each colour reads at [`READABLE`] (4.5:1) or better on
-/// the fill as it shows over that background: the text and lines take black or
-/// white, whichever reads better, and the highlight is moved toward that
-/// colour only as far as it needs to be.
+/// The fields a bubble can sit over, in both themes: white and black (the
+/// worst case for the fill's text), the window's own background, and a
+/// switched-on toggle (the highlight and the selection colour).
+fn grounds(visuals: &Visuals) -> [Color32; 5] {
+    use crate::interface_tokens::{HELP_INK_BLACK, HELP_INK_LIGHT};
+    [
+        HELP_INK_LIGHT,
+        HELP_INK_BLACK,
+        visuals.window_fill,
+        crate::interface_tokens::InterfaceColors::DARK.highlight,
+        visuals.selection.bg_fill,
+    ]
+}
+
+/// The colours for a bubble with fill `fill` over `visuals`' backgrounds, at
+/// the lowest opacity from [`FILL_OPACITY`] up that gives every colour
+/// [`READABLE`] (4.5:1) or better on the fill over every ground in
+/// [`grounds`]. The text and lines take black or white, whichever reads better
+/// over the worst ground; the highlight is moved toward that colour only as far
+/// as it needs.
 pub fn bubble_ink(visuals: &Visuals, fill: Color32) -> HelpInk {
-    let ground = shown_over(fill, visuals.window_fill);
-    use crate::interface_tokens::{HELP_INK_DARK, HELP_INK_LIGHT};
-    let base = if contrast_ratio(HELP_INK_DARK, ground) >= contrast_ratio(HELP_INK_LIGHT, ground) {
-        HELP_INK_DARK
-    } else {
-        HELP_INK_LIGHT
-    };
-    HelpInk {
-        text: base,
-        ink: base,
-        highlight: readable(DIAGRAM_HIGHLIGHT, base, ground),
+    let mut opacity = FILL_OPACITY;
+    loop {
+        let ink = ink_at(visuals, fill, opacity);
+        if ink.1 >= READABLE || opacity >= 1.0 {
+            return HelpInk {
+                text: ink.0.text,
+                ink: ink.0.ink,
+                highlight: ink.0.highlight,
+                opacity,
+            };
+        }
+        opacity = (opacity + 0.01).min(1.0);
     }
 }
 
-/// `fill` at [`FILL_OPACITY`] over `under`: the colour the fill shows as.
-fn shown_over(fill: Color32, under: Color32) -> Color32 {
-    let a = FILL_OPACITY;
+/// The colours at `opacity`, and the lowest contrast any of them reaches.
+fn ink_at(visuals: &Visuals, fill: Color32, opacity: f32) -> (HelpInk, f32) {
+    use crate::interface_tokens::{HELP_INK_BLACK, HELP_INK_DARK, HELP_INK_LIGHT};
+    let shown: Vec<Color32> = grounds(visuals)
+        .iter()
+        .map(|&g| shown_over(fill, g, opacity))
+        .collect();
+    let worst = |base: Color32| {
+        shown
+            .iter()
+            .map(|&c| contrast_ratio(base, c))
+            .fold(f32::INFINITY, f32::min)
+    };
+    let base = [HELP_INK_DARK, HELP_INK_BLACK, HELP_INK_LIGHT]
+        .into_iter()
+        .max_by(|a, b| worst(*a).total_cmp(&worst(*b)))
+        .expect("three inks");
+    let highlight = (0..=255u16)
+        .map(|i| DIAGRAM_HIGHLIGHT.lerp_to_gamma(base, i as f32 / 255.0))
+        .find(|h| shown.iter().all(|&c| contrast_ratio(*h, c) >= READABLE))
+        .unwrap_or(base);
+    let lowest = worst(base).min(
+        shown
+            .iter()
+            .map(|&c| contrast_ratio(highlight, c))
+            .fold(f32::INFINITY, f32::min),
+    );
+    (
+        HelpInk {
+            text: base,
+            ink: base,
+            highlight,
+            opacity,
+        },
+        lowest,
+    )
+}
+
+/// `fill` at `opacity` over `under`: the colour the fill shows as.
+fn shown_over(fill: Color32, under: Color32, opacity: f32) -> Color32 {
+    let a = opacity;
     let mix = |f: u8, u: u8| (f as f32 * a + u as f32 * (1.0 - a)).round() as u8;
     Color32::from_rgb(
         mix(fill.r(), under.r()),
         mix(fill.g(), under.g()),
         mix(fill.b(), under.b()),
     )
-}
-
-/// `color` moved toward `toward` in 1/255 steps until it reads at [`READABLE`]
-/// on `ground`. `toward` must itself read there, which black or white does
-/// for any ground.
-fn readable(color: Color32, toward: Color32, ground: Color32) -> Color32 {
-    (0..=255u16)
-        .map(|i| color.lerp_to_gamma(toward, i as f32 / 255.0))
-        .find(|c| contrast_ratio(*c, ground) >= READABLE)
-        .unwrap_or(toward)
 }
 
 /// The shadow's rectangles: the bubble's edge, then one ring farther out per
@@ -335,7 +412,7 @@ fn paint(
         fill.r(),
         fill.g(),
         fill.b(),
-        (FILL_OPACITY * 255.0).round() as u8,
+        (ink.opacity * 255.0).round() as u8,
     );
     painter.rect_filled(bubble, radius, shown);
     let wedge = match placement.side {
@@ -406,6 +483,13 @@ pub(super) fn draw_hover(
     diagram_units: Vec2,
     paint_diagram: impl FnOnce(&Painter, Rect, &HelpInk),
 ) {
+    let wait = hover_wait(ctx);
+    if wait > 0.0 {
+        ctx.request_repaint_after_secs(wait);
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(last_shown_key(), now));
     let m = measure(ctx, text, diagram_units);
     let placement = place(row, m.size, ctx.content_rect(), NUB_LENGTH_UNITS * m.unit);
     let order = ctx
@@ -613,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn text_lines_and_highlight_read_at_4_5_in_light_and_dark_themes() {
+    fn text_lines_and_highlight_read_at_4_5_over_every_ground_in_both_themes() {
         let fills = [
             ONIONSKIN,
             Color32::from_rgb(20, 20, 60),
@@ -623,26 +707,44 @@ mod tests {
         for visuals in [Visuals::light(), Visuals::dark()] {
             for fill in fills {
                 let ink = bubble_ink(&visuals, fill);
-                let ground = shown_over(fill, visuals.window_fill);
-                for (name, c) in [
-                    ("text", ink.text),
-                    ("ink", ink.ink),
-                    ("highlight", ink.highlight),
-                ] {
-                    assert!(
-                        readable_on(c, ground) >= READABLE,
-                        "{name} {c:?} on {ground:?} (fill {fill:?}, dark {})",
-                        visuals.dark_mode
-                    );
+                assert!(ink.opacity >= FILL_OPACITY && ink.opacity <= 1.0);
+                for ground in grounds(&visuals) {
+                    let shown = shown_over(fill, ground, ink.opacity);
+                    for (name, c) in [
+                        ("text", ink.text),
+                        ("ink", ink.ink),
+                        ("highlight", ink.highlight),
+                    ] {
+                        assert!(
+                            readable_on(c, shown) >= READABLE,
+                            "{name} {c:?} on {shown:?} (ground {ground:?}, fill {fill:?}, dark {})",
+                            visuals.dark_mode
+                        );
+                    }
                 }
             }
         }
     }
 
+    /// The contrast the default look reaches over its worst ground, and that
+    /// it keeps the default opacity (no raise needed for onionskin).
     #[test]
-    fn the_default_highlight_is_kept_where_it_already_reads() {
+    fn onionskin_keeps_the_default_opacity_over_every_ground() {
+        for visuals in [Visuals::light(), Visuals::dark()] {
+            let ink = bubble_ink(&visuals, ONIONSKIN);
+            assert_eq!(ink.opacity, FILL_OPACITY, "dark {}", visuals.dark_mode);
+        }
+    }
+
+    /// The highlight keeps the design's blue where it already reads, and only
+    /// darkens toward the ink when a ground needs it.
+    #[test]
+    fn the_highlight_only_moves_toward_the_ink() {
         let ink = bubble_ink(&Visuals::light(), ONIONSKIN);
-        assert_eq!(ink.highlight, DIAGRAM_HIGHLIGHT);
+        let d = DIAGRAM_HIGHLIGHT;
+        assert!(
+            ink.highlight.r() <= d.r() && ink.highlight.g() <= d.g() && ink.highlight.b() <= d.b()
+        );
     }
 
     #[test]
@@ -657,8 +759,18 @@ mod tests {
     }
 
     fn frame(ctx: &Context, events: Vec<Event>, body: impl FnMut(&mut egui::Ui)) {
+        frame_at(ctx, None, events, body);
+    }
+
+    fn frame_at(
+        ctx: &Context,
+        time: Option<f64>,
+        events: Vec<Event>,
+        body: impl FnMut(&mut egui::Ui),
+    ) {
         let mut out = ctx.run_ui(
             RawInput {
+                time,
                 events,
                 screen_rect: Some(window()),
                 ..Default::default()
@@ -682,7 +794,9 @@ mod tests {
             } else {
                 Vec::new()
             };
-            frame(&ctx, events, |ui| {
+            // A second between frames, so the plain hints' delay has passed by
+            // the frames after the pointer moved.
+            frame_at(&ctx, Some(f as f64), events, |ui| {
                 let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(80.0, 24.0));
                 ui.put(rect, egui::Button::new("Lines"))
                     .hover_hint_with_diagram("Draws a line.", Vec2::new(4.0, 3.0), |_, _, _| {
@@ -691,6 +805,32 @@ mod tests {
             });
         }
         calls.get()
+    }
+
+    /// The hover bubble waits the plain hints' open delay after the pointer
+    /// arrives, as a plain hint does, and then shows.
+    #[test]
+    fn a_hover_bubble_waits_for_the_plain_hint_delay() {
+        let ctx = Context::default();
+        ctx.set_pixels_per_point(1.0);
+        set_help_bubbles(&ctx, true);
+        let delay = ctx.global_style().interaction.tooltip_delay as f64;
+        let calls = Cell::new(0);
+        let at = Pos2::new(140.0, 112.0);
+        let run = |time: f64, events: Vec<Event>| {
+            frame_at(&ctx, Some(time), events, |ui| {
+                let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(80.0, 24.0));
+                ui.put(rect, egui::Button::new("Lines"))
+                    .hover_hint_with_diagram("Draws a line.", Vec2::new(4.0, 3.0), |_, _, _| {
+                        calls.set(calls.get() + 1)
+                    });
+            });
+        };
+        run(0.0, vec![Event::PointerMoved(at)]);
+        run(delay * 0.5, Vec::new());
+        assert_eq!(calls.get(), 0, "still waiting at half the delay");
+        run(delay + 0.1, Vec::new());
+        assert_eq!(calls.get(), 1, "shows once the delay has passed");
     }
 
     #[test]
