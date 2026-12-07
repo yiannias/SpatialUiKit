@@ -24,8 +24,8 @@ use egui::{Color32, Context, Id, Order, Rect, Response, ViewportId, WidgetText};
 mod help_bubble;
 pub use help_bubble::{
     bubble_ink, close_help_bubble, help_bubble_fill, help_bubbles_enabled, request_help_bubble,
-    set_help_bubble_fill, set_help_bubbles, show_help_bubble, HelpInk, Placement, Side,
-    DIAGRAM_HIGHLIGHT, FILL_OPACITY, ONIONSKIN,
+    set_help_bubble_fill, set_help_bubbles, show_help_bubble, show_help_bubble_animated, Clock,
+    HelpInk, Motion, Placement, Side, DIAGRAM_HIGHLIGHT, FILL_OPACITY, ONIONSKIN,
 };
 
 fn enabled_id() -> Id {
@@ -68,6 +68,17 @@ pub trait ResponseTooltipExt: Sized {
         text: impl Into<String>,
         diagram: egui::Vec2,
         paint: impl FnOnce(&egui::Painter, Rect, &HelpInk),
+    ) -> Self;
+    /// [`hover_hint_with_diagram`](Self::hover_hint_with_diagram) for a diagram
+    /// that may animate: `paint` is given the [`Clock`] (seconds since the
+    /// bubble opened, and whether motion is reduced) and returns whether it is
+    /// [`Motion::Animated`]. The bubble starts over each time it opens. Still
+    /// diagrams cost nothing extra. Subject to the same switches.
+    fn hover_hint_with_animation(
+        self,
+        text: impl Into<String>,
+        diagram: egui::Vec2,
+        paint: impl FnOnce(&egui::Painter, Rect, &HelpInk, Clock) -> Motion,
     ) -> Self;
 }
 
@@ -115,6 +126,18 @@ impl ResponseTooltipExt for Response {
         diagram: egui::Vec2,
         paint: impl FnOnce(&egui::Painter, Rect, &HelpInk),
     ) -> Self {
+        self.hover_hint_with_animation(text, diagram, move |painter, rect, ink, _clock| {
+            paint(painter, rect, ink);
+            Motion::Still
+        })
+    }
+
+    fn hover_hint_with_animation(
+        self,
+        text: impl Into<String>,
+        diagram: egui::Vec2,
+        paint: impl FnOnce(&egui::Painter, Rect, &HelpInk, Clock) -> Motion,
+    ) -> Self {
         if !enabled(&self.ctx) {
             return self;
         }
@@ -124,6 +147,8 @@ impl ResponseTooltipExt for Response {
         }
         if self.hovered() {
             help_bubble::draw_hover(&self.ctx, self.rect, self.id, &text, diagram, paint);
+        } else {
+            help_bubble::forget_hover_opened(&self.ctx, self.id);
         }
         self
     }

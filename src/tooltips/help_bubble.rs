@@ -273,6 +273,40 @@ fn grounds(visuals: &Visuals) -> [Color32; 5] {
     ]
 }
 
+/// What a diagram says about itself, returned from its paint closure.
+/// `Still` is drawn once per frame the bubble is open, and costs nothing
+/// extra: the bubble does not repaint for it. `Animated` asks the bubble to
+/// repaint each frame while it is open, so the diagram moves; the request is
+/// dropped while motion is reduced (see [`Clock::reduced`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Motion {
+    #[default]
+    Still,
+    Animated,
+}
+
+/// What an animated diagram is drawn by: the seconds since its bubble opened
+/// (the bubble starts over each time it opens), and whether motion is reduced.
+/// Reduced motion means the app's reduce-motion setting
+/// ([`crate::motion::reduce_motion`]) or egui's animations switched off
+/// (`animation_time` of zero). The diagram then draws the still frame it
+/// chooses, which is its own call, not the bubble's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock {
+    pub seconds: f32,
+    pub reduced: bool,
+}
+
+/// The clock for a bubble that opened at `opened` (seconds of egui time).
+fn clock_at(ctx: &Context, opened: f64) -> Clock {
+    let now = ctx.input(|i| i.time);
+    let reduced = crate::motion::reduce_motion(ctx) || ctx.global_style().animation_time <= 0.0;
+    Clock {
+        seconds: (now - opened).max(0.0) as f32,
+        reduced,
+    }
+}
+
 /// The colours for a bubble with fill `fill` over `visuals`' backgrounds, at
 /// the lowest opacity from [`FILL_OPACITY`] up that gives every colour
 /// [`READABLE`] (4.5:1) or better on the fill over every ground in
@@ -519,8 +553,9 @@ fn paint(
     row: Rect,
     ink: &HelpInk,
     fill: Color32,
-    paint_diagram: impl FnOnce(&Painter, Rect, &HelpInk),
-) {
+    clock: Clock,
+    paint_diagram: impl FnOnce(&Painter, Rect, &HelpInk, Clock) -> Motion,
+) -> Motion {
     let painter = ctx.layer_painter(layer);
     let bubble = placement.bubble;
     let radius = RADIUS_UNITS * m.unit;
@@ -573,7 +608,9 @@ fn paint(
     if m.diagram.x > 0.0 && m.diagram.y > 0.0 {
         let top = bubble.top() + pad + m.text.size().y + GAP_UNITS * m.unit;
         let box_rect = Rect::from_min_size(Pos2::new(bubble.left() + pad, top), m.diagram);
-        paint_diagram(&painter.with_clip_rect(box_rect), box_rect, ink);
+        paint_diagram(&painter.with_clip_rect(box_rect), box_rect, ink, clock)
+    } else {
+        Motion::Still
     }
 }
 
@@ -646,15 +683,27 @@ fn clamp_centre(centre: f32, lo: f32, hi: f32, edge: f32) -> f32 {
     }
 }
 
+/// The egui time a hover bubble on `id` opened at: set when it first shows,
+/// cleared when the pointer leaves (see the hover path), so each time it opens
+/// the bubble starts over.
+fn hover_opened_key(id: Id) -> Id {
+    id.with("spatial_ui_kit_help_bubble_opened")
+}
+
+/// Forgets a hover bubble's opening time, so its next opening starts over.
+pub(super) fn forget_hover_opened(ctx: &Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<f64>(hover_opened_key(id)));
+}
+
 /// Draws a hover bubble for the widget at `row` (see
-/// [`super::ResponseTooltipExt::hover_hint_with_diagram`]).
+/// [`super::ResponseTooltipExt::hover_hint_with_animation`]).
 pub(super) fn draw_hover(
     ctx: &Context,
     row: Rect,
     id: Id,
     text: &str,
     diagram_units: Vec2,
-    paint_diagram: impl FnOnce(&Painter, Rect, &HelpInk),
+    paint_diagram: impl FnOnce(&Painter, Rect, &HelpInk, Clock) -> Motion,
 ) {
     let wait = hover_wait(ctx);
     if wait > 0.0 {
@@ -663,6 +712,8 @@ pub(super) fn draw_hover(
     }
     let now = ctx.input(|i| i.time);
     ctx.data_mut(|d| d.insert_temp(last_shown_key(), now));
+    let opened = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(hover_opened_key(id), || now));
+    let clock = clock_at(ctx, opened);
     let m = measure(ctx, text, diagram_units);
     let placement = place(row, m.size, ctx.content_rect(), NUB_LENGTH_UNITS * m.unit);
     let order = ctx
@@ -670,7 +721,7 @@ pub(super) fn draw_hover(
         .map_or(Layer::Floating.order(), popup_order);
     let ink = bubble_ink(&ctx.global_style().visuals, help_bubble_fill(ctx));
     let layer = LayerId::new(order, id.with("spatial_ui_kit_help_bubble"));
-    paint(
+    let motion = paint(
         ctx,
         layer,
         &m,
@@ -678,8 +729,18 @@ pub(super) fn draw_hover(
         row,
         &ink,
         help_bubble_fill(ctx),
+        clock,
         paint_diagram,
     );
+    repaint_for(ctx, motion, clock);
+}
+
+/// Asks for the next frame when an animated diagram is drawn, unless motion is
+/// reduced. Still diagrams ask for nothing, so they cost nothing extra.
+fn repaint_for(ctx: &Context, motion: Motion, clock: Clock) {
+    if motion == Motion::Animated && !clock.reduced {
+        ctx.request_repaint();
+    }
 }
 
 /// An open on-request bubble: what it explains, and where its row was.
@@ -687,6 +748,8 @@ pub(super) fn draw_hover(
 struct Open {
     key: Id,
     anchor: Rect,
+    /// The egui time it opened at: its animation starts from here.
+    opened: f64,
 }
 
 /// Opens the on-request bubble `key` beside `anchor` (the row it explains,
@@ -694,7 +757,17 @@ struct Open {
 /// both it and the row, or Esc, and [`show_help_bubble`] draws it each frame.
 /// Opening one bubble closes another.
 pub fn request_help_bubble(ctx: &Context, key: Id, anchor: Rect) {
-    ctx.data_mut(|d| d.insert_temp(open_key(), Some(Open { key, anchor })));
+    let opened = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            open_key(),
+            Some(Open {
+                key,
+                anchor,
+                opened,
+            }),
+        )
+    });
 }
 
 /// Closes the open on-request bubble, if any.
@@ -712,6 +785,24 @@ pub fn show_help_bubble(
     text: &str,
     diagram_units: Vec2,
     paint_diagram: impl FnOnce(&Painter, Rect, &HelpInk),
+) -> Option<Placement> {
+    show_help_bubble_animated(ctx, key, text, diagram_units, move |p, r, i, _| {
+        paint_diagram(p, r, i);
+        Motion::Still
+    })
+}
+
+/// [`show_help_bubble`] for a diagram that may animate: the paint closure is
+/// given the [`Clock`] (seconds since the bubble opened, and whether motion is
+/// reduced) and says whether it is [`Motion::Animated`]. While the bubble is
+/// open and the diagram animates (and motion is not reduced), the bubble asks
+/// for a repaint each frame; it asks for nothing otherwise.
+pub fn show_help_bubble_animated(
+    ctx: &Context,
+    key: Id,
+    text: &str,
+    diagram_units: Vec2,
+    paint_diagram: impl FnOnce(&Painter, Rect, &HelpInk, Clock) -> Motion,
 ) -> Option<Placement> {
     let open = ctx
         .data(|d| d.get_temp::<Option<Open>>(open_key()))
@@ -742,7 +833,8 @@ pub fn show_help_bubble(
         Layer::Floating.order(),
         key.with("spatial_ui_kit_help_bubble"),
     );
-    paint(
+    let clock = clock_at(ctx, open.opened);
+    let motion = paint(
         ctx,
         layer,
         &m,
@@ -750,8 +842,10 @@ pub fn show_help_bubble(
         open.anchor,
         &ink,
         help_bubble_fill(ctx),
+        clock,
         paint_diagram,
     );
+    repaint_for(ctx, motion, clock);
     Some(placement)
 }
 
@@ -909,6 +1003,246 @@ mod tests {
             let toward_row = (row.center() - bubble.center()).dot(outward) > 0.0;
             assert!(toward_row, "{side:?}: the row lies on the wedge's side");
         }
+    }
+
+    /// One frame at `time`; returns how soon egui asked to repaint (zero for
+    /// a request for the next frame, the maximum for none).
+    fn frame_out(
+        ctx: &Context,
+        time: f64,
+        events: Vec<Event>,
+        body: impl FnMut(&mut egui::Ui),
+    ) -> std::time::Duration {
+        let mut out = ctx.run_ui(
+            RawInput {
+                time: Some(time),
+                events,
+                screen_rect: Some(window()),
+                ..Default::default()
+            },
+            body,
+        );
+        let delay = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.repaint_delay)
+            .unwrap_or(std::time::Duration::MAX);
+        out.textures_delta.clear();
+        delay
+    }
+
+    /// A context past egui's first frames (which ask for repaints of their own).
+    fn warmed_up() -> Context {
+        let ctx = Context::default();
+        ctx.set_pixels_per_point(1.0);
+        frame_out(&ctx, 0.0, Vec::new(), |_| {});
+        frame_out(&ctx, 0.05, Vec::new(), |_| {});
+        ctx
+    }
+
+    fn open_row() -> Rect {
+        Rect::from_min_size(Pos2::new(200.0, 40.0), Vec2::new(90.0, 20.0))
+    }
+
+    /// An animated diagram asks for the next frame while its bubble is open; a
+    /// still one asks for nothing (so it costs nothing extra); a closed bubble
+    /// draws nothing and asks for nothing. Each case runs in its own context,
+    /// so one frame's request cannot leak into the next.
+    #[test]
+    fn an_animated_diagram_repaints_only_while_its_bubble_is_open() {
+        use std::time::Duration;
+        let animated = |_: &egui::Painter, _: Rect, _: &HelpInk, _: Clock| Motion::Animated;
+        let still = |_: &egui::Painter, _: Rect, _: &HelpInk, _: Clock| Motion::Still;
+        let open_and_draw = |paint: fn(&egui::Painter, Rect, &HelpInk, Clock) -> Motion| {
+            let key = Id::unique("anim_repaint");
+            let ctx = warmed_up();
+            let mut first = true;
+            frame_out(&ctx, 1.0, Vec::new(), |ui| {
+                if first {
+                    request_help_bubble(ui.ctx(), key, open_row());
+                    first = false;
+                }
+                show_help_bubble_animated(ui.ctx(), key, "Moves.", Vec2::new(4.0, 3.0), paint);
+            })
+        };
+        assert_eq!(
+            open_and_draw(animated),
+            Duration::ZERO,
+            "an animated open bubble asks for the next frame"
+        );
+        assert_eq!(
+            open_and_draw(still),
+            Duration::MAX,
+            "a still diagram asks for nothing"
+        );
+        // Closed: nothing is drawn, so nothing repaints.
+        let key = Id::unique("anim_closed");
+        let ctx = warmed_up();
+        let closed = frame_out(&ctx, 1.0, Vec::new(), |ui| {
+            show_help_bubble_animated(ui.ctx(), key, "Gone.", Vec2::new(4.0, 3.0), animated);
+        });
+        assert_eq!(closed, Duration::MAX, "a closed bubble does not repaint");
+    }
+
+    /// The clock counts from when the bubble opened, and starts over when it
+    /// opens again.
+    #[test]
+    fn the_animation_starts_over_each_time_the_bubble_opens() {
+        let key = Id::unique("anim_clock");
+        let ctx = warmed_up();
+        let seen = Cell::new(-1.0_f32);
+        let paint = |_: &egui::Painter, _: Rect, _: &HelpInk, c: Clock| {
+            seen.set(c.seconds);
+            Motion::Animated
+        };
+        let mut first = true;
+        frame_out(&ctx, 10.0, Vec::new(), |ui| {
+            if first {
+                request_help_bubble(ui.ctx(), key, open_row());
+                first = false;
+            }
+            show_help_bubble_animated(ui.ctx(), key, "x", Vec2::new(4.0, 3.0), paint);
+        });
+        assert!(seen.get().abs() < 1e-3, "starts at zero: {}", seen.get());
+        frame_out(&ctx, 11.5, Vec::new(), |ui| {
+            show_help_bubble_animated(ui.ctx(), key, "x", Vec2::new(4.0, 3.0), paint);
+        });
+        assert!(
+            (seen.get() - 1.5).abs() < 1e-3,
+            "counts from opening: {}",
+            seen.get()
+        );
+        close_help_bubble(&ctx);
+        let mut again = true;
+        frame_out(&ctx, 20.0, Vec::new(), |ui| {
+            if again {
+                request_help_bubble(ui.ctx(), key, open_row());
+                again = false;
+            }
+            show_help_bubble_animated(ui.ctx(), key, "x", Vec2::new(4.0, 3.0), paint);
+        });
+        assert!(
+            seen.get().abs() < 1e-3,
+            "reopening starts over: {}",
+            seen.get()
+        );
+    }
+
+    /// With the app's reduce-motion setting on, or egui's animations off, the
+    /// diagram is told to draw its still frame, and the bubble does not repaint
+    /// for an animated diagram.
+    #[test]
+    fn reduced_motion_gives_a_still_frame_and_no_repaints() {
+        use std::time::Duration;
+        let cases = [
+            ("reduce-motion setting", true, true),
+            ("animations off", false, false),
+        ];
+        for (name, reduce, animations_on) in cases {
+            let key = Id::unique("anim_reduced");
+            let ctx = warmed_up();
+            crate::motion::set_reduce_motion(&ctx, reduce);
+            if !animations_on {
+                ctx.global_style_mut(|s| s.animation_time = 0.0);
+            }
+            let reduced_seen = Cell::new(false);
+            let mut first = true;
+            let delay = frame_out(&ctx, 1.0, Vec::new(), |ui| {
+                if first {
+                    request_help_bubble(ui.ctx(), key, open_row());
+                    first = false;
+                }
+                show_help_bubble_animated(
+                    ui.ctx(),
+                    key,
+                    "Moves.",
+                    Vec2::new(4.0, 3.0),
+                    |_, _, _, c: Clock| {
+                        reduced_seen.set(c.reduced);
+                        Motion::Animated
+                    },
+                );
+            });
+            assert!(
+                reduced_seen.get(),
+                "{name}: the diagram is told motion is reduced"
+            );
+            assert_eq!(
+                delay,
+                Duration::MAX,
+                "{name}: no repaint for an animated diagram"
+            );
+        }
+        // With motion on, the diagram is not reduced.
+        let key = Id::unique("anim_full");
+        let ctx = warmed_up();
+        let reduced_seen = Cell::new(true);
+        let mut first = true;
+        frame_out(&ctx, 1.0, Vec::new(), |ui| {
+            if first {
+                request_help_bubble(ui.ctx(), key, open_row());
+                first = false;
+            }
+            show_help_bubble_animated(
+                ui.ctx(),
+                key,
+                "x",
+                Vec2::new(4.0, 3.0),
+                |_, _, _, c: Clock| {
+                    reduced_seen.set(c.reduced);
+                    Motion::Still
+                },
+            );
+        });
+        assert!(!reduced_seen.get());
+    }
+
+    /// A hover bubble's animation starts when it shows, and starts over when
+    /// the pointer leaves and comes back.
+    #[test]
+    fn a_hover_animation_starts_when_shown_and_again_on_return() {
+        let ctx = warmed_up();
+        set_help_bubbles(&ctx, true);
+        let delay = ctx.global_style().interaction.tooltip_delay as f64;
+        let seen = Cell::new(-1.0_f32);
+        let at = Pos2::new(140.0, 112.0);
+        let away = Pos2::new(390.0, 290.0);
+        let run = |time: f64, events: Vec<Event>| {
+            frame_out(&ctx, time, events, |ui| {
+                let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(80.0, 24.0));
+                ui.put(rect, egui::Button::new("Lines"))
+                    .hover_hint_with_animation(
+                        "Draws a line.",
+                        Vec2::new(4.0, 3.0),
+                        |_, _, _, c: Clock| {
+                            seen.set(c.seconds);
+                            Motion::Animated
+                        },
+                    );
+            });
+        };
+        run(1.0, vec![Event::PointerMoved(at)]);
+        // Shown once the plain hint's delay has passed; the clock starts then.
+        let shown = 1.0 + delay + 0.1;
+        run(shown, Vec::new());
+        run(shown + 0.5, Vec::new());
+        assert!(
+            (seen.get() - 0.5).abs() < 1e-3,
+            "counts from when it showed: {}",
+            seen.get()
+        );
+        // Leaving closes it; coming back starts it over.
+        run(shown + 1.0, vec![Event::PointerMoved(away)]);
+        let back = shown + 2.0;
+        run(back, vec![Event::PointerMoved(at)]);
+        let showing_again = back + delay + 0.1;
+        run(showing_again, Vec::new());
+        run(showing_again + 0.2, Vec::new());
+        assert!(
+            (seen.get() - 0.2).abs() < 1e-3,
+            "starts over on return: {}",
+            seen.get()
+        );
     }
 
     fn readable_on(c: Color32, ground: Color32) -> f32 {
