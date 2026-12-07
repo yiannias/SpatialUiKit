@@ -5,6 +5,7 @@
 //! on either app's domain crates.
 
 pub mod choice_toggle;
+pub mod columns;
 pub mod command_status_panel;
 pub mod cursor_card;
 pub mod dock;
