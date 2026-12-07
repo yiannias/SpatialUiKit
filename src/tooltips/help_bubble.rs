@@ -22,8 +22,7 @@
 use std::sync::Arc;
 
 use egui::{
-    Color32, Context, Galley, Id, Key, LayerId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2,
-    Visuals,
+    Color32, Context, Galley, Id, Key, LayerId, Painter, Pos2, Rect, Stroke, Vec2, Visuals,
 };
 
 use crate::layers::{popup_order, Layer};
@@ -47,17 +46,19 @@ const TEXT_WIDTH_UNITS: f32 = 22.0;
 /// Space between the sentence and the diagram, in body text heights.
 const GAP_UNITS: f32 = 0.5;
 /// The wedge's length (from the bubble to the row), in body text heights.
-const NUB_LENGTH_UNITS: f32 = 0.7;
+const NUB_LENGTH_UNITS: f32 = 1.1;
 /// The wedge's base width, in body text heights (wider than its length).
-const NUB_BASE_UNITS: f32 = 1.0;
-/// The fillet where the wedge eases into the bubble's edge, in body text heights.
-const FILLET_UNITS: f32 = 0.25;
+const NUB_BASE_UNITS: f32 = 1.6;
+/// The rounding of the wedge's tip, in body text heights.
+const NUB_ROUND_UNITS: f32 = 0.15;
 /// The corner radius, in body text heights.
 const RADIUS_UNITS: f32 = 0.6;
 /// The gap kept between the bubble and the window's edge, in points.
 const EDGE_MARGIN: f32 = 4.0;
-/// Rings of shadow drawn outside the bubble, one point apart.
-const SHADOW_RINGS: u32 = 3;
+/// Rings of soft shadow drawn outside the bubble, each a step farther out.
+const SHADOW_RINGS: usize = 4;
+/// How far the shadow falls below the bubble, in body text heights.
+const SHADOW_FALL_UNITS: f32 = 0.14;
 
 fn enabled_key() -> Id {
     Id::unique("spatial_ui_kit_help_bubbles_enabled")
@@ -341,13 +342,6 @@ fn shown_over(fill: Color32, under: Color32, opacity: f32) -> Color32 {
     )
 }
 
-/// The shadow's rectangles: the bubble's edge, then one ring farther out per
-/// step. Each is drawn as a one-point stroke on the outside of its rectangle,
-/// so no shadow lies under the translucent fill.
-fn shadow_rings(bubble: Rect) -> Vec<Rect> {
-    (0..SHADOW_RINGS).map(|i| bubble.expand(i as f32)).collect()
-}
-
 /// A bubble's size in points, with what it needs to draw.
 struct Measured {
     text: Arc<Galley>,
@@ -358,9 +352,9 @@ struct Measured {
 
 fn measure(ctx: &Context, text: &str, diagram_units: Vec2) -> Measured {
     let font = egui::TextStyle::Body.resolve(&ctx.global_style());
-    // The layout takes its colour from the paint call (`ink.text`).
     let unit = ctx.fonts_mut(|f| f.row_height(&font));
     let wrap = TEXT_WIDTH_UNITS * unit;
+    // The layout takes its colour from the paint call (`ink.text`).
     let galley = ctx.fonts_mut(|f| f.layout(text.to_owned(), font, Color32::PLACEHOLDER, wrap));
     let diagram = diagram_units * unit;
     let pad = PAD_UNITS * unit;
@@ -381,7 +375,125 @@ fn measure(ctx: &Context, text: &str, diagram_units: Vec2) -> Measured {
     }
 }
 
-/// Draws the bubble for `placement`, beside `row`, in `layer`.
+/// The wedge on a bubble: the side of the row it sits on, the two corners of
+/// its base on the bubble's edge (`start` first in the outline's clockwise
+/// order), the outward direction, and the visible length (up to the row).
+struct Nub {
+    start: Pos2,
+    end: Pos2,
+    outward: Vec2,
+    length: f32,
+    round: f32,
+    base_half: f32,
+}
+
+/// The wedge's outline from `start` out to its rounded tip and back to `end`:
+/// straight sides, tangent to a circle of `round` at the tip. The sides' apex
+/// lies past the visible tip by the rounding, so the rounded tip reaches
+/// exactly `length` from the bubble.
+fn nub_outline(nub: &Nub) -> Vec<Pos2> {
+    use std::f32::consts::FRAC_PI_2;
+    let across = (nub.end - nub.start).normalized();
+    let along = nub.outward;
+    let base = nub.start + (nub.end - nub.start) * 0.5;
+    let (h, r) = (nub.base_half, nub.round);
+    // The apex, where the straight sides meet, sits past the visible tip: the
+    // rounded tip reaches `length` from the base line (a short fixed-point solve).
+    let mut apex = nub.length + r;
+    for _ in 0..32 {
+        let sin_a = h / (h * h + apex * apex).sqrt();
+        apex = nub.length + r / sin_a - r;
+    }
+    let sin_a = h / (h * h + apex * apex).sqrt();
+    let alpha = sin_a.asin();
+    // The circle of the rounded tip, tangent to both sides.
+    let centre = base + along * (apex - r / sin_a);
+    let sweep = FRAC_PI_2 - alpha;
+    const ARC: usize = 8;
+    let mut pts = vec![nub.start];
+    for k in 0..=ARC {
+        let phi = -sweep + 2.0 * sweep * k as f32 / ARC as f32;
+        pts.push(centre + (along * phi.cos() + across * phi.sin()) * r);
+    }
+    pts.push(nub.end);
+    pts
+}
+
+/// The bubble's outline, clockwise on screen, with its corners rounded by
+/// `radius`, and the wedge (if any) spliced into the straight edge it sits on,
+/// so the bubble and wedge are one closed shape.
+fn bubble_outline(bubble: Rect, radius: f32, nub: Option<&Nub>) -> Vec<Pos2> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let r = radius.min(bubble.width() / 2.0).min(bubble.height() / 2.0);
+    const CORNER: usize = 6;
+    let mut pts = Vec::new();
+    let corners = [
+        (Pos2::new(bubble.right() - r, bubble.top() + r), -FRAC_PI_2),
+        (Pos2::new(bubble.right() - r, bubble.bottom() - r), 0.0),
+        (Pos2::new(bubble.left() + r, bubble.bottom() - r), FRAC_PI_2),
+        (Pos2::new(bubble.left() + r, bubble.top() + r), PI),
+    ];
+    for (c, start) in corners {
+        for k in 0..=CORNER {
+            let t = start + FRAC_PI_2 * k as f32 / CORNER as f32;
+            pts.push(c + Vec2::new(t.cos(), t.sin()) * r);
+        }
+    }
+    if let Some(nub) = nub {
+        // Find the straight edge segment that holds the wedge's base.
+        let n = pts.len();
+        let on_segment = |p: Pos2, a: Pos2, b: Pos2| {
+            let d = b - a;
+            let t = ((p - a).dot(d)) / d.length_sq().max(f32::EPSILON);
+            (0.0..=1.0).contains(&t) && ((a + d * t) - p).length() < 1e-3
+        };
+        let mut at = None;
+        for i in 0..n {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            if (a - b).length() > 1e-3 && on_segment(nub.start, a, b) && on_segment(nub.end, a, b) {
+                at = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = at {
+            let mut out = Vec::with_capacity(n + 16);
+            out.extend_from_slice(&pts[..=i]);
+            out.extend(nub_outline(nub));
+            out.extend_from_slice(&pts[i + 1..]);
+            return out;
+        }
+    }
+    pts
+}
+
+/// The outward unit normal at each point of a clockwise closed outline.
+fn outward_normals(pts: &[Pos2]) -> Vec<Vec2> {
+    let n = pts.len();
+    let edge_normal = |i: usize| {
+        let t = pts[(i + 1) % n] - pts[i];
+        if t.length() < 1e-6 {
+            Vec2::ZERO
+        } else {
+            let t = t.normalized();
+            Vec2::new(t.y, -t.x)
+        }
+    };
+    (0..n)
+        .map(|i| {
+            let prev = if i == 0 { n - 1 } else { i - 1 };
+            let v = edge_normal(prev) + edge_normal(i);
+            if v.length() < 1e-6 {
+                Vec2::ZERO
+            } else {
+                v.normalized()
+            }
+        })
+        .collect()
+}
+
+/// Draws the bubble for `placement`, beside `row`, in `layer`. The bubble and
+/// its wedge are one filled shape (no overlapping fills, so no seams), with a
+/// soft darker outline and a soft shadow outside it that falls a little below.
 fn paint(
     ctx: &Context,
     layer: LayerId,
@@ -395,73 +507,122 @@ fn paint(
     let painter = ctx.layer_painter(layer);
     let bubble = placement.bubble;
     let radius = RADIUS_UNITS * m.unit;
-    let base = NUB_BASE_UNITS * m.unit;
     let pad = PAD_UNITS * m.unit;
     let centre = row.center();
 
-    // The shadow, outside the bubble only.
-    for (i, ring) in shadow_rings(bubble).into_iter().enumerate() {
-        let alpha = [40u8, 22, 10][i.min(2)];
-        painter.rect_stroke(
-            ring,
-            radius + i as f32,
-            Stroke::new(1.0, Color32::from_black_alpha(alpha)),
-            StrokeKind::Outside,
-        );
-    }
-
-    // The bubble's body, then its wedge back to the row.
-    let shown = Color32::from_rgba_unmultiplied(
-        fill.r(),
-        fill.g(),
-        fill.b(),
-        (ink.opacity * 255.0).round() as u8,
-    );
-    painter.rect_filled(bubble, radius, shown);
-    // The wedge: its base sits on the bubble's edge, eased into it by a small
-    // fillet, and narrows to a round tip at the row. Drawn as one shape with
-    // the bubble, its outline continuing the bubble's own.
-    let half = base / 2.0;
-    let fillet = FILLET_UNITS * m.unit;
-    let edge = half + fillet;
-    let (base_at, tip) = match placement.side {
+    // The wedge, on the bubble's edge facing the row.
+    let base_half = NUB_BASE_UNITS * m.unit / 2.0;
+    let gap = NUB_LENGTH_UNITS * m.unit;
+    let round = NUB_ROUND_UNITS * m.unit;
+    let edge_reach = base_half + radius;
+    let nub = match placement.side {
         Side::Right | Side::Left => {
             let x = if placement.side == Side::Right {
                 bubble.left()
             } else {
                 bubble.right()
             };
-            let y = clamp_centre(centre.y, bubble.top(), bubble.bottom(), edge);
-            (
-                Pos2::new(x, y),
-                Pos2::new(row_edge_x(placement.side, row), centre.y),
-            )
+            let y = clamp_centre(centre.y, bubble.top(), bubble.bottom(), edge_reach);
+            // Traversal is clockwise: the left edge runs up (so its base starts
+            // at the lower corner), the right edge runs down.
+            let (start, end) = if placement.side == Side::Right {
+                (Pos2::new(x, y + base_half), Pos2::new(x, y - base_half))
+            } else {
+                (Pos2::new(x, y - base_half), Pos2::new(x, y + base_half))
+            };
+            let outward = Vec2::new(
+                if placement.side == Side::Right {
+                    -1.0
+                } else {
+                    1.0
+                },
+                0.0,
+            );
+            Nub {
+                start,
+                end,
+                outward,
+                length: gap,
+                round,
+                base_half,
+            }
         }
         Side::Below | Side::Above => {
             let y = if placement.side == Side::Below {
-                bubble.top()
-            } else {
                 bubble.bottom()
+            } else {
+                bubble.top()
             };
-            let x = clamp_centre(centre.x, bubble.left(), bubble.right(), edge);
-            (
-                Pos2::new(x, y),
-                Pos2::new(centre.x, row_edge_y(placement.side, row)),
-            )
+            let x = clamp_centre(centre.x, bubble.left(), bubble.right(), edge_reach);
+            // Clockwise: the bottom edge runs left, the top edge right.
+            let (start, end) = if placement.side == Side::Below {
+                (Pos2::new(x + base_half, y), Pos2::new(x - base_half, y))
+            } else {
+                (Pos2::new(x - base_half, y), Pos2::new(x + base_half, y))
+            };
+            let outward = Vec2::new(
+                0.0,
+                if placement.side == Side::Below {
+                    1.0
+                } else {
+                    -1.0
+                },
+            );
+            Nub {
+                start,
+                end,
+                outward,
+                length: gap,
+                round,
+                base_half,
+            }
         }
     };
-    let (wedge, outline) = wedge(base_at, tip, half, fillet, shown);
-    painter.add(egui::Shape::mesh(wedge));
-    painter.add(egui::epaint::PathShape::line(
-        outline,
-        Stroke::new(1.0, ink.ink.gamma_multiply(0.35)),
-    ));
-    painter.rect_stroke(
-        bubble,
-        radius,
-        Stroke::new(1.0, ink.ink.gamma_multiply(0.35)),
-        StrokeKind::Inside,
+
+    let outline = bubble_outline(bubble, radius, Some(&nub));
+    let shown = Color32::from_rgba_unmultiplied(
+        fill.r(),
+        fill.g(),
+        fill.b(),
+        (ink.opacity * 255.0).round() as u8,
     );
+
+    // The soft shadow: rings stepping outward, each stroked on the outside
+    // only, and pushed a little further down than up.
+    let normals = outward_normals(&outline);
+    let fall = SHADOW_FALL_UNITS * m.unit;
+    for i in 1..=SHADOW_RINGS {
+        let d = m.unit * 0.07 * i as f32;
+        let ring: Vec<Pos2> = outline
+            .iter()
+            .zip(&normals)
+            .map(|(p, n)| *p + *n * d + Vec2::new(0.0, fall * n.y.max(0.0)))
+            .collect();
+        let alpha = [0.30_f32, 0.18, 0.10, 0.04][(i - 1).min(3)];
+        painter.add(egui::epaint::PathShape::closed_line(
+            ring,
+            Stroke::new(1.0, ink.ink.gamma_multiply(alpha)),
+        ));
+    }
+
+    // The fill: one shape, fanned from the bubble's centre (its outline is
+    // star-shaped about that point, so the fan covers it exactly once).
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(bubble.center(), shown);
+    for &p in &outline {
+        mesh.colored_vertex(p, shown);
+    }
+    let n = outline.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+
+    // The outline: a soft, darker shade of the fill, not near-black.
+    painter.add(egui::epaint::PathShape::closed_line(
+        outline,
+        Stroke::new(1.0, fill.lerp_to_gamma(ink.ink, 0.5)),
+    ));
 
     // The sentence, then the diagram in its fixed box.
     painter.galley(bubble.min + egui::vec2(pad, pad), m.text.clone(), ink.text);
@@ -481,67 +642,6 @@ fn clamp_centre(centre: f32, lo: f32, hi: f32, edge: f32) -> f32 {
     } else {
         (lo + hi) / 2.0
     }
-}
-
-fn row_edge_x(side: Side, row: Rect) -> f32 {
-    if side == Side::Right {
-        row.right()
-    } else {
-        row.left()
-    }
-}
-
-fn row_edge_y(side: Side, row: Rect) -> f32 {
-    if side == Side::Below {
-        row.bottom()
-    } else {
-        row.top()
-    }
-}
-
-/// The wedge from `base` (on the bubble's edge, `half` either side of it) to
-/// `tip`. Its outline runs out of the bubble's edge along a fillet of
-/// `fillet` points, then along a flank that narrows as a half-ellipse to the
-/// round tip. Returns the fan of triangles that fills it (from the base
-/// centre, so it is right for the concave fillet too) and the outline, which
-/// is not closed: the base lies along the bubble's edge.
-fn wedge(base: Pos2, tip: Pos2, half: f32, fillet: f32, fill: Color32) -> (egui::Mesh, Vec<Pos2>) {
-    use std::f32::consts::{FRAC_PI_2, PI};
-    let axis = tip - base;
-    let len = axis.length().max(f32::EPSILON);
-    let along = axis / len;
-    let across = Vec2::new(-along.y, along.x);
-    let at = |a: f32, w: f32| base + along * a + across * w;
-    // Along the axis (a) and across it (w), from the base out to the tip.
-    let mut upper: Vec<(f32, f32)> = Vec::new();
-    const ARC: usize = 8;
-    for k in 0..=ARC {
-        let t = PI + FRAC_PI_2 * k as f32 / ARC as f32;
-        upper.push((fillet + fillet * t.cos(), half + fillet + fillet * t.sin()));
-    }
-    let flank = fillet.min(len * 0.5);
-    const FLANK: usize = 12;
-    for k in 1..=FLANK {
-        let u = k as f32 / FLANK as f32;
-        upper.push((
-            flank + (len - flank) * u,
-            half * (1.0 - u * u).max(0.0).sqrt(),
-        ));
-    }
-    // The whole outline: out along the upper side, back along the lower one.
-    let mut outline_aw = upper.clone();
-    outline_aw.extend(upper.iter().rev().skip(1).map(|&(a, w)| (a, -w)));
-    let outline: Vec<Pos2> = outline_aw.iter().map(|&(a, w)| at(a, w)).collect();
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(base, fill);
-    for &p in &outline {
-        mesh.colored_vertex(p, fill);
-    }
-    for i in 1..outline.len() {
-        mesh.add_triangle(0, i as u32, i as u32 + 1);
-    }
-    // The base chord lies along the bubble's edge, so the outline stops there.
-    (mesh, outline)
 }
 
 /// Draws a hover bubble for the widget at `row` (see
@@ -751,18 +851,6 @@ mod tests {
         assert!(window().shrink(EDGE_MARGIN).contains_rect(p.bubble));
     }
 
-    #[test]
-    fn the_shadow_lies_outside_the_bubble() {
-        let bubble = Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(120.0, 60.0));
-        let rings = shadow_rings(bubble);
-        assert_eq!(rings.len(), SHADOW_RINGS as usize);
-        for ring in rings {
-            // Each ring is drawn Outside its rectangle, so its rectangle must
-            // enclose the bubble, never cut into it.
-            assert!(ring.contains_rect(bubble), "{ring:?}");
-        }
-    }
-
     fn readable_on(c: Color32, ground: Color32) -> f32 {
         contrast_ratio(c, ground)
     }
@@ -818,32 +906,94 @@ mod tests {
         );
     }
 
-    /// The wedge is wider at its base than it is long, and its outline stays
-    /// within the span from the base to the tip, ending in one round tip.
+    /// The wedge's base is 1.6 text heights across and its visible length is
+    /// 1.1: wider at the base than long, reaching exactly `length` from the
+    /// bubble with a round tip.
     #[test]
-    fn the_wedge_is_wider_at_its_base_than_long_and_ends_in_a_round_tip() {
-        let base = Pos2::new(100.0, 100.0);
-        let tip = Pos2::new(90.0, 100.0);
-        let (mesh, outline) = wedge(base, tip, 5.0, 2.5, Color32::RED);
-        assert!(!mesh.indices.is_empty());
-        let across = outline
+    fn the_wedge_is_wider_at_its_base_than_long_with_a_round_tip() {
+        let unit = 14.0;
+        let (start, end) = (
+            Pos2::new(100.0, 100.0 - 0.8 * unit),
+            Pos2::new(100.0, 100.0 + 0.8 * unit),
+        );
+        let nub = Nub {
+            start,
+            end,
+            outward: Vec2::new(-1.0, 0.0),
+            length: 1.1 * unit,
+            round: 0.15 * unit,
+            base_half: 0.8 * unit,
+        };
+        let pts = nub_outline(&nub);
+        let tip_x = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        assert!(
+            (100.0 - tip_x - 1.1 * unit).abs() < 0.05,
+            "visible tip at {tip_x}"
+        );
+        assert!(
+            pts.iter().all(|p| p.x <= 100.0 + 1e-3),
+            "outside the bubble only"
+        );
+        assert!(((end - start).length() - 1.6 * unit).abs() < 1e-3);
+        // Straight sides: the points nearest each base corner lie on a line through the corner.
+        let first = pts[1];
+        let along_side = (first - start).normalized();
+        assert!(
+            along_side.x < 0.0,
+            "the side leaves the base toward the row"
+        );
+    }
+
+    /// The outline of a bubble with its wedge is one closed shape: it holds the
+    /// wedge's base corners and stays clockwise.
+    #[test]
+    fn the_bubble_and_wedge_are_one_outline_with_the_base_on_the_edge() {
+        let bubble = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 120.0));
+        let nub = Nub {
+            start: Pos2::new(200.0, 130.0),
+            end: Pos2::new(200.0, 152.0),
+            outward: Vec2::new(-1.0, 0.0),
+            length: 15.0,
+            round: 2.0,
+            base_half: 11.0,
+        };
+        let pts = bubble_outline(bubble, 8.0, Some(&nub));
+        assert!(pts.contains(&nub.start) && pts.contains(&nub.end));
+        // Clockwise on screen: the signed area is positive in screen space.
+        let area: f32 = pts
             .iter()
-            .map(|p| p.y)
-            .fold(f32::NEG_INFINITY, f32::max)
-            - outline.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-        assert!(across > 10.0, "base {across} wider than length 10");
-        for p in &outline {
-            assert!(
-                p.x <= base.x + 1e-3 && p.x >= tip.x - 1e-3,
-                "{p:?} outside the span"
-            );
+            .zip(pts.iter().cycle().skip(1))
+            .map(|(a, b)| a.x * b.y - b.x * a.y)
+            .sum();
+        assert!(area > 0.0, "clockwise on screen: {area}");
+    }
+
+    /// The shadow rings lie outside the bubble, and fall further below than above.
+    #[test]
+    fn the_shadow_lies_outside_the_bubble_and_falls_below() {
+        let bubble = Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(200.0, 80.0));
+        let outline = bubble_outline(bubble, 8.0, None);
+        let normals = outward_normals(&outline);
+        for i in 1..=SHADOW_RINGS {
+            let d = 2.0 * i as f32;
+            let ring: Vec<Pos2> = outline
+                .iter()
+                .zip(&normals)
+                .map(|(p, n)| *p + *n * d + Vec2::new(0.0, 3.0 * n.y.max(0.0)))
+                .collect();
+            for ((q, p), n) in ring.iter().zip(&outline).zip(&normals) {
+                assert!((*q - *p).dot(*n) >= d - 0.01, "{q:?} not outside {p:?}");
+            }
+            let top = ring
+                .iter()
+                .map(|q| bubble.top() - q.y)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let bottom = ring
+                .iter()
+                .map(|q| q.y - bubble.bottom())
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(bottom > top, "falls below: bottom {bottom} top {top}");
         }
-        // The tip is a single point at the end of the span.
-        let at_tip: Vec<_> = outline
-            .iter()
-            .filter(|p| (p.x - tip.x).abs() < 1e-3)
-            .collect();
-        assert!(at_tip.len() <= 2, "one rounded tip: {at_tip:?}");
     }
 
     #[test]

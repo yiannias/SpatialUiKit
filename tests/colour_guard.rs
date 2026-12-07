@@ -41,9 +41,9 @@ const ALLOWED: &[(&str, usize)] = &[
     ("search.rs", 2),      // black/white ink picked for contrast on a caller colour
     // SSP's default ribbon style (SDB passes its palette's colours instead).
     ("ribbon.rs", 3),
-    // The help bubble's fill at its opacity and its shadow: computed from the
-    // caller's fill (data), and black shadow alpha.
-    ("tooltips/help_bubble.rs", 3),
+    // The help bubble's fill at its opacity and its outline shade: computed
+    // from the caller's fill (data), not a chosen colour.
+    ("tooltips/help_bubble.rs", 2),
 ];
 
 const CONSTRUCTORS: &[&str] = &[
