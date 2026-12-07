@@ -51,7 +51,7 @@ const RULES: &[Rule] = &[
             concat!(".on_disabled", "_hover_ui("),
         ],
         allowed: &[
-            ("tooltips.rs", 4, "stays: the owner"),
+            ("tooltips.rs", 5, "stays: the owner (the plain fallback of hover_hint_with_diagram too)"),
             (
                 "off_on_switch.rs",
                 1,

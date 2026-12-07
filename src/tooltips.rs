@@ -21,6 +21,13 @@ use std::collections::HashMap;
 
 use egui::{Color32, Context, Id, Order, Rect, Response, ViewportId, WidgetText};
 
+mod help_bubble;
+pub use help_bubble::{
+    bubble_ink, close_help_bubble, help_bubble_fill, help_bubbles_enabled, request_help_bubble,
+    set_help_bubble_fill, set_help_bubbles, show_help_bubble, HelpInk, Placement, Side,
+    DIAGRAM_HIGHLIGHT, FILL_OPACITY, ONIONSKIN,
+};
+
 fn enabled_id() -> Id {
     Id::unique("spatial_ui_kit_tooltips_enabled")
 }
@@ -51,6 +58,17 @@ pub trait ResponseTooltipExt: Sized {
     /// records the anchor ([`mark_anchor`]) and, when the app has listed the
     /// key with [`set_show_me_keys`], adds a "Show me" link under the text.
     fn anchored_hint(self, key: &str, text: impl Into<WidgetText>) -> Self;
+    /// [`hover_hint`](Self::hover_hint) with a help bubble: when the app has
+    /// turned bubbles on ([`set_help_bubbles`]), hovering this widget draws a
+    /// bubble beside it that holds `text` and a diagram `paint` draws into a
+    /// fixed box `diagram` text heights big; when bubbles are off, the plain
+    /// `text` shows as `hover_hint` does. Subject to the app-wide switch.
+    fn hover_hint_with_diagram(
+        self,
+        text: impl Into<String>,
+        diagram: egui::Vec2,
+        paint: impl FnOnce(&egui::Painter, Rect, &HelpInk),
+    ) -> Self;
 }
 
 impl ResponseTooltipExt for Response {
@@ -89,6 +107,25 @@ impl ResponseTooltipExt for Response {
                 ctx.data_mut(|d| d.insert_temp(show_me_request_id(), key.clone()));
             }
         })
+    }
+
+    fn hover_hint_with_diagram(
+        self,
+        text: impl Into<String>,
+        diagram: egui::Vec2,
+        paint: impl FnOnce(&egui::Painter, Rect, &HelpInk),
+    ) -> Self {
+        if !enabled(&self.ctx) {
+            return self;
+        }
+        let text: String = text.into();
+        if !help_bubbles_enabled(&self.ctx) {
+            return self.on_hover_text(text);
+        }
+        if self.hovered() {
+            help_bubble::draw_hover(&self.ctx, self.rect, self.id, &text, diagram, paint);
+        }
+        self
     }
 }
 

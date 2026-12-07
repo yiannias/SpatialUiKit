@@ -421,6 +421,19 @@ pub const ERROR_ROSE: egui::Color32 = egui::Color32::from_rgb(0xEC, 0x96, 0xC4);
 /// the same hue, for light themes.
 pub const ERROR_ROSE_ON_LIGHT: egui::Color32 = egui::Color32::from_rgb(0x96, 0x2C, 0x63);
 
+/// The help bubble's fill: pale tracing-paper onionskin (TASK-832, the
+/// tokens' built-in value for it; see `tooltips::help_bubble`).
+pub const HELP_ONIONSKIN: egui::Color32 = egui::Color32::from_rgb(252, 246, 218);
+
+/// The help bubble's diagram highlight: a deep blue that reads on onionskin in
+/// both themes (TASK-832, design note Q4).
+pub const HELP_DIAGRAM_HIGHLIGHT: egui::Color32 = egui::Color32::from_rgb(0x1B, 0x4F, 0x9C);
+
+/// The help bubble's dark ink (sentence and lines), and its light ink for a
+/// fill dark enough that the dark one reads worse.
+pub const HELP_INK_DARK: egui::Color32 = egui::Color32::from_rgb(0x1E, 0x1B, 0x14);
+pub const HELP_INK_LIGHT: egui::Color32 = egui::Color32::from_rgb(255, 255, 255);
+
 /// The off track a theme without its own gets: its `well`. A light theme's
 /// well is close to white, where the white knob would vanish, so there it is
 /// the muted text grey instead.

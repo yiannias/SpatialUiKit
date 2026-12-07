@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 /// Literal colours per file, and why they are there.
 const ALLOWED: &[(&str, usize)] = &[
     // The tokens' own built-in values: these files *are* the theme.
-    ("interface_tokens.rs", 50), // InterfaceColors::DARK + ERROR_ROSE, ERROR_ROSE_ON_LIGHT
+    ("interface_tokens.rs", 54), // InterfaceColors::DARK + ERROR_ROSE, ERROR_ROSE_ON_LIGHT, the help bubble's four (TASK-832)
     ("theme.rs", 36), // Dark/Light palettes, ok/warning colours, section_label light grey
     ("tokens.rs", 1), // hex parsing builds the colour
     // Light-theme values. Light is the platform look and has no interface
@@ -41,6 +41,9 @@ const ALLOWED: &[(&str, usize)] = &[
     ("search.rs", 2),      // black/white ink picked for contrast on a caller colour
     // SSP's default ribbon style (SDB passes its palette's colours instead).
     ("ribbon.rs", 3),
+    // The help bubble's fill at its opacity and its shadow: computed from the
+    // caller's fill (data), and black shadow alpha.
+    ("tooltips/help_bubble.rs", 3),
 ];
 
 const CONSTRUCTORS: &[&str] = &[
