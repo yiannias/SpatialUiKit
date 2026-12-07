@@ -57,6 +57,8 @@ const RADIUS_UNITS: f32 = 0.6;
 const EDGE_MARGIN: f32 = 4.0;
 /// Rings of soft shadow drawn outside the bubble, each a step farther out.
 const SHADOW_RINGS: usize = 4;
+/// The ring alphas, from the bubble's edge outward: soft, fading.
+const SHADOW_ALPHA: [f32; SHADOW_RINGS] = [0.16, 0.09, 0.045, 0.02];
 /// How far the shadow falls below the bubble, in body text heights.
 const SHADOW_FALL_UNITS: f32 = 0.14;
 
@@ -466,6 +468,21 @@ fn bubble_outline(bubble: Rect, radius: f32, nub: Option<&Nub>) -> Vec<Pos2> {
     pts
 }
 
+/// Ring `i` of the soft shadow (0 is the innermost): the outline pushed out
+/// along its normals by a half point, growing a step per ring, so the first
+/// ring starts at the bubble's edge with no gap. Its push falls below the
+/// bubble, growing outward, so the shadow drops a little under the bubble
+/// and never leaves a strip between it and the edge.
+fn shadow_ring(outline: &[Pos2], normals: &[Vec2], unit: f32, i: usize, fall: f32) -> Vec<Pos2> {
+    let d = 0.5 + unit * 0.05 * i as f32;
+    let share = i as f32 / (SHADOW_RINGS - 1).max(1) as f32;
+    outline
+        .iter()
+        .zip(normals)
+        .map(|(p, n)| *p + *n * d + Vec2::new(0.0, fall * share * n.y.max(0.0)))
+        .collect()
+}
+
 /// The outward unit normal at each point of a clockwise closed outline.
 fn outward_normals(pts: &[Pos2]) -> Vec<Vec2> {
     let n = pts.len();
@@ -508,76 +525,8 @@ fn paint(
     let bubble = placement.bubble;
     let radius = RADIUS_UNITS * m.unit;
     let pad = PAD_UNITS * m.unit;
-    let centre = row.center();
 
-    // The wedge, on the bubble's edge facing the row.
-    let base_half = NUB_BASE_UNITS * m.unit / 2.0;
-    let gap = NUB_LENGTH_UNITS * m.unit;
-    let round = NUB_ROUND_UNITS * m.unit;
-    let edge_reach = base_half + radius;
-    let nub = match placement.side {
-        Side::Right | Side::Left => {
-            let x = if placement.side == Side::Right {
-                bubble.left()
-            } else {
-                bubble.right()
-            };
-            let y = clamp_centre(centre.y, bubble.top(), bubble.bottom(), edge_reach);
-            // Traversal is clockwise: the left edge runs up (so its base starts
-            // at the lower corner), the right edge runs down.
-            let (start, end) = if placement.side == Side::Right {
-                (Pos2::new(x, y + base_half), Pos2::new(x, y - base_half))
-            } else {
-                (Pos2::new(x, y - base_half), Pos2::new(x, y + base_half))
-            };
-            let outward = Vec2::new(
-                if placement.side == Side::Right {
-                    -1.0
-                } else {
-                    1.0
-                },
-                0.0,
-            );
-            Nub {
-                start,
-                end,
-                outward,
-                length: gap,
-                round,
-                base_half,
-            }
-        }
-        Side::Below | Side::Above => {
-            let y = if placement.side == Side::Below {
-                bubble.bottom()
-            } else {
-                bubble.top()
-            };
-            let x = clamp_centre(centre.x, bubble.left(), bubble.right(), edge_reach);
-            // Clockwise: the bottom edge runs left, the top edge right.
-            let (start, end) = if placement.side == Side::Below {
-                (Pos2::new(x + base_half, y), Pos2::new(x - base_half, y))
-            } else {
-                (Pos2::new(x - base_half, y), Pos2::new(x + base_half, y))
-            };
-            let outward = Vec2::new(
-                0.0,
-                if placement.side == Side::Below {
-                    1.0
-                } else {
-                    -1.0
-                },
-            );
-            Nub {
-                start,
-                end,
-                outward,
-                length: gap,
-                round,
-                base_half,
-            }
-        }
-    };
+    let nub = nub_for(placement.side, bubble, row.center(), m.unit);
 
     let outline = bubble_outline(bubble, radius, Some(&nub));
     let shown = Color32::from_rgba_unmultiplied(
@@ -591,14 +540,9 @@ fn paint(
     // only, and pushed a little further down than up.
     let normals = outward_normals(&outline);
     let fall = SHADOW_FALL_UNITS * m.unit;
-    for i in 1..=SHADOW_RINGS {
-        let d = m.unit * 0.07 * i as f32;
-        let ring: Vec<Pos2> = outline
-            .iter()
-            .zip(&normals)
-            .map(|(p, n)| *p + *n * d + Vec2::new(0.0, fall * n.y.max(0.0)))
-            .collect();
-        let alpha = [0.30_f32, 0.18, 0.10, 0.04][(i - 1).min(3)];
+    for i in 0..SHADOW_RINGS {
+        let ring = shadow_ring(&outline, &normals, m.unit, i, fall);
+        let alpha = SHADOW_ALPHA[i];
         painter.add(egui::epaint::PathShape::closed_line(
             ring,
             Stroke::new(1.0, ink.ink.gamma_multiply(alpha)),
@@ -630,6 +574,64 @@ fn paint(
         let top = bubble.top() + pad + m.text.size().y + GAP_UNITS * m.unit;
         let box_rect = Rect::from_min_size(Pos2::new(bubble.left() + pad, top), m.diagram);
         paint_diagram(&painter.with_clip_rect(box_rect), box_rect, ink);
+    }
+}
+
+/// The wedge on `bubble` for a bubble on `side` of its row: its base on the
+/// bubble's edge that faces the row, its tip reaching the row's edge.
+fn nub_for(side: Side, bubble: Rect, centre: Pos2, unit: f32) -> Nub {
+    let base_half = NUB_BASE_UNITS * unit / 2.0;
+    let gap = NUB_LENGTH_UNITS * unit;
+    let round = NUB_ROUND_UNITS * unit;
+    let edge_reach = base_half + RADIUS_UNITS * unit;
+    match side {
+        Side::Right | Side::Left => {
+            let x = if side == Side::Right {
+                bubble.left()
+            } else {
+                bubble.right()
+            };
+            let y = clamp_centre(centre.y, bubble.top(), bubble.bottom(), edge_reach);
+            // Traversal is clockwise: the left edge runs up (so its base starts
+            // at the lower corner), the right edge runs down.
+            let (start, end) = if side == Side::Right {
+                (Pos2::new(x, y + base_half), Pos2::new(x, y - base_half))
+            } else {
+                (Pos2::new(x, y - base_half), Pos2::new(x, y + base_half))
+            };
+            let outward = Vec2::new(if side == Side::Right { -1.0 } else { 1.0 }, 0.0);
+            Nub {
+                start,
+                end,
+                outward,
+                length: gap,
+                round,
+                base_half,
+            }
+        }
+        Side::Below | Side::Above => {
+            // A bubble below its row has its wedge on its top edge, pointing up;
+            // one above its row has it on the bottom edge, pointing down.
+            let below = side == Side::Below;
+            let y = if below { bubble.top() } else { bubble.bottom() };
+            let x = clamp_centre(centre.x, bubble.left(), bubble.right(), edge_reach);
+            // Clockwise: the top edge runs right (its base starts at the left
+            // corner), the bottom edge runs left.
+            let (start, end) = if below {
+                (Pos2::new(x - base_half, y), Pos2::new(x + base_half, y))
+            } else {
+                (Pos2::new(x + base_half, y), Pos2::new(x - base_half, y))
+            };
+            let outward = Vec2::new(0.0, if below { -1.0 } else { 1.0 });
+            Nub {
+                start,
+                end,
+                outward,
+                length: gap,
+                round,
+                base_half,
+            }
+        }
     }
 }
 
@@ -851,6 +853,64 @@ mod tests {
         assert!(window().shrink(EDGE_MARGIN).contains_rect(p.bubble));
     }
 
+    /// On every side, the wedge's tip reaches the row: it lies `NUB_LENGTH`
+    /// from the bubble toward the row, and inside the row's span. (A bubble
+    /// below its row has its wedge on the top edge, pointing up.)
+    #[test]
+    fn the_wedge_points_back_at_its_row_on_every_side() {
+        let unit = 14.0;
+        let bubble = Rect::from_min_size(Pos2::new(200.0, 120.0), Vec2::new(300.0, 100.0));
+        let gap = NUB_LENGTH_UNITS * unit;
+        let cases = [
+            (
+                Side::Right,
+                Rect::from_min_size(Pos2::new(60.0, 135.0), Vec2::new(100.0, 20.0)),
+                Vec2::new(-1.0, 0.0),
+            ),
+            (
+                Side::Left,
+                Rect::from_min_size(Pos2::new(560.0, 135.0), Vec2::new(20.0, 20.0)),
+                Vec2::new(1.0, 0.0),
+            ),
+            (
+                Side::Below,
+                Rect::from_min_size(Pos2::new(300.0, 60.0), Vec2::new(40.0, 20.0)),
+                Vec2::new(0.0, -1.0),
+            ),
+            (
+                Side::Above,
+                Rect::from_min_size(Pos2::new(300.0, 240.0), Vec2::new(40.0, 20.0)),
+                Vec2::new(0.0, 1.0),
+            ),
+        ];
+        for (side, row, outward) in cases {
+            let nub = nub_for(side, bubble, row.center(), unit);
+            assert!(nub.outward == outward, "{side:?} outward {:?}", nub.outward);
+            // The visible tip: the wedge's point farthest toward the row,
+            // measured from the base line along the outward direction.
+            let base_mid = nub.start + (nub.end - nub.start) * 0.5;
+            let reach = nub_outline(&nub)
+                .into_iter()
+                .map(|p| (p - base_mid).dot(outward))
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                (reach - gap).abs() < 0.5,
+                "{side:?} reach {reach} vs gap {gap}"
+            );
+            // The wedge is on the bubble's edge that faces the row.
+            let edge_point = base_mid;
+            match side {
+                Side::Below => assert!((edge_point.y - bubble.top()).abs() < 1e-3),
+                Side::Above => assert!((edge_point.y - bubble.bottom()).abs() < 1e-3),
+                Side::Right => assert!((edge_point.x - bubble.left()).abs() < 1e-3),
+                Side::Left => assert!((edge_point.x - bubble.right()).abs() < 1e-3),
+            }
+            // And the row sits on that side of the bubble.
+            let toward_row = (row.center() - bubble.center()).dot(outward) > 0.0;
+            assert!(toward_row, "{side:?}: the row lies on the wedge's side");
+        }
+    }
+
     fn readable_on(c: Color32, ground: Color32) -> f32 {
         contrast_ratio(c, ground)
     }
@@ -968,32 +1028,44 @@ mod tests {
         assert!(area > 0.0, "clockwise on screen: {area}");
     }
 
-    /// The shadow rings lie outside the bubble, and fall further below than above.
+    /// The shadow rings start at the bubble's edge (no gap) and lie outside
+    /// it, and their fall shows below the bubble, not above.
     #[test]
-    fn the_shadow_lies_outside_the_bubble_and_falls_below() {
+    fn the_shadow_starts_at_the_edge_and_falls_below() {
         let bubble = Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(200.0, 80.0));
         let outline = bubble_outline(bubble, 8.0, None);
         let normals = outward_normals(&outline);
-        for i in 1..=SHADOW_RINGS {
-            let d = 2.0 * i as f32;
-            let ring: Vec<Pos2> = outline
-                .iter()
+        let unit = 14.0;
+        let fall = SHADOW_FALL_UNITS * unit;
+        let gap = |ring: &[Pos2]| {
+            ring.iter()
+                .zip(&outline)
                 .zip(&normals)
-                .map(|(p, n)| *p + *n * d + Vec2::new(0.0, 3.0 * n.y.max(0.0)))
-                .collect();
+                .map(|((q, p), n)| (*q - *p).dot(*n))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let first = shadow_ring(&outline, &normals, unit, 0, fall);
+        assert!(
+            gap(&first) < 1.0,
+            "the first ring starts at the edge: {}",
+            gap(&first)
+        );
+        for i in 0..SHADOW_RINGS {
+            let ring = shadow_ring(&outline, &normals, unit, i, fall);
             for ((q, p), n) in ring.iter().zip(&outline).zip(&normals) {
-                assert!((*q - *p).dot(*n) >= d - 0.01, "{q:?} not outside {p:?}");
+                assert!((*q - *p).dot(*n) >= 0.5 - 1e-3, "{q:?} not outside {p:?}");
             }
-            let top = ring
-                .iter()
-                .map(|q| bubble.top() - q.y)
-                .fold(f32::NEG_INFINITY, f32::max);
-            let bottom = ring
-                .iter()
-                .map(|q| q.y - bubble.bottom())
-                .fold(f32::NEG_INFINITY, f32::max);
-            assert!(bottom > top, "falls below: bottom {bottom} top {top}");
         }
+        let last = shadow_ring(&outline, &normals, unit, SHADOW_RINGS - 1, fall);
+        let below = last
+            .iter()
+            .map(|q| q.y - bubble.bottom())
+            .fold(f32::NEG_INFINITY, f32::max);
+        let above = last
+            .iter()
+            .map(|q| bubble.top() - q.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(below > above, "falls below: below {below} above {above}");
     }
 
     #[test]
