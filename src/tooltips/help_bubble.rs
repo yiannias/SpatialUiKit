@@ -1,8 +1,17 @@
 //! The help bubble (SDB TASK-832, docs/design/2026-12-07_help-bubble.md, look
 //! 2, "tracing paper"): a rounded note of one sentence with a small diagram
 //! under it, drawn beside the row it explains. A short wedge points back at
-//! the row, and the bubble moves to whichever side of the row has room in the
+//! the row, and the bubble sits on whichever side of the row has room in the
 //! window.
+//!
+//! The bubble holds still while the pointer goes from one row with help to
+//! the next (SDB TASK-842): its body keeps its top-left corner (so the
+//! sentence starts where it did; only the words and the picture change) and
+//! only its wedge moves, stretching and leaning to the new row over
+//! [`GLIDE_SECONDS`] (at once when motion is reduced). The body moves only
+//! when it must: it would cover the row, the row is outside what the wedge can
+//! reach ([`MIN_REACH_UNITS`], [`MAX_REACH_UNITS`], [`MIN_APEX_DEGREES`]), or
+//! the window or text size changed.
 //!
 //! Two ways to open. On hover ([`super::ResponseTooltipExt::hover_hint_with_diagram`]):
 //! when the app has turned bubbles on ([`set_help_bubbles`]) hovering the
@@ -61,6 +70,17 @@ const SHADOW_RINGS: usize = 4;
 const SHADOW_ALPHA: [f32; SHADOW_RINGS] = [0.16, 0.09, 0.045, 0.02];
 /// How far the shadow falls below the bubble, in body text heights.
 const SHADOW_FALL_UNITS: f32 = 0.14;
+/// How long the wedge takes to glide to a new row, in seconds (eased out).
+pub const GLIDE_SECONDS: f64 = 0.15;
+/// The shortest the wedge may be, in body text heights: a stationary body
+/// whose edge is nearer the new row than this has to move.
+pub const MIN_REACH_UNITS: f32 = 0.6;
+/// The longest the wedge may grow, in body text heights (it rests at
+/// [`NUB_LENGTH_UNITS`]).
+pub const MAX_REACH_UNITS: f32 = 3.0;
+/// The sharpest the wedge's tip may get, in degrees, which limits how far it
+/// may lean: a wedge leaning further than this would be a thin sliver.
+pub const MIN_APEX_DEGREES: f32 = 26.0;
 
 fn enabled_key() -> Id {
     Id::unique("spatial_ui_kit_help_bubbles_enabled")
@@ -78,21 +98,39 @@ fn last_shown_key() -> Id {
     Id::unique("spatial_ui_kit_help_bubble_last_shown")
 }
 
+/// When a bubble was last drawn: egui's time and its pass number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shown {
+    time: f64,
+    pass: u64,
+}
+
+fn shown_now(ctx: &Context) -> Shown {
+    Shown {
+        time: ctx.input(|i| i.time),
+        pass: ctx.cumulative_pass_nr(),
+    }
+}
+
+/// Whether a bubble drawn at `then` has "just shown": within egui's grace
+/// time of it, or drawn in the pass right before this one. The second test is
+/// for a pointer that rested on a row (egui draws no frames while nothing
+/// happens, so the time since the bubble's last frame can be long) and then
+/// moves on: the bubble was on screen when that move began.
+fn just_shown(ctx: &Context, then: Shown) -> bool {
+    let grace = f64::from(ctx.global_style().interaction.tooltip_grace_time);
+    let now = shown_now(ctx);
+    now.time - then.time < grace || now.pass <= then.pass + 1
+}
+
 /// Seconds a hover bubble still waits before it shows: the plain hints' open
 /// delay (egui's `interaction.tooltip_delay`, counted from the last pointer
-/// movement, click or scroll), and none within egui's grace time of a bubble
-/// having just shown, so a move from one row to the next shows at once.
+/// movement, click or scroll), and none when a bubble has just shown
+/// ([`just_shown`]), so a move from one row to the next shows at once.
 fn hover_wait(ctx: &Context) -> f32 {
-    let (delay, grace) = {
-        let style = ctx.global_style();
-        (
-            style.interaction.tooltip_delay,
-            style.interaction.tooltip_grace_time,
-        )
-    };
-    let now = ctx.input(|i| i.time);
-    let last = ctx.data(|d| d.get_temp::<f64>(last_shown_key()));
-    if last.is_some_and(|t| now - t < f64::from(grace)) {
+    let delay = ctx.global_style().interaction.tooltip_delay;
+    let last = ctx.data(|d| d.get_temp::<Shown>(last_shown_key()));
+    if last.is_some_and(|t| just_shown(ctx, t)) {
         return 0.0;
     }
     let since = ctx.input(|i| {
@@ -297,13 +335,18 @@ pub struct Clock {
     pub reduced: bool,
 }
 
+/// Whether motion is reduced: the app's reduce-motion setting, or egui's
+/// animations switched off.
+fn motion_reduced(ctx: &Context) -> bool {
+    crate::motion::reduce_motion(ctx) || ctx.global_style().animation_time <= 0.0
+}
+
 /// The clock for a bubble that opened at `opened` (seconds of egui time).
 fn clock_at(ctx: &Context, opened: f64) -> Clock {
     let now = ctx.input(|i| i.time);
-    let reduced = crate::motion::reduce_motion(ctx) || ctx.global_style().animation_time <= 0.0;
     Clock {
         seconds: (now - opened).max(0.0) as f32,
-        reduced,
+        reduced: motion_reduced(ctx),
     }
 }
 
@@ -411,54 +454,78 @@ fn measure(ctx: &Context, text: &str, diagram_units: Vec2) -> Measured {
     }
 }
 
-/// The wedge on a bubble: the side of the row it sits on, the two corners of
-/// its base on the bubble's edge (`start` first in the outline's clockwise
-/// order), the outward direction, and the visible length (up to the row).
+/// The wedge on a bubble: the two corners of its base on the bubble's edge
+/// (`start` first in the outline's clockwise order), and the point of its
+/// rounded tip, which may lie to one side of the base (a leaning wedge).
 struct Nub {
     start: Pos2,
     end: Pos2,
-    outward: Vec2,
-    length: f32,
+    tip: Pos2,
     round: f32,
-    base_half: f32,
 }
 
 /// The wedge's outline from `start` out to its rounded tip and back to `end`:
 /// straight sides, tangent to a circle of `round` at the tip. The sides' apex
 /// lies past the visible tip by the rounding, so the rounded tip reaches
-/// exactly `length` from the bubble.
+/// exactly `nub.tip`, on the axis that halves the angle between the sides
+/// (which is straight out from the base when the wedge does not lean).
 fn nub_outline(nub: &Nub) -> Vec<Pos2> {
-    use std::f32::consts::FRAC_PI_2;
-    let across = (nub.end - nub.start).normalized();
-    let along = nub.outward;
-    let base = nub.start + (nub.end - nub.start) * 0.5;
-    let (h, r) = (nub.base_half, nub.round);
-    // The apex, where the straight sides meet, sits past the visible tip: the
-    // rounded tip reaches `length` from the base line (a short fixed-point solve).
-    let mut apex = nub.length + r;
-    for _ in 0..32 {
-        let sin_a = h / (h * h + apex * apex).sqrt();
-        apex = nub.length + r / sin_a - r;
+    use std::f32::consts::PI;
+    let (p0, p1, tip, r) = (nub.start, nub.end, nub.tip, nub.round);
+    // The apex, where the straight sides meet, sits past the visible tip by
+    // r / sin(half) - r (a short fixed-point solve: the half angle depends on
+    // where the apex is).
+    let half_and_axis = |apex: Pos2| {
+        let d0 = (p0 - apex).normalized();
+        let d1 = (p1 - apex).normalized();
+        let half = (d0.dot(d1).clamp(-1.0, 1.0).acos() / 2.0).max(1e-3);
+        (d0, d1, half, (d0 + d1).normalized())
+    };
+    let mut apex = tip;
+    for _ in 0..40 {
+        let (_, _, half, axis) = half_and_axis(apex);
+        apex = tip - axis * (r / half.sin() - r);
     }
-    let sin_a = h / (h * h + apex * apex).sqrt();
-    let alpha = sin_a.asin();
+    let (d0, d1, half, axis) = half_and_axis(apex);
     // The circle of the rounded tip, tangent to both sides.
-    let centre = base + along * (apex - r / sin_a);
-    let sweep = FRAC_PI_2 - alpha;
+    let centre = apex + axis * (r / half.sin());
+    let tangent = r / half.tan();
+    let (t0, _t1) = (apex + d0 * tangent, apex + d1 * tangent);
+    let out = -axis;
+    let sweep = PI - 2.0 * half;
+    let side = out.x * (t0 - centre).y - out.y * (t0 - centre).x;
+    let sign = if side > 0.0 { 1.0 } else { -1.0 };
+    let mid = out.y.atan2(out.x);
     const ARC: usize = 8;
-    let mut pts = vec![nub.start];
+    let mut pts = vec![p0];
     for k in 0..=ARC {
-        let phi = -sweep + 2.0 * sweep * k as f32 / ARC as f32;
-        pts.push(centre + (along * phi.cos() + across * phi.sin()) * r);
+        let phi = mid + sign * (sweep / 2.0 - sweep * k as f32 / ARC as f32);
+        pts.push(centre + Vec2::new(phi.cos(), phi.sin()) * r);
     }
-    pts.push(nub.end);
+    pts.push(p1);
     pts
+}
+
+/// A bubble's outline and the two pieces it is filled in: the body (its
+/// rounded rectangle, with the wedge's base corners on its edge) and the wedge.
+/// The pieces meet only along the wedge's base, so a see-through fill covers
+/// each point once.
+struct Shape {
+    outline: Vec<Pos2>,
+    body: Vec<Pos2>,
+    wedge: Vec<Pos2>,
 }
 
 /// The bubble's outline, clockwise on screen, with its corners rounded by
 /// `radius`, and the wedge (if any) spliced into the straight edge it sits on,
 /// so the bubble and wedge are one closed shape.
+#[cfg(test)]
 fn bubble_outline(bubble: Rect, radius: f32, nub: Option<&Nub>) -> Vec<Pos2> {
+    bubble_shape(bubble, radius, nub).outline
+}
+
+/// [`bubble_outline`] with the pieces it is filled in.
+fn bubble_shape(bubble: Rect, radius: f32, nub: Option<&Nub>) -> Shape {
     use std::f32::consts::{FRAC_PI_2, PI};
     let r = radius.min(bubble.width() / 2.0).min(bubble.height() / 2.0);
     const CORNER: usize = 6;
@@ -492,14 +559,27 @@ fn bubble_outline(bubble: Rect, radius: f32, nub: Option<&Nub>) -> Vec<Pos2> {
             }
         }
         if let Some(i) = at {
-            let mut out = Vec::with_capacity(n + 16);
-            out.extend_from_slice(&pts[..=i]);
-            out.extend(nub_outline(nub));
-            out.extend_from_slice(&pts[i + 1..]);
-            return out;
+            let wedge = nub_outline(nub);
+            let mut outline = Vec::with_capacity(n + wedge.len());
+            outline.extend_from_slice(&pts[..=i]);
+            outline.extend_from_slice(&wedge);
+            outline.extend_from_slice(&pts[i + 1..]);
+            let mut body = Vec::with_capacity(n + 2);
+            body.extend_from_slice(&pts[..=i]);
+            body.extend([nub.start, nub.end]);
+            body.extend_from_slice(&pts[i + 1..]);
+            return Shape {
+                outline,
+                body,
+                wedge,
+            };
         }
     }
-    pts
+    Shape {
+        outline: pts.clone(),
+        body: pts,
+        wedge: Vec::new(),
+    }
 }
 
 /// Ring `i` of the soft shadow (0 is the innermost): the outline pushed out
@@ -542,15 +622,16 @@ fn outward_normals(pts: &[Pos2]) -> Vec<Vec2> {
         .collect()
 }
 
-/// Draws the bubble for `placement`, beside `row`, in `layer`. The bubble and
-/// its wedge are one filled shape (no overlapping fills, so no seams), with a
-/// soft darker outline and a soft shadow outside it that falls a little below.
+/// Draws the bubble for `placement`, its wedge reaching out to `tip`, in
+/// `layer`. The bubble and its wedge are one filled shape (the two pieces
+/// meet along the wedge's base and overlap nowhere, so no seams), with a soft
+/// darker outline and a soft shadow outside it that falls a little below.
 fn paint(
     ctx: &Context,
     layer: LayerId,
     m: &Measured,
     placement: Placement,
-    row: Rect,
+    tip: Pos2,
     ink: &HelpInk,
     fill: Color32,
     clock: Clock,
@@ -561,9 +642,13 @@ fn paint(
     let radius = RADIUS_UNITS * m.unit;
     let pad = PAD_UNITS * m.unit;
 
-    let nub = nub_for(placement.side, bubble, row.center(), m.unit);
+    let nub = nub_toward(placement.side, bubble, tip, m.unit);
 
-    let outline = bubble_outline(bubble, radius, Some(&nub));
+    let Shape {
+        outline,
+        body,
+        wedge,
+    } = bubble_shape(bubble, radius, Some(&nub));
     let shown = Color32::from_rgba_unmultiplied(
         fill.r(),
         fill.g(),
@@ -584,16 +669,27 @@ fn paint(
         ));
     }
 
-    // The fill: one shape, fanned from the bubble's centre (its outline is
-    // star-shaped about that point, so the fan covers it exactly once).
+    // The fill, in two convex pieces that share only the wedge's base: the
+    // body fanned from its centre, and the wedge fanned from its first corner.
+    // (A leaning wedge is not star-shaped about the body's centre, so one fan
+    // over the whole outline would paint parts twice.)
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(bubble.center(), shown);
-    for &p in &outline {
+    for &p in &body {
         mesh.colored_vertex(p, shown);
     }
-    let n = outline.len() as u32;
+    let n = body.len() as u32;
     for i in 0..n {
         mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    if wedge.len() >= 3 {
+        let first = mesh.vertices.len() as u32;
+        for &p in &wedge {
+            mesh.colored_vertex(p, shown);
+        }
+        for i in 1..wedge.len() as u32 - 1 {
+            mesh.add_triangle(first, first + i, first + i + 1);
+        }
     }
     painter.add(egui::Shape::mesh(mesh));
 
@@ -614,61 +710,301 @@ fn paint(
     }
 }
 
-/// The wedge on `bubble` for a bubble on `side` of its row: its base on the
-/// bubble's edge that faces the row, its tip reaching the row's edge.
-fn nub_for(side: Side, bubble: Rect, centre: Pos2, unit: f32) -> Nub {
-    let base_half = NUB_BASE_UNITS * unit / 2.0;
-    let gap = NUB_LENGTH_UNITS * unit;
-    let round = NUB_ROUND_UNITS * unit;
-    let edge_reach = base_half + RADIUS_UNITS * unit;
-    match side {
-        Side::Right | Side::Left => {
-            let x = if side == Side::Right {
-                bubble.left()
-            } else {
-                bubble.right()
-            };
-            let y = clamp_centre(centre.y, bubble.top(), bubble.bottom(), edge_reach);
-            // Traversal is clockwise: the left edge runs up (so its base starts
-            // at the lower corner), the right edge runs down.
-            let (start, end) = if side == Side::Right {
-                (Pos2::new(x, y + base_half), Pos2::new(x, y - base_half))
-            } else {
-                (Pos2::new(x, y - base_half), Pos2::new(x, y + base_half))
-            };
-            let outward = Vec2::new(if side == Side::Right { -1.0 } else { 1.0 }, 0.0);
-            Nub {
-                start,
-                end,
-                outward,
-                length: gap,
-                round,
-                base_half,
-            }
+/// A bubble's edge that faces its row, with coordinates measured from it: `d`
+/// is the distance out from the edge toward the row, `u` the position along
+/// the edge. (A bubble below its row has its wedge on its top edge, pointing
+/// up; one above its row, on its bottom edge, pointing down.)
+#[derive(Clone, Copy)]
+struct Facing {
+    side: Side,
+    body: Rect,
+}
+
+impl Facing {
+    fn to_local(self, p: Pos2) -> (f32, f32) {
+        match self.side {
+            Side::Right => (self.body.left() - p.x, p.y),
+            Side::Left => (p.x - self.body.right(), p.y),
+            Side::Below => (self.body.top() - p.y, p.x),
+            Side::Above => (p.y - self.body.bottom(), p.x),
         }
-        Side::Below | Side::Above => {
-            // A bubble below its row has its wedge on its top edge, pointing up;
-            // one above its row has it on the bottom edge, pointing down.
-            let below = side == Side::Below;
-            let y = if below { bubble.top() } else { bubble.bottom() };
-            let x = clamp_centre(centre.x, bubble.left(), bubble.right(), edge_reach);
-            // Clockwise: the top edge runs right (its base starts at the left
-            // corner), the bottom edge runs left.
-            let (start, end) = if below {
-                (Pos2::new(x - base_half, y), Pos2::new(x + base_half, y))
-            } else {
-                (Pos2::new(x + base_half, y), Pos2::new(x - base_half, y))
-            };
-            let outward = Vec2::new(0.0, if below { -1.0 } else { 1.0 });
-            Nub {
-                start,
-                end,
-                outward,
-                length: gap,
-                round,
-                base_half,
-            }
+    }
+
+    fn from_local(self, d: f32, u: f32) -> Pos2 {
+        match self.side {
+            Side::Right => Pos2::new(self.body.left() - d, u),
+            Side::Left => Pos2::new(self.body.right() + d, u),
+            Side::Below => Pos2::new(u, self.body.top() - d),
+            Side::Above => Pos2::new(u, self.body.bottom() + d),
         }
+    }
+
+    /// The facing edge's extent along `u`.
+    fn span(self) -> (f32, f32) {
+        match self.side {
+            Side::Right | Side::Left => (self.body.top(), self.body.bottom()),
+            Side::Below | Side::Above => (self.body.left(), self.body.right()),
+        }
+    }
+
+    /// The row's edge nearest the bubble: its distance `d`, and its extent
+    /// along `u`.
+    fn row_edge(self, row: Rect) -> (f32, f32, f32) {
+        match self.side {
+            Side::Right => (self.body.left() - row.right(), row.top(), row.bottom()),
+            Side::Left => (row.left() - self.body.right(), row.top(), row.bottom()),
+            Side::Below => (self.body.top() - row.bottom(), row.left(), row.right()),
+            Side::Above => (row.top() - self.body.bottom(), row.left(), row.right()),
+        }
+    }
+
+    /// Which way the wedge's base runs: the outline is clockwise, so the left
+    /// edge runs up (its base starts at the lower corner), the right edge
+    /// down, the top edge right, the bottom edge left. `start` is at
+    /// `u + sign * half`.
+    fn start_sign(self) -> f32 {
+        match self.side {
+            Side::Right | Side::Above => 1.0,
+            Side::Left | Side::Below => -1.0,
+        }
+    }
+}
+
+/// The wedge's measures for text height `unit`.
+struct NubSize {
+    /// Half the base's width.
+    half: f32,
+    /// How far from a corner along the edge the base's centre stays.
+    edge_reach: f32,
+    round: f32,
+    min: f32,
+    max: f32,
+}
+
+fn nub_size(unit: f32) -> NubSize {
+    let half = NUB_BASE_UNITS * unit / 2.0;
+    NubSize {
+        half,
+        edge_reach: half + RADIUS_UNITS * unit,
+        round: NUB_ROUND_UNITS * unit,
+        min: MIN_REACH_UNITS * unit,
+        max: MAX_REACH_UNITS * unit,
+    }
+}
+
+/// The farthest a wedge of `length` and base half-width `half` may lean (the
+/// tip's offset beyond where its base's centre can slide to) before its tip
+/// is sharper than [`MIN_APEX_DEGREES`].
+fn lean_limit(length: f32, half: f32) -> f32 {
+    let least = MIN_APEX_DEGREES.to_radians();
+    let apex = |o: f32| ((o + half) / length).atan() - ((o - half) / length).atan();
+    if apex(0.0) < least {
+        return 0.0;
+    }
+    // The tip's angle only narrows as the lean grows.
+    let (mut lo, mut hi) = (0.0_f32, (length + half) * 100.0);
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if apex(mid) >= least {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// A tip as `(d, u)` brought inside what a wedge of text height `unit` can
+/// reach, with the centre of the base that goes with it. A tip already inside
+/// comes back unchanged.
+fn reachable(face: Facing, tip: Pos2, unit: f32) -> (f32, f32, f32) {
+    let n = nub_size(unit);
+    let (d, u) = face.to_local(tip);
+    let d = d.clamp(n.min, n.max);
+    let (lo, hi) = face.span();
+    let base = clamp_centre(u, lo, hi, n.edge_reach);
+    let lean = lean_limit(d, n.half);
+    (d, base + (u - base).clamp(-lean, lean), base)
+}
+
+/// The wedge on `body` for a bubble on `side` of its row: its base on the
+/// edge that faces the row, its tip at `tip` (brought inside the wedge's
+/// reach, which only matters part-way through a glide).
+fn nub_toward(side: Side, body: Rect, tip: Pos2, unit: f32) -> Nub {
+    let face = Facing { side, body };
+    let n = nub_size(unit);
+    let (d, u, base) = reachable(face, tip, unit);
+    let s = face.start_sign();
+    Nub {
+        start: face.from_local(0.0, base + s * n.half),
+        end: face.from_local(0.0, base - s * n.half),
+        tip: face.from_local(d, u),
+        round: n.round,
+    }
+}
+
+/// Where a wedge from `body` would point at `row`, and whether that is within
+/// its reach.
+struct Aim {
+    tip: Pos2,
+    within: bool,
+}
+
+/// The point on `row`'s edge nearest `body` that the wedge on `side` aims at:
+/// where the base would sit if it followed the row's centre, kept to the
+/// row's extent, so a row opposite the bubble gets a straight wedge and one
+/// beyond its end gets a leaning one.
+fn aim(side: Side, body: Rect, row: Rect, unit: f32) -> Aim {
+    let face = Facing { side, body };
+    let n = nub_size(unit);
+    let (d, r0, r1) = face.row_edge(row);
+    let (lo, hi) = face.span();
+    let (_, centre) = face.to_local(row.center());
+    let u = clamp_centre(centre, lo, hi, n.edge_reach).clamp(r0, r1);
+    let tip = face.from_local(d, u);
+    let (d2, u2, _) = reachable(face, tip, unit);
+    Aim {
+        tip,
+        within: (d2 - d).abs() < 1e-3 && (u2 - u).abs() < 1e-3,
+    }
+}
+
+/// Whether a body kept as it is (`body`, at its old corner but the new
+/// content's size) still serves `row` inside `window`, and if so the side its
+/// wedge is on (`prefer`, the side it was on, when that still works) and the
+/// point the wedge aims at. `None` when the body must move: it would stick out
+/// of the window, cover the row, or the row is beyond the wedge's reach.
+fn keep(body: Rect, row: Rect, window: Rect, unit: f32, prefer: Side) -> Option<(Side, Pos2)> {
+    if !window.shrink(EDGE_MARGIN).contains_rect(body) {
+        return None;
+    }
+    [prefer, Side::Right, Side::Left, Side::Below, Side::Above]
+        .into_iter()
+        .find_map(|side| {
+            let a = aim(side, body, row, unit);
+            a.within.then_some((side, a.tip))
+        })
+}
+
+/// A tip pushed out of `row` if it lies inside it (the glide can sweep a
+/// tip across a row whose edge is nearer than the one it left).
+fn off_row(side: Side, body: Rect, row: Rect, tip: Pos2) -> Pos2 {
+    let face = Facing { side, body };
+    let (edge, r0, r1) = face.row_edge(row);
+    let (d, u) = face.to_local(tip);
+    if d < edge && u > r0 && u < r1 {
+        face.from_local(edge, u)
+    } else {
+        tip
+    }
+}
+
+/// Which bubble a [`Perch`] belongs to: bubbles on hover and on request are
+/// separate, so one cannot take the other's place.
+#[derive(Clone, Copy)]
+enum Seat {
+    Hover,
+    Request,
+}
+
+fn perch_key(seat: Seat) -> Id {
+    Id::unique((
+        "spatial_ui_kit_help_bubble_perch",
+        matches!(seat, Seat::Request),
+    ))
+}
+
+/// Where a bubble is, kept between frames so the next row's bubble can stay
+/// there: its body, the side its wedge is on, the window and text height it
+/// was placed for, the wedge's glide (from `from` to `to`, started at
+/// `start`), and when it was last drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Perch {
+    body: Rect,
+    side: Side,
+    window: Rect,
+    unit: f32,
+    from: Pos2,
+    to: Pos2,
+    start: f64,
+    shown: Shown,
+}
+
+impl Perch {
+    fn gliding(&self, now: f64) -> bool {
+        (self.to - self.from).length() > 0.01 && now - self.start < GLIDE_SECONDS
+    }
+
+    /// The wedge's tip at `now`: eased out from `from` to `to`.
+    fn tip_at(&self, now: f64, reduced: bool) -> Pos2 {
+        if reduced || !self.gliding(now) {
+            return self.to;
+        }
+        let t = ((now - self.start) / GLIDE_SECONDS) as f32;
+        self.from + (self.to - self.from) * crate::motion::ease_out_cubic(t)
+    }
+}
+
+/// Where this frame's bubble goes: its [`Placement`], and the wedge's tip.
+struct Stage {
+    placement: Placement,
+    tip: Pos2,
+    /// Whether the wedge is still gliding, so the next frame is wanted.
+    gliding: bool,
+}
+
+/// Settles where the bubble for `row` goes this frame. If a bubble just
+/// showed with the same window and text height, the body stays where it was
+/// (at its old top-left corner, whatever the new content's size) as long as
+/// [`keep`] allows, and only the wedge's tip glides to the new row; otherwise
+/// the body is placed fresh by [`place`] and the tip starts on the row.
+fn settle(ctx: &Context, seat: Seat, row: Rect, size: Vec2, unit: f32) -> Stage {
+    let window = ctx.content_rect();
+    let now = ctx.input(|i| i.time);
+    let reduced = motion_reduced(ctx);
+    let key = perch_key(seat);
+    let kept = ctx
+        .data(|d| d.get_temp::<Perch>(key))
+        .filter(|p| p.window == window && (p.unit - unit).abs() < 1e-3 && just_shown(ctx, p.shown))
+        .and_then(|p| {
+            let body = Rect::from_min_size(p.body.min, size);
+            keep(body, row, window, unit, p.side).map(|(side, tip)| (p, body, side, tip))
+        });
+    let (body, side, fits, from, to, start) = if let Some((p, body, side, tip)) = kept {
+        let (from, start) = if side != p.side {
+            (tip, now)
+        } else if (tip - p.to).length() <= 0.01 {
+            (p.from, p.start)
+        } else if reduced {
+            (tip, now)
+        } else {
+            (p.tip_at(now, false), now)
+        };
+        (body, side, true, from, tip, start)
+    } else {
+        let placed = place(row, size, window, NUB_LENGTH_UNITS * unit);
+        let tip = aim(placed.side, placed.bubble, row, unit).tip;
+        (placed.bubble, placed.side, placed.fits, tip, tip, now)
+    };
+    let perch = Perch {
+        body,
+        side,
+        window,
+        unit,
+        from,
+        to,
+        start,
+        shown: shown_now(ctx),
+    };
+    ctx.data_mut(|d| d.insert_temp(key, perch));
+    Stage {
+        placement: Placement {
+            side,
+            bubble: body,
+            fits,
+        },
+        tip: off_row(side, body, row, perch.tip_at(now, reduced)),
+        gliding: !reduced && perch.gliding(now),
     }
 }
 
@@ -711,11 +1047,12 @@ pub(super) fn draw_hover(
         return;
     }
     let now = ctx.input(|i| i.time);
-    ctx.data_mut(|d| d.insert_temp(last_shown_key(), now));
+    let shown = shown_now(ctx);
+    ctx.data_mut(|d| d.insert_temp(last_shown_key(), shown));
     let opened = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(hover_opened_key(id), || now));
     let clock = clock_at(ctx, opened);
     let m = measure(ctx, text, diagram_units);
-    let placement = place(row, m.size, ctx.content_rect(), NUB_LENGTH_UNITS * m.unit);
+    let stage = settle(ctx, Seat::Hover, row, m.size, m.unit);
     let order = ctx
         .layer_id_at(row.center())
         .map_or(Layer::Floating.order(), popup_order);
@@ -725,20 +1062,21 @@ pub(super) fn draw_hover(
         ctx,
         layer,
         &m,
-        placement,
-        row,
+        stage.placement,
+        stage.tip,
         &ink,
         help_bubble_fill(ctx),
         clock,
         paint_diagram,
     );
-    repaint_for(ctx, motion, clock);
+    repaint_for(ctx, motion, clock, stage.gliding);
 }
 
-/// Asks for the next frame when an animated diagram is drawn, unless motion is
-/// reduced. Still diagrams ask for nothing, so they cost nothing extra.
-fn repaint_for(ctx: &Context, motion: Motion, clock: Clock) {
-    if motion == Motion::Animated && !clock.reduced {
+/// Asks for the next frame while the wedge glides, or when an animated
+/// diagram is drawn (unless motion is reduced). A still bubble at rest asks
+/// for nothing, so it costs nothing extra.
+fn repaint_for(ctx: &Context, motion: Motion, clock: Clock, gliding: bool) {
+    if gliding || (motion == Motion::Animated && !clock.reduced) {
         ctx.request_repaint();
     }
 }
@@ -772,7 +1110,10 @@ pub fn request_help_bubble(ctx: &Context, key: Id, anchor: Rect) {
 
 /// Closes the open on-request bubble, if any.
 pub fn close_help_bubble(ctx: &Context) {
-    ctx.data_mut(|d| d.insert_temp::<Option<Open>>(open_key(), None));
+    ctx.data_mut(|d| {
+        d.insert_temp::<Option<Open>>(open_key(), None);
+        d.remove::<Perch>(perch_key(Seat::Request));
+    });
 }
 
 /// Draws the on-request bubble `key` if it is open, and returns where it was
@@ -809,12 +1150,8 @@ pub fn show_help_bubble_animated(
         .flatten()
         .filter(|o| o.key == key)?;
     let m = measure(ctx, text, diagram_units);
-    let placement = place(
-        open.anchor,
-        m.size,
-        ctx.content_rect(),
-        NUB_LENGTH_UNITS * m.unit,
-    );
+    let stage = settle(ctx, Seat::Request, open.anchor, m.size, m.unit);
+    let placement = stage.placement;
     let (escape, pressed, at) = ctx.input(|i| {
         (
             i.key_pressed(Key::Escape),
@@ -839,13 +1176,13 @@ pub fn show_help_bubble_animated(
         layer,
         &m,
         placement,
-        open.anchor,
+        stage.tip,
         &ink,
         help_bubble_fill(ctx),
         clock,
         paint_diagram,
     );
-    repaint_for(ctx, motion, clock);
+    repaint_for(ctx, motion, clock, stage.gliding);
     Some(placement)
 }
 
@@ -958,28 +1295,32 @@ mod tests {
         let cases = [
             (
                 Side::Right,
-                Rect::from_min_size(Pos2::new(60.0, 135.0), Vec2::new(100.0, 20.0)),
+                Rect::from_min_size(
+                    Pos2::new(200.0 - gap - 100.0, 135.0),
+                    Vec2::new(100.0, 20.0),
+                ),
                 Vec2::new(-1.0, 0.0),
             ),
             (
                 Side::Left,
-                Rect::from_min_size(Pos2::new(560.0, 135.0), Vec2::new(20.0, 20.0)),
+                Rect::from_min_size(Pos2::new(500.0 + gap, 135.0), Vec2::new(20.0, 20.0)),
                 Vec2::new(1.0, 0.0),
             ),
             (
                 Side::Below,
-                Rect::from_min_size(Pos2::new(300.0, 60.0), Vec2::new(40.0, 20.0)),
+                Rect::from_min_size(Pos2::new(300.0, 120.0 - gap - 20.0), Vec2::new(40.0, 20.0)),
                 Vec2::new(0.0, -1.0),
             ),
             (
                 Side::Above,
-                Rect::from_min_size(Pos2::new(300.0, 240.0), Vec2::new(40.0, 20.0)),
+                Rect::from_min_size(Pos2::new(300.0, 220.0 + gap), Vec2::new(40.0, 20.0)),
                 Vec2::new(0.0, 1.0),
             ),
         ];
         for (side, row, outward) in cases {
-            let nub = nub_for(side, bubble, row.center(), unit);
-            assert!(nub.outward == outward, "{side:?} outward {:?}", nub.outward);
+            let aimed = aim(side, bubble, row, unit);
+            assert!(aimed.within, "{side:?} is within reach");
+            let nub = nub_toward(side, bubble, aimed.tip, unit);
             // The visible tip: the wedge's point farthest toward the row,
             // measured from the base line along the outward direction.
             let base_mid = nub.start + (nub.end - nub.start) * 0.5;
@@ -990,6 +1331,12 @@ mod tests {
             assert!(
                 (reach - gap).abs() < 0.5,
                 "{side:?} reach {reach} vs gap {gap}"
+            );
+            // And it ends on the row's edge.
+            assert!(
+                row.expand(0.5).contains(nub.tip),
+                "{side:?}: tip {:?} on {row:?}",
+                nub.tip
             );
             // The wedge is on the bubble's edge that faces the row.
             let edge_point = base_mid;
@@ -1013,11 +1360,22 @@ mod tests {
         events: Vec<Event>,
         body: impl FnMut(&mut egui::Ui),
     ) -> std::time::Duration {
+        frame_in(ctx, time, window(), events, body)
+    }
+
+    /// [`frame_out`] in a window of the given size.
+    fn frame_in(
+        ctx: &Context,
+        time: f64,
+        screen: Rect,
+        events: Vec<Event>,
+        body: impl FnMut(&mut egui::Ui),
+    ) -> std::time::Duration {
         let mut out = ctx.run_ui(
             RawInput {
                 time: Some(time),
                 events,
-                screen_rect: Some(window()),
+                screen_rect: Some(screen),
                 ..Default::default()
             },
             body,
@@ -1313,10 +1671,8 @@ mod tests {
         let nub = Nub {
             start,
             end,
-            outward: Vec2::new(-1.0, 0.0),
-            length: 1.1 * unit,
+            tip: Pos2::new(100.0 - 1.1 * unit, 100.0),
             round: 0.15 * unit,
-            base_half: 0.8 * unit,
         };
         let pts = nub_outline(&nub);
         let tip_x = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
@@ -1346,10 +1702,8 @@ mod tests {
         let nub = Nub {
             start: Pos2::new(200.0, 130.0),
             end: Pos2::new(200.0, 152.0),
-            outward: Vec2::new(-1.0, 0.0),
-            length: 15.0,
+            tip: Pos2::new(185.0, 141.0),
             round: 2.0,
-            base_half: 11.0,
         };
         let pts = bubble_outline(bubble, 8.0, Some(&nub));
         assert!(pts.contains(&nub.start) && pts.contains(&nub.end));
@@ -1570,5 +1924,431 @@ mod tests {
             .map(|_| ());
         });
         assert!(got.is_none());
+    }
+
+    // ---- The body stays put and the wedge glides (SDB TASK-842) ----
+
+    fn row_at(y: f32) -> Rect {
+        Rect::from_min_size(Pos2::new(20.0, y), Vec2::new(80.0, 22.0))
+    }
+
+    const LINE: &str = "Draws a line.";
+
+    /// One frame with a help-bubble button per row; returns the repaint delay.
+    fn show_rows(
+        ctx: &Context,
+        time: f64,
+        events: Vec<Event>,
+        rows: &[(Rect, &str)],
+    ) -> std::time::Duration {
+        frame_out(ctx, time, events, |ui| {
+            for &(rect, text) in rows {
+                ui.put(rect, egui::Button::new("Row"))
+                    .hover_hint_with_diagram(text, Vec2::new(4.0, 3.0), |_, _, _| {});
+            }
+        })
+    }
+
+    fn hover_perch(ctx: &Context) -> Option<Perch> {
+        ctx.data(|d| d.get_temp::<Perch>(perch_key(Seat::Hover)))
+    }
+
+    /// A context with bubbles on and the bubble open on row `i`, settled; and
+    /// the time to carry on from.
+    fn open_on(rows: &[(Rect, &str)], i: usize) -> (Context, f64) {
+        let ctx = warmed_up();
+        set_help_bubbles(&ctx, true);
+        let delay = f64::from(ctx.global_style().interaction.tooltip_delay);
+        show_rows(
+            &ctx,
+            1.0,
+            vec![Event::PointerMoved(rows[i].0.center())],
+            rows,
+        );
+        show_rows(&ctx, 1.0 + delay + 0.1, Vec::new(), rows);
+        show_rows(&ctx, 1.0 + delay + 0.2, Vec::new(), rows);
+        (ctx, 1.0 + delay + 0.5)
+    }
+
+    /// The outline of what is drawn for `perch` at `now`: body and wedge.
+    fn drawn_outline(p: &Perch, row: Rect, now: f64, reduced: bool) -> Vec<Pos2> {
+        let tip = off_row(p.side, p.body, row, p.tip_at(now, reduced));
+        let nub = nub_toward(p.side, p.body, tip, p.unit);
+        bubble_outline(p.body, RADIUS_UNITS * p.unit, Some(&nub))
+    }
+
+    /// Whether two segments properly cross (not merely touch or run along
+    /// each other).
+    fn crosses(a: Pos2, b: Pos2, c: Pos2, d: Pos2) -> bool {
+        let o = |p: Pos2, q: Pos2, r: Pos2| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+        o(c, d, a) * o(c, d, b) < 0.0 && o(a, b, c) * o(a, b, d) < 0.0
+    }
+
+    fn assert_simple(pts: &[Pos2], what: &str) {
+        let n = pts.len();
+        for i in 0..n {
+            for j in i + 2..n {
+                if i == 0 && j == n - 1 {
+                    continue;
+                }
+                assert!(
+                    !crosses(pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n]),
+                    "{what}: edge {i} crosses edge {j}"
+                );
+            }
+        }
+    }
+
+    fn inside_row(pts: &[Pos2], row: Rect) -> bool {
+        pts.iter().any(|p| row.shrink(0.5).contains(*p))
+    }
+
+    /// Going from one row to the next, the body's rectangle is the same on
+    /// every frame, the wedge glides from the old row to the new, and ends
+    /// with its tip on the new row. Neither the body nor the wedge covers the
+    /// row it explains at any frame, and the outline never crosses itself.
+    #[test]
+    fn the_body_stays_still_and_the_wedge_glides_to_the_new_row() {
+        let rows = [(row_at(100.0), LINE), (row_at(150.0), LINE)];
+        let (ctx, t) = open_on(&rows, 0);
+        let rest = hover_perch(&ctx).expect("open on the first row");
+        assert!(rows[0].0.expand(0.5).contains(rest.to), "starts on row 0");
+
+        let mut tips = Vec::new();
+        let move_to = vec![Event::PointerMoved(rows[1].0.center())];
+        for k in 0..20 {
+            let now = t + 0.016 * k as f64;
+            let events = if k == 0 { move_to.clone() } else { Vec::new() };
+            show_rows(&ctx, now, events, &rows);
+            let p = hover_perch(&ctx).expect("still open");
+            assert_eq!(p.body, rest.body, "frame {k}: the body did not move");
+            let row = if p.to == rest.to {
+                rows[0].0
+            } else {
+                rows[1].0
+            };
+            let outline = drawn_outline(&p, row, now, false);
+            assert_simple(&outline, &format!("frame {k}"));
+            assert!(!inside_row(&outline, row), "frame {k}: covers its row");
+            tips.push(off_row(p.side, p.body, row, p.tip_at(now, false)));
+        }
+        let end = hover_perch(&ctx).unwrap();
+        assert!(
+            rows[1].0.expand(0.5).contains(end.to),
+            "ends on row 1: {:?}",
+            end.to
+        );
+        assert_ne!(end.to, rest.to, "the point moved");
+        assert!(!end.gliding(t + 0.4), "arrived");
+        assert_eq!(*tips.last().unwrap(), end.to, "the last frame is arrived");
+        // It started where it was and moved only toward the new row, easing.
+        assert!(
+            (tips[0] - rest.to).length() < 0.5,
+            "first frame at the old tip"
+        );
+        assert!(tips.windows(2).all(|w| w[1].y >= w[0].y - 1e-3), "one way");
+        assert!(
+            tips.iter()
+                .any(|p| p.y > rest.to.y + 1.0 && p.y < end.to.y - 1.0),
+            "mid-stretch frames lie between the two rows"
+        );
+        // The first steps are the biggest (eased out).
+        let first = tips[2].y - tips[1].y;
+        let last = tips[9].y - tips[8].y;
+        assert!(first > last, "eases out: {first} then {last}");
+    }
+
+    /// Different sentences give different sizes, but the body keeps its
+    /// top-left corner, so the text starts where it did.
+    #[test]
+    fn a_longer_sentence_keeps_the_text_where_it_started() {
+        let long = "Draws a line between two points.";
+        let rows = [(row_at(100.0), LINE), (row_at(150.0), long)];
+        let (ctx, t) = open_on(&rows, 0);
+        let rest = hover_perch(&ctx).unwrap();
+        show_rows(
+            &ctx,
+            t,
+            vec![Event::PointerMoved(rows[1].0.center())],
+            &rows,
+        );
+        show_rows(&ctx, t + 0.016, Vec::new(), &rows);
+        let p = hover_perch(&ctx).unwrap();
+        assert_eq!(
+            p.body.min, rest.body.min,
+            "the text starts in the same place"
+        );
+        assert_ne!(
+            p.body.size(),
+            rest.body.size(),
+            "the body fits its sentence"
+        );
+        assert!(rows[1].0.expand(0.5).contains(p.to));
+    }
+
+    /// A row too far for the wedge to reach makes the body move; it is then
+    /// placed beside that row, the wedge starts on it, and nothing glides.
+    #[test]
+    fn the_body_moves_when_the_row_is_out_of_reach() {
+        let rows = [(row_at(100.0), LINE), (row_at(235.0), LINE)];
+        let (ctx, t) = open_on(&rows, 0);
+        let rest = hover_perch(&ctx).unwrap();
+        show_rows(
+            &ctx,
+            t,
+            vec![Event::PointerMoved(rows[1].0.center())],
+            &rows,
+        );
+        let p = hover_perch(&ctx).unwrap();
+        assert_ne!(p.body, rest.body, "the body moved");
+        assert!(!p.body.intersects(rows[1].0), "and does not cover the row");
+        assert!(!p.gliding(t), "the wedge starts on the new row");
+        assert!(rows[1].0.expand(0.5).contains(p.to));
+    }
+
+    /// Changing the window re-places the body.
+    #[test]
+    fn the_body_moves_when_the_window_changes() {
+        let rows = [(row_at(100.0), LINE), (row_at(150.0), LINE)];
+        let (ctx, t) = open_on(&rows, 0);
+        let rest = hover_perch(&ctx).unwrap();
+        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(190.0, 300.0));
+        frame_in(&ctx, t, narrow, Vec::new(), |ui| {
+            for &(rect, text) in &rows {
+                ui.put(rect, egui::Button::new("Row"))
+                    .hover_hint_with_diagram(text, Vec2::new(4.0, 3.0), |_, _, _| {});
+            }
+        });
+        let p = hover_perch(&ctx).unwrap();
+        assert_eq!(p.window, narrow);
+        assert_ne!(p.body, rest.body, "the old place no longer fits");
+        assert!(!p.gliding(t));
+    }
+
+    /// When the app's motion is reduced the wedge is on the new row at once,
+    /// and the bubble asks for nothing more.
+    #[test]
+    fn reduced_motion_moves_the_wedge_at_once() {
+        let rows = [(row_at(100.0), LINE), (row_at(150.0), LINE)];
+        let (ctx, t) = open_on(&rows, 0);
+        crate::motion::set_reduce_motion(&ctx, true);
+        let rest = hover_perch(&ctx).unwrap();
+        show_rows(
+            &ctx,
+            t,
+            vec![Event::PointerMoved(rows[1].0.center())],
+            &rows,
+        );
+        let p = hover_perch(&ctx).unwrap();
+        assert_eq!(p.body, rest.body);
+        assert_eq!(p.from, p.to, "no glide");
+        assert!(
+            rows[1].0.expand(0.5).contains(p.to),
+            "on the new row at once"
+        );
+        assert!(!p.gliding(t));
+        for k in 1..3 {
+            show_rows(&ctx, t + 0.05 * k as f64, Vec::new(), &rows);
+        }
+        let quiet = show_rows(&ctx, t + 0.2, Vec::new(), &rows);
+        assert_eq!(quiet, std::time::Duration::MAX, "nothing more is asked for");
+    }
+
+    /// A bubble at rest asks for no frames; it asks for each next frame only
+    /// while the wedge glides.
+    #[test]
+    fn the_bubble_repaints_only_while_the_wedge_moves() {
+        use std::time::Duration;
+        let rows = [(row_at(100.0), LINE), (row_at(150.0), LINE)];
+        let (ctx, t) = open_on(&rows, 0);
+        let rest = show_rows(&ctx, t - 0.1, Vec::new(), &rows);
+        assert_eq!(rest, Duration::MAX, "at rest");
+        let mut asked = Vec::new();
+        for k in 0..20 {
+            let now = t + 0.016 * k as f64;
+            let events = if k == 0 {
+                vec![Event::PointerMoved(rows[1].0.center())]
+            } else {
+                Vec::new()
+            };
+            let delay = show_rows(&ctx, now, events, &rows);
+            let gliding = hover_perch(&ctx).unwrap().gliding(now);
+            asked.push((gliding, delay));
+        }
+        assert!(asked.iter().any(|a| a.0), "it glided");
+        for (k, (gliding, delay)) in asked.iter().enumerate() {
+            if *gliding {
+                assert_eq!(
+                    *delay,
+                    Duration::ZERO,
+                    "frame {k}: moving asks for the next"
+                );
+            }
+        }
+        // Arrived: egui adds one more repaint after the last request, then
+        // nothing.
+        show_rows(&ctx, t + 0.4, Vec::new(), &rows);
+        let after = show_rows(&ctx, t + 0.5, Vec::new(), &rows);
+        assert_eq!(after, Duration::MAX, "arrived and still");
+    }
+
+    /// The bubble is only painted: a click on the row it explains still lands
+    /// on the row.
+    #[test]
+    fn the_bubble_does_not_block_clicks_on_its_row() {
+        let rows = [(row_at(100.0), LINE), (row_at(150.0), LINE)];
+        let (ctx, t) = open_on(&rows, 0);
+        assert!(hover_perch(&ctx).is_some(), "the bubble is up");
+        let at = rows[0].0.center();
+        let click = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut clicked = false;
+        for (k, events) in [vec![click(true)], vec![click(false)]]
+            .into_iter()
+            .enumerate()
+        {
+            frame_out(&ctx, t + 0.05 * k as f64, events, |ui| {
+                for &(rect, text) in &rows {
+                    let r = ui.put(rect, egui::Button::new("Row"));
+                    clicked |= r.clicked() && rect == rows[0].0;
+                    r.hover_hint_with_diagram(text, Vec2::new(4.0, 3.0), |_, _, _| {});
+                }
+            });
+        }
+        assert!(clicked, "the row got its click");
+    }
+
+    /// The same holds for a requested bubble: opening it on the next row
+    /// keeps the body and glides the wedge.
+    #[test]
+    fn a_requested_bubble_also_stays_while_the_wedge_glides() {
+        let key = Id::unique("explain_glide");
+        let (a, b) = (row_at(100.0), row_at(150.0));
+        let ctx = warmed_up();
+        let show = |time: f64, anchor: Option<Rect>| {
+            frame_out(&ctx, time, Vec::new(), |ui| {
+                if let Some(anchor) = anchor {
+                    request_help_bubble(ui.ctx(), key, anchor);
+                }
+                show_help_bubble(ui.ctx(), key, LINE, Vec2::new(4.0, 3.0), |_, _, _| {});
+            });
+            ctx.data(|d| d.get_temp::<Perch>(perch_key(Seat::Request)))
+        };
+        let rest = show(1.0, Some(a)).expect("open");
+        show(1.05, None);
+        let p = show(1.1, Some(b)).expect("moved to the next row");
+        assert_eq!(p.body, rest.body, "the body stays");
+        assert!(p.gliding(1.1), "the wedge glides");
+        let end = show(1.4, None).unwrap();
+        assert!(b.expand(0.5).contains(end.to), "and ends on the new row");
+        close_help_bubble(&ctx);
+        assert!(ctx
+            .data(|d| d.get_temp::<Perch>(perch_key(Seat::Request)))
+            .is_none());
+    }
+
+    /// What makes the body move, one at a time.
+    #[test]
+    fn the_body_moves_only_when_it_must() {
+        let unit = 14.0;
+        let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+        let body = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(150.0, 90.0));
+        let gap = NUB_LENGTH_UNITS * unit;
+        let row = Rect::from_min_size(Pos2::new(200.0 - gap - 80.0, 130.0), Vec2::new(80.0, 22.0));
+        let kept = |row, window, prefer| keep(body, row, window, unit, prefer);
+        // A row beside the body: kept, on the side it was.
+        assert_eq!(
+            kept(row, window, Side::Right).map(|k| k.0),
+            Some(Side::Right)
+        );
+        // A neighbouring row: kept, and the wedge leans to reach it.
+        let next = row.translate(Vec2::new(0.0, 60.0));
+        assert!(kept(next, window, Side::Right).is_some(), "a row nearby");
+        // The row is under the body: it would be covered.
+        let under = Rect::from_min_size(Pos2::new(220.0, 120.0), Vec2::new(80.0, 22.0));
+        assert!(kept(under, window, Side::Right).is_none(), "covered");
+        // The row is too close for a wedge, or too far for one.
+        let touching = row.translate(Vec2::new(gap - 0.5 * MIN_REACH_UNITS * unit, 0.0));
+        assert!(kept(touching, window, Side::Right).is_none(), "too close");
+        let far_off = row.translate(Vec2::new(-(MAX_REACH_UNITS * unit), 0.0));
+        assert!(
+            kept(far_off, window, Side::Right).is_none(),
+            "too far sideways"
+        );
+        let far_down = row.translate(Vec2::new(0.0, 200.0));
+        assert!(
+            kept(far_down, window, Side::Right).is_none(),
+            "too far along"
+        );
+        // The window no longer holds the body.
+        let small = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0));
+        assert!(
+            kept(row, small, Side::Right).is_none(),
+            "outside the window"
+        );
+    }
+
+    /// At long and leaning shapes, on all four sides, the outline never
+    /// crosses itself, the wedge stays outside the body, and its tip stays
+    /// where the reach limits put it.
+    #[test]
+    fn the_outline_never_crosses_itself_at_long_and_leaning_shapes() {
+        let unit = 14.0;
+        let body = Rect::from_min_size(Pos2::new(200.0, 150.0), Vec2::new(300.0, 100.0));
+        for side in [Side::Right, Side::Left, Side::Below, Side::Above] {
+            let face = Facing { side, body };
+            let (lo, hi) = face.span();
+            let mut shapes = 0;
+            for dk in 0..=12 {
+                // Lengths from far too short to far too long.
+                let d = unit * (0.0 + 4.0 * dk as f32 / 12.0);
+                let mut u = lo - 120.0;
+                while u <= hi + 120.0 {
+                    let nub = nub_toward(side, body, face.from_local(d, u), unit);
+                    let outline = bubble_outline(body, RADIUS_UNITS * unit, Some(&nub));
+                    assert_simple(&outline, &format!("{side:?} d {d} u {u}"));
+                    let wedge = nub_outline(&nub);
+                    assert!(
+                        wedge.iter().all(|p| !body.shrink(0.01).contains(*p)),
+                        "{side:?} d {d} u {u}: the wedge is outside the body"
+                    );
+                    let (dt, _) = face.to_local(nub.tip);
+                    assert!(
+                        dt >= MIN_REACH_UNITS * unit - 1e-3 && dt <= MAX_REACH_UNITS * unit + 1e-3,
+                        "{side:?}: length {dt}"
+                    );
+                    shapes += 1;
+                    u += 7.0;
+                }
+            }
+            assert!(shapes > 100, "{side:?}: {shapes} shapes tried");
+        }
+    }
+
+    /// A leaning wedge at the reach limit keeps a tip no sharper than the
+    /// limit, so it never turns into a sliver.
+    #[test]
+    fn a_leaning_wedge_keeps_its_tip_from_getting_too_sharp() {
+        let unit = 14.0;
+        let half = NUB_BASE_UNITS * unit / 2.0;
+        for length in [MIN_REACH_UNITS, NUB_LENGTH_UNITS, 2.0, MAX_REACH_UNITS].map(|l| l * unit) {
+            let lean = lean_limit(length, half);
+            let apex = ((lean + half) / length).atan() - ((lean - half) / length).atan();
+            assert!(
+                apex.to_degrees() >= MIN_APEX_DEGREES - 0.1,
+                "length {length}: tip {} degrees",
+                apex.to_degrees()
+            );
+            assert!(lean > 0.0, "length {length} can lean");
+        }
+        // At rest it is straight and as before: 1.6 wide, 1.1 long.
+        assert!(
+            lean_limit(NUB_LENGTH_UNITS * unit, half) > unit,
+            "room to lean"
+        );
     }
 }

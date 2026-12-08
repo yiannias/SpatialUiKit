@@ -25,7 +25,8 @@ mod help_bubble;
 pub use help_bubble::{
     bubble_ink, close_help_bubble, help_bubble_fill, help_bubbles_enabled, request_help_bubble,
     set_help_bubble_fill, set_help_bubbles, show_help_bubble, show_help_bubble_animated, Clock,
-    HelpInk, Motion, Placement, Side, DIAGRAM_HIGHLIGHT, FILL_OPACITY, ONIONSKIN,
+    HelpInk, Motion, Placement, Side, DIAGRAM_HIGHLIGHT, FILL_OPACITY, GLIDE_SECONDS,
+    MAX_REACH_UNITS, MIN_APEX_DEGREES, MIN_REACH_UNITS, ONIONSKIN,
 };
 
 fn enabled_id() -> Id {
