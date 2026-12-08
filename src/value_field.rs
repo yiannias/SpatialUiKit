@@ -16,12 +16,19 @@
 
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditOutput;
-use egui::{Id, Pos2, Response, TextBuffer, TextEdit, Ui, Widget};
+use egui::{
+    Align, Align2, Id, PointerButton, Pos2, Response, Sense, TextBuffer, TextEdit, Ui, Widget,
+};
 
 /// How far the pointer may move, in points, between pressing into an
 /// unfocused field and releasing, and still count as a click (select all)
-/// rather than a drag (select what it covers).
-const CLICK_SLOP: f32 = 3.0;
+/// rather than a drag (select what it covers): the distance egui itself
+/// allows for a click. A fixed 3 points was tighter than a hand: at a 75%
+/// Interface Scale a 4-pixel wobble is over 5 points, so the click became a
+/// drag, the selection ended up partial, and typing did not replace the value.
+fn click_slop(ui: &Ui) -> f32 {
+    ui.ctx().options(|o| o.input_options.max_click_dist)
+}
 
 /// A typed value box. Build with [`Self::singleline`] or [`Self::multiline`],
 /// set egui's `TextEdit` options with [`Self::with`], then `ui.add(..)` it (or
@@ -71,6 +78,21 @@ impl Widget for ValueField<'_> {
     }
 }
 
+/// The character under screen point `p`, by how far across it is: for a
+/// one-line field, at any height. A galley's own x starts at `rect.left()`,
+/// which is negative for text aligned right or to the centre (egui paints it
+/// at `galley_pos - rect.left()`), so that has to be added back: without it
+/// every click in a right-aligned number box landed past the end, and the
+/// caret could never be placed inside the number.
+fn cursor_on_line(output: &TextEditOutput, p: Pos2) -> CCursor {
+    let galley = &output.galley;
+    let mut at = p - output.galley_pos + egui::vec2(galley.rect.left(), 0.0);
+    if let [row] = galley.rows.as_slice() {
+        at.y = (row.min_y() + row.max_y()) / 2.0;
+    }
+    galley.cursor_from_pos(at)
+}
+
 /// A one-line field places the caret by how far across the click is, at any
 /// height in the box. egui reads a click more than a few points above the
 /// text line as "the start" and below it as "the end" (correct for a multi-line
@@ -108,12 +130,7 @@ fn caret_by_x(ui: &Ui, output: &mut TextEditOutput) {
     if !by_char {
         return;
     }
-    let Some(row) = output.galley.rows.first() else {
-        return;
-    };
-    let mut at = pointer - output.galley_pos;
-    at.y = (row.min_y() + row.max_y()) / 2.0;
-    let caret = output.galley.cursor_from_pos(at);
+    let caret = cursor_on_line(output, pointer);
     let range = match output.state.cursor.char_range() {
         Some(mut range) if !pressing || shift => {
             range.primary = caret;
@@ -161,10 +178,19 @@ pub fn select_all_on_focus(ui: &Ui, output: &mut TextEditOutput) {
         st.pressed_at = if down { pointer } else { None };
     } else if focused {
         if let Some(origin) = st.pressed_at {
-            let still = pointer.is_none_or(|p| p.distance(origin) <= CLICK_SLOP);
+            let still = pointer.is_none_or(|p| p.distance(origin) <= click_slop(ui));
             if !still {
-                // A drag: egui selects what it covers.
+                // A drag: egui selects what it covers, from where it began.
                 st.pressed_at = None;
+                if let Some(pointer) = pointer {
+                    let range = CCursorRange::two(
+                        cursor_on_line(output, origin),
+                        cursor_on_line(output, pointer),
+                    );
+                    output.state.cursor.set_char_range(Some(range));
+                    output.cursor_range = Some(range);
+                    output.state.clone().store(ui.ctx(), response.id);
+                }
             } else {
                 select = true;
                 if released || !down {
@@ -188,23 +214,113 @@ pub fn select_all_on_focus(ui: &Ui, output: &mut TextEditOutput) {
     }
 }
 
+/// What a frame of a [`NumberField`] (or a
+/// [`NumberSlider`](crate::number_slider::NumberSlider)) did to the number,
+/// so a caller can make one Undo step per edit: apply [`Self::Live`] as a
+/// preview, step on [`Self::Done`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NumberEdit {
+    /// Nothing was edited this frame.
+    #[default]
+    None,
+    /// A drag is still going: the variable holds the new number. Show it, but
+    /// do not make an Undo step yet.
+    Live,
+    /// One edit is finished (Enter, Tab, or a click away with a typed number;
+    /// or the mouse released after a drag): the variable holds the new number.
+    /// `changed()` is set on the response too.
+    Done,
+    /// Escape during a drag: the variable is back to what it was when the drag
+    /// began. A caller that applied [`Self::Live`] values puts that back, with
+    /// no Undo step.
+    Cancelled,
+}
+
+impl NumberEdit {
+    /// The variable holds a different number than before this frame.
+    pub fn value_changed(self) -> bool {
+        self != Self::None
+    }
+}
+
+/// A [`NumberField`]'s response together with what it did to the number.
+pub struct NumberOutput {
+    /// The field's response. `changed()` is set on [`NumberEdit::Done`] only.
+    pub response: Response,
+    /// What this frame did to the number.
+    pub edit: NumberEdit,
+}
+
+impl std::ops::Deref for NumberOutput {
+    type Target = Response;
+    fn deref(&self) -> &Response {
+        &self.response
+    }
+}
+
+type Parser<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
+
+/// What a number box remembers while it has focus: the text it showed when
+/// focus came, the text now, and whether the text was ever changed. Only a
+/// changed text is committed, so a click away without typing changes nothing,
+/// even if the value moved on underneath or the shown text was rounded.
+#[derive(Clone)]
+struct Editing {
+    original: String,
+    text: String,
+    touched: bool,
+}
+
+/// A drag in progress on an unfocused field.
+#[derive(Clone, Copy)]
+struct Scrub {
+    /// The number when the drag began (what Escape restores).
+    start: f64,
+    /// The unrounded number the pointer has dragged to.
+    acc: f64,
+    /// The last number reported.
+    last: f64,
+}
+
 /// A typed number box: a [`ValueField`] that holds what is typed while it has
-/// focus and commits only on Enter or when focus leaves it, so a value the
+/// focus and commits only on Enter, Tab, or a click away, so a value the
 /// app applies at once (Interface Scale re-zooms the window) is never applied
 /// half typed. egui's `DragValue` commits and clamps on every keystroke, so
 /// typing 120 into a 75-200% box went 1 -> 75, then 752 -> 200 (SDB TASK-800,
-/// Reviewer 2026-12-06). Escape, or text that is not a number, keeps the old
-/// value. The committed value is clamped to the range and, with
-/// [`Self::step`], snapped to it. The response is `changed()` on the commit
-/// frame only.
+/// Reviewer 2026-12-06).
+///
+/// One edit, always: Escape, empty text, or text that is not a number keeps
+/// the old value; leaving the box without typing changes nothing (even when
+/// the shown text was rounded, or the value moved underneath while the box
+/// had focus: the typed text is held and never disturbed). The committed
+/// value is clamped to the range and, with [`Self::step`], snapped to it. The
+/// response is `changed()` on the commit frame only.
+///
+/// Pass [`Self::id`] with a stable id. Without one the box takes
+/// `ui.next_auto_id()`, which counts every widget added before it in the
+/// same `ui`: if one appears or goes while the box has focus (a hover button,
+/// a "changed" mark), the box's id changes, egui drops the focus, and typing
+/// goes nowhere.
+///
+/// Opt-in extras, none of which change a box that does not use them:
+/// [`Self::drag`] (left-drag scrubbing), [`Self::formatter`],
+/// [`Self::parser`], [`Self::hint`], [`Self::align`], [`Self::prefix`], and
+/// [`Self::trim_decimals`].
 pub struct NumberField<'a> {
     value: &'a mut f64,
     range: std::ops::RangeInclusive<f64>,
     step: Option<f64>,
     decimals: Option<usize>,
+    trim_decimals: bool,
+    prefix: &'a str,
     suffix: &'a str,
     width: f32,
     id: Option<Id>,
+    align: Align,
+    drag: Option<f64>,
+    hint: Option<String>,
+    formatter: Option<Box<dyn Fn(f64) -> String + 'a>>,
+    parser: Option<Parser<'a>>,
 }
 
 impl<'a> NumberField<'a> {
@@ -215,9 +331,16 @@ impl<'a> NumberField<'a> {
             range,
             step: None,
             decimals: None,
+            trim_decimals: false,
+            prefix: "",
             suffix: "",
             width: 56.0,
             id: None,
+            align: Align::RIGHT,
+            drag: None,
+            hint: None,
+            formatter: None,
+            parser: None,
         }
     }
 
@@ -233,6 +356,19 @@ impl<'a> NumberField<'a> {
         self
     }
 
+    /// Drops trailing zeros from the shown number: 2.5, not 2.50, and 3, not
+    /// 3.00. [`Self::decimals`] is then the most that show.
+    pub fn trim_decimals(mut self, trim: bool) -> Self {
+        self.trim_decimals = trim;
+        self
+    }
+
+    /// Text shown before the number ("$"); a typed prefix is ignored.
+    pub fn prefix(mut self, prefix: &'a str) -> Self {
+        self.prefix = prefix;
+        self
+    }
+
     /// Text shown after the number ("%"); a typed suffix is ignored.
     pub fn suffix(mut self, suffix: &'a str) -> Self {
         self.suffix = suffix;
@@ -245,25 +381,89 @@ impl<'a> NumberField<'a> {
         self
     }
 
-    /// A stable id (default: the next automatic id in `ui`).
+    /// Where the text sits in the box (default: right).
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// A stable id (default: the next automatic id in `ui`, which is not
+    /// stable: see the type's docs).
     pub fn id(mut self, id: Id) -> Self {
         self.id = Some(id);
         self
     }
 
-    fn format(&self, v: f64) -> String {
-        let decimals = self.decimals.unwrap_or(match self.step {
+    /// Left-drag scrubbing, as `DragValue` has: dragging an unfocused box
+    /// left or right changes its number by `speed` per point (Shift: a tenth
+    /// of that), clamped to the range, snapped to [`Self::step`], and rounded
+    /// to the shown decimals. The left button only; the cursor shows a
+    /// resize arrow. A plain click still focuses the box and selects all.
+    ///
+    /// The drag is one edit: see [`NumberEdit`] and [`Self::show_edit`].
+    /// Escape during the drag puts the old number back.
+    pub fn drag(mut self, speed: f64) -> Self {
+        self.drag = (speed.is_finite() && speed != 0.0).then_some(speed);
+        self
+    }
+
+    /// Hint text shown while the box holds no text (the user cleared it).
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    /// Writes a number as the box's whole text (so a sentinel can read
+    /// "auto"); [`Self::prefix`], [`Self::suffix`], and [`Self::decimals`] do
+    /// not apply to it. Pair it with [`Self::parser`].
+    pub fn formatter(mut self, format: impl Fn(f64) -> String + 'a) -> Self {
+        self.formatter = Some(Box::new(format));
+        self
+    }
+
+    /// Reads typed text (trimmed) as a number, or `None` to commit nothing.
+    /// The result is still snapped and clamped, so a sentinel ("auto" as 0)
+    /// must lie inside the range.
+    pub fn parser(mut self, parse: impl Fn(&str) -> Option<f64> + 'a) -> Self {
+        self.parser = Some(Box::new(parse));
+        self
+    }
+
+    fn shown_decimals(&self) -> usize {
+        self.decimals.unwrap_or(match self.step {
             Some(s) if s.fract() == 0.0 => 0,
             Some(_) => 2,
             None => 0,
-        });
-        format!("{v:.decimals$}{}", self.suffix)
+        })
+    }
+
+    fn format(&self, v: f64) -> String {
+        if let Some(format) = &self.formatter {
+            return format(v);
+        }
+        let decimals = self.shown_decimals();
+        let mut number = format!("{v:.decimals$}");
+        if self.trim_decimals && number.contains('.') {
+            number.truncate(number.trim_end_matches('0').trim_end_matches('.').len());
+        }
+        if number == "-0" {
+            number = "0".to_owned();
+        }
+        format!("{}{number}{}", self.prefix, self.suffix)
     }
 
     fn parse(&self, text: &str) -> Option<f64> {
-        let t = text.trim();
-        let t = t.strip_suffix(self.suffix.trim()).unwrap_or(t).trim();
-        let v: f64 = t.parse().ok().filter(|v: &f64| v.is_finite())?;
+        let v = match &self.parser {
+            Some(parse) => parse(text.trim()),
+            None => {
+                let t = text.trim().replace('\u{2212}', "-");
+                let t = t.trim();
+                let t = t.strip_prefix(self.prefix.trim()).unwrap_or(t).trim();
+                let t = t.strip_suffix(self.suffix.trim()).unwrap_or(t).trim();
+                t.parse::<f64>().ok()
+            }
+        };
+        let v = v.filter(|v| v.is_finite())?;
         let v = match self.step {
             Some(s) => (v / s).round() * s,
             None => v,
@@ -271,41 +471,151 @@ impl<'a> NumberField<'a> {
         Some(v.clamp(*self.range.start(), *self.range.end()))
     }
 
-    /// Draws the box; `changed()` on the frame a typed value is committed.
+    /// A scrubbed number: snapped to the step, else rounded to the shown
+    /// decimals, and clamped.
+    fn settle(&self, v: f64) -> f64 {
+        let v = match self.step {
+            Some(s) => egui::emath::round_to_decimals((v / s).round() * s, 12),
+            None => egui::emath::round_to_decimals(v, self.shown_decimals()),
+        };
+        v.clamp(*self.range.start(), *self.range.end())
+    }
+
+    /// Draws the box; `changed()` on the frame a typed value is committed (or
+    /// a drag ends).
     pub fn show(self, ui: &mut Ui) -> Response {
+        self.show_edit(ui).response
+    }
+
+    /// Like [`Self::show`], also saying what the frame did to the number, so
+    /// a drag can be previewed live and still make one Undo step.
+    pub fn show_edit(self, ui: &mut Ui) -> NumberOutput {
         let id = self.id.unwrap_or_else(|| ui.next_auto_id());
         let text_key = Id::unique(("spatial_ui_kit_number_field", id));
-        let editing: Option<String> = ui.data(|d| d.get_temp(text_key));
+        let scrub_key = Id::unique(("spatial_ui_kit_number_scrub", id));
+        let editing: Option<Editing> = ui.data(|d| d.get_temp(text_key));
         let was_focused = ui.memory(|m| m.has_focus(id));
-        let mut text = match (&editing, was_focused) {
-            (Some(t), true) => t.clone(),
-            _ => self.format(*self.value),
+        let (mut text, original, mut touched) = match editing {
+            Some(held) if was_focused => (held.text, held.original, held.touched),
+            _ => {
+                let shown = self.format(*self.value);
+                (shown.clone(), shown, false)
+            }
         };
         let width = self.width;
+        let align = Align2([self.align, Align::Center]);
+        let hint = self.hint.clone();
         let mut response = ui.add(ValueField::singleline(&mut text).with(|e| {
-            e.id(id)
-                .desired_width(width)
-                .align(egui::Align2::RIGHT_CENTER)
+            let e = e.id(id).desired_width(width).align(align);
+            match hint {
+                Some(hint) => e.hint_text(hint),
+                None => e,
+            }
         }));
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         // Typing changes the text, not the value: `changed()` means a commit.
         response.flags.set(egui::response::Flags::CHANGED, false);
+        let mut edit = NumberEdit::None;
+        let mut value = *self.value;
+        touched |= text != original;
         if response.has_focus() {
-            ui.data_mut(|d| d.insert_temp(text_key, text.clone()));
+            let held = Editing {
+                original,
+                text,
+                touched,
+            };
+            ui.data_mut(|d| d.insert_temp(text_key, held));
         } else if was_focused || response.lost_focus() {
-            ui.data_mut(|d| d.remove::<String>(text_key));
-            if !escape {
+            ui.data_mut(|d| d.remove::<Editing>(text_key));
+            if !escape && touched {
                 if let Some(v) = self.parse(&text) {
-                    if v != *self.value {
-                        *self.value = v;
-                        response.mark_changed();
+                    if v != value {
+                        value = v;
+                        edit = NumberEdit::Done;
                     }
                 }
             }
         }
-        response
+
+        if let Some(speed) = self.drag.filter(|_| ui.is_enabled()) {
+            if !response.has_focus() {
+                let over = ui.interact(
+                    response.rect,
+                    Id::unique(("spatial_ui_kit_number_drag", id)),
+                    Sense::click_and_drag(),
+                );
+                if over.hovered() || over.dragged() {
+                    // The drag's overlay sits over the text box, so egui no
+                    // longer calls the box hovered: draw its hover frame.
+                    let hovered = &ui.visuals().widgets.hovered;
+                    ui.painter().rect_stroke(
+                        response.rect,
+                        hovered.corner_radius,
+                        hovered.bg_stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.set_cursor_icon(if value <= *self.range.start() {
+                        egui::CursorIcon::ResizeEast
+                    } else if value >= *self.range.end() {
+                        egui::CursorIcon::ResizeWest
+                    } else {
+                        egui::CursorIcon::ResizeHorizontal
+                    });
+                }
+                let held: Option<Scrub> = ui.data(|d| d.get_temp(scrub_key));
+                if over.dragged_by(PointerButton::Primary) {
+                    let fresh = Scrub {
+                        start: value,
+                        acc: value,
+                        last: value,
+                    };
+                    let mut scrub = held.filter(|_| !over.drag_started()).unwrap_or(fresh);
+                    let fine = ui.input(|i| i.modifiers.shift);
+                    let moved = over.drag_delta().x as f64 * speed * if fine { 0.1 } else { 1.0 };
+                    scrub.acc = (scrub.acc + moved).clamp(*self.range.start(), *self.range.end());
+                    let now = self.settle(scrub.acc);
+                    if now != scrub.last {
+                        scrub.last = now;
+                        edit = NumberEdit::Live;
+                    }
+                    value = scrub.last;
+                    ui.data_mut(|d| d.insert_temp(scrub_key, scrub));
+                } else if let Some(scrub) = held {
+                    ui.data_mut(|d| d.remove::<Scrub>(scrub_key));
+                    // Only a drag that ended here reports; a drag that was
+                    // dropped (the box left the screen) just goes quiet.
+                    if over.drag_stopped() {
+                        if escape {
+                            value = scrub.start;
+                            if scrub.last != scrub.start {
+                                edit = NumberEdit::Cancelled;
+                            }
+                        } else if scrub.last != scrub.start {
+                            value = scrub.last;
+                            edit = NumberEdit::Done;
+                        }
+                    }
+                }
+                if over.clicked() {
+                    ui.memory_mut(|m| m.request_focus(id));
+                    ui.ctx().request_repaint();
+                }
+                response = response.union(over);
+            }
+        }
+
+        *self.value = value;
+        if edit == NumberEdit::Done {
+            response.mark_changed();
+        }
+        if edit != NumberEdit::None {
+            ui.ctx().request_repaint();
+        }
+        NumberOutput { response, edit }
     }
 }
 
+#[cfg(test)]
+mod number_tests;
 #[cfg(test)]
 mod tests;

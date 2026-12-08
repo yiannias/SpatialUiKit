@@ -161,6 +161,28 @@ const RULES: &[Rule] = &[
         allowed: &[("value_field.rs", 2, "stays: the owner")],
     },
     Rule {
+        name: "number box",
+        use_instead: "`value_field::NumberField` (commits once on Enter, Tab, or a click away, and scrubs with `.drag(..)`; egui's `DragValue` commits and clamps on every keystroke, SDB TASK-800 and TASK-846)",
+        needles: &[concat!("DragValue", "::new(")],
+        allowed: &[],
+    },
+    Rule {
+        name: "slider",
+        use_instead: "`number_slider::NumberSlider` (its number box is a `NumberField`; egui's own slider draws a `DragValue`)",
+        needles: &[
+            concat!("egui::Slider", "::new("),
+            concat!("add(Slider", "::new("),
+        ],
+        allowed: &[
+            ("number_slider.rs", 1, "stays: the owner"),
+            (
+                "command_status_panel.rs",
+                1,
+                "stays: a right-click menu row with no number box (`show_value(false)`)",
+            ),
+        ],
+    },
+    Rule {
         name: "changed mark",
         use_instead: "`settings::changed_mark` (a dot before the label that turns into the reset arrow; Chris 2026-12-06)",
         needles: &[

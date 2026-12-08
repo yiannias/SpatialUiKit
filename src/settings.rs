@@ -1611,60 +1611,30 @@ fn render_field_row<A: Clone, Ctx>(
                             suffix,
                             on_change,
                         } => {
-                            // Mid-drag the value lives in egui memory, not in the
-                            // app: applying Interface Scale while dragging would
-                            // rescale the UI under the cursor. The saved value is
-                            // only read when no drag is in progress.
-                            let drag_id = egui::Id::unique(("settings_slider_drag", field.id));
-                            let mut val = ui
-                                .data(|d| d.get_temp::<f32>(drag_id))
-                                .unwrap_or_else(|| value(ctx));
-                            // egui's `Slider` has no `desired_width` of its own --
-                            // its track width comes from `Spacing::slider_width`,
-                            // scoped here (rather than set globally) so it matches
-                            // every other control's `CONTROL_WIDGET_WIDTH` without
-                            // affecting sliders anywhere else in the app. The value
-                            // readout suffix (e.g. "110%") draws past the track, so
-                            // the track itself is narrower than the full width.
-                            //
-                            // The value box beside the track is the kit's
-                            // `NumberField`, not egui's own (`DragValue`): that
-                            // one committed and clamped on every keystroke, so
-                            // typing 120 into Interface Scale applied 1 (clamped
-                            // to 75%), re-zoomed, and ended at 200% (TASK-800).
-                            // This box selects all on a click, holds the typed
-                            // text, and applies it on Enter or focus loss.
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().slider_width = CONTROL_WIDGET_WIDTH - 70.0;
-                                let response = ui.add(
-                                    egui::Slider::new(&mut val, range.clone())
-                                        .step_by(*step as f64)
-                                        .show_value(false),
-                                );
-                                if response.dragged() {
-                                    ui.data_mut(|d| d.insert_temp(drag_id, val));
-                                } else if response.drag_stopped() {
-                                    ui.data_mut(|d| d.remove::<f32>(drag_id));
-                                    actions.push(on_change(val));
-                                } else if response.changed() {
-                                    // Keyboard or a single click on the track.
-                                    actions.push(on_change(val));
-                                }
-                                let mut typed = val as f64;
-                                // Whole-number steps read "110%", not "110.0%".
-                                let typed_box = crate::value_field::NumberField::new(
-                                    &mut typed,
-                                    *range.start() as f64..=*range.end() as f64,
-                                )
-                                .step(*step as f64)
-                                .suffix(suffix)
-                                .width(56.0)
-                                .id(egui::Id::unique(("settings_slider_value", field.id)))
-                                .show(ui);
-                                if typed_box.changed() {
-                                    actions.push(on_change(typed as f32));
-                                }
-                            });
+                            // The kit's NumberSlider: egui's track with a typed
+                            // NumberField beside it, not egui's own value box
+                            // (DragValue), which committed and clamped on every
+                            // keystroke, so typing 120 into Interface Scale applied 1
+                            // (clamped to 75%), re-zoomed, and ended at 200%
+                            // (TASK-800). It holds a drag's value itself, so applying
+                            // Interface Scale only on Done does not rescale the UI
+                            // under the cursor. The suffix (e.g. "110%") draws past
+                            // the track, so the track is narrower than the full width.
+                            let mut val = value(ctx) as f64;
+                            let out = crate::number_slider::NumberSlider::new(
+                                &mut val,
+                                *range.start() as f64..=*range.end() as f64,
+                            )
+                            .step(*step as f64)
+                            .suffix(suffix)
+                            .slider_width(CONTROL_WIDGET_WIDTH - 70.0)
+                            .box_width(56.0)
+                            .id(egui::Id::unique(("settings_slider_drag", field.id)))
+                            .box_id(egui::Id::unique(("settings_slider_value", field.id)))
+                            .show_edit(ui);
+                            if out.edit == crate::value_field::NumberEdit::Done {
+                                actions.push(on_change(val as f32));
+                            }
                         }
                     }
 
