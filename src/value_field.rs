@@ -214,6 +214,104 @@ pub fn select_all_on_focus(ui: &Ui, output: &mut TextEditOutput) {
     }
 }
 
+/// What a text box remembers while it has focus: the text it showed when
+/// focus came, the text now, whether the text was ever changed, and the pass
+/// it was last held in (a draft not held in the pass before this one is
+/// stale: its box was not drawn). Only a changed text is committed, so a
+/// click away without typing changes nothing, even if the value moved on
+/// underneath or the shown text was rounded.
+#[derive(Clone)]
+struct Editing {
+    original: String,
+    text: String,
+    touched: bool,
+    pass: u64,
+}
+
+/// What a held text draft did on one frame: see [`draft_text`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DraftEdit {
+    /// Nothing ended: the box keeps its draft, or holds none.
+    #[default]
+    None,
+    /// The box left focus with changed text (Enter, Tab, or a click away):
+    /// the caller may send this text once.
+    Commit(String),
+    /// Escape ended the edit: the caller keeps its old value.
+    Cancel,
+}
+
+/// Draws a one-line [`ValueField`] at `id` that holds its text as a draft
+/// while focused, and reports the draft ending once: `Commit(text)` on Enter,
+/// Tab, or a click away when the text changed, or `Cancel` on Escape.
+///
+/// `shown` is the value the box shows while it holds no draft, so a value
+/// changed from elsewhere appears as soon as the box is not focused. The
+/// draft lives in egui memory under `id`: give each box its own stable id, or
+/// two boxes share one draft. A draft whose box was not drawn in the pass
+/// before this one (its window closed, its page changed) is dropped without a
+/// commit. The response never has `changed()` set; `Commit` is the only edit.
+pub(crate) fn draft_text(
+    ui: &mut Ui,
+    id: Id,
+    shown: &str,
+    width: f32,
+    align: Option<Align2>,
+    hint: Option<&str>,
+) -> (Response, DraftEdit) {
+    let draft_key = Id::unique(("spatial_ui_kit_value_field_draft", id));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let stored: Option<Editing> = ui.data(|d| d.get_temp(draft_key));
+    // A draft held in the pass before this one means the box had focus then.
+    // An older one is stale: the box was not drawn (window closed, page
+    // changed), so drop it and send nothing.
+    let held = stored.clone().filter(|held| held.pass + 1 >= pass);
+    if held.is_none() && stored.is_some() {
+        ui.data_mut(|d| d.remove::<Editing>(draft_key));
+    }
+    let (mut text, original, mut touched) = match &held {
+        Some(held) => (held.text.clone(), held.original.clone(), held.touched),
+        None => (shown.to_owned(), shown.to_owned(), false),
+    };
+    let mut response = ui.add(ValueField::singleline(&mut text).with(|e| {
+        let e = e.id(id).desired_width(width);
+        let e = match align {
+            Some(align) => e.align(align),
+            None => e,
+        };
+        match hint {
+            Some(hint) => e.hint_text(hint),
+            None => e,
+        }
+    }));
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    // Typing changes the text, not the value: `changed()` means a commit.
+    response.flags.set(egui::response::Flags::CHANGED, false);
+    touched |= text != original;
+    let mut edit = DraftEdit::None;
+    if response.has_focus() {
+        let held = Editing {
+            original,
+            text,
+            touched,
+            pass,
+        };
+        ui.data_mut(|d| d.insert_temp(draft_key, held));
+    } else if held.is_some() {
+        // The box held the draft last pass and not now: the edit ended
+        // (Enter, Tab, a click away, or Escape).
+        ui.data_mut(|d| d.remove::<Editing>(draft_key));
+        if touched {
+            edit = if escape {
+                DraftEdit::Cancel
+            } else {
+                DraftEdit::Commit(text)
+            };
+        }
+    }
+    (response, edit)
+}
+
 /// What a frame of a [`NumberField`] (or a
 /// [`NumberSlider`](crate::number_slider::NumberSlider)) did to the number,
 /// so a caller can make one Undo step per edit: apply [`Self::Live`] as a
@@ -259,17 +357,6 @@ impl std::ops::Deref for NumberOutput {
 }
 
 type Parser<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
-
-/// What a number box remembers while it has focus: the text it showed when
-/// focus came, the text now, and whether the text was ever changed. Only a
-/// changed text is committed, so a click away without typing changes nothing,
-/// even if the value moved on underneath or the shown text was rounded.
-#[derive(Clone)]
-struct Editing {
-    original: String,
-    text: String,
-    touched: bool,
-}
 
 /// A drag in progress on an unfocused field.
 #[derive(Clone, Copy)]
@@ -491,48 +578,24 @@ impl<'a> NumberField<'a> {
     /// a drag can be previewed live and still make one Undo step.
     pub fn show_edit(self, ui: &mut Ui) -> NumberOutput {
         let id = self.id.unwrap_or_else(|| ui.next_auto_id());
-        let text_key = Id::unique(("spatial_ui_kit_number_field", id));
         let scrub_key = Id::unique(("spatial_ui_kit_number_scrub", id));
-        let editing: Option<Editing> = ui.data(|d| d.get_temp(text_key));
-        let was_focused = ui.memory(|m| m.has_focus(id));
-        let (mut text, original, mut touched) = match editing {
-            Some(held) if was_focused => (held.text, held.original, held.touched),
-            _ => {
-                let shown = self.format(*self.value);
-                (shown.clone(), shown, false)
-            }
-        };
-        let width = self.width;
-        let align = Align2([self.align, Align::Center]);
-        let hint = self.hint.clone();
-        let mut response = ui.add(ValueField::singleline(&mut text).with(|e| {
-            let e = e.id(id).desired_width(width).align(align);
-            match hint {
-                Some(hint) => e.hint_text(hint),
-                None => e,
-            }
-        }));
+        let shown = self.format(*self.value);
+        let (mut response, draft) = draft_text(
+            ui,
+            id,
+            &shown,
+            self.width,
+            Some(Align2([self.align, Align::Center])),
+            self.hint.as_deref(),
+        );
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        // Typing changes the text, not the value: `changed()` means a commit.
-        response.flags.set(egui::response::Flags::CHANGED, false);
         let mut edit = NumberEdit::None;
         let mut value = *self.value;
-        touched |= text != original;
-        if response.has_focus() {
-            let held = Editing {
-                original,
-                text,
-                touched,
-            };
-            ui.data_mut(|d| d.insert_temp(text_key, held));
-        } else if was_focused || response.lost_focus() {
-            ui.data_mut(|d| d.remove::<Editing>(text_key));
-            if !escape && touched {
-                if let Some(v) = self.parse(&text) {
-                    if v != value {
-                        value = v;
-                        edit = NumberEdit::Done;
-                    }
+        if let DraftEdit::Commit(text) = draft {
+            if let Some(v) = self.parse(&text) {
+                if v != value {
+                    value = v;
+                    edit = NumberEdit::Done;
                 }
             }
         }
@@ -615,6 +678,8 @@ impl<'a> NumberField<'a> {
     }
 }
 
+#[cfg(test)]
+mod draft_tests;
 #[cfg(test)]
 mod number_tests;
 #[cfg(test)]

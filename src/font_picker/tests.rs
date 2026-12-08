@@ -393,7 +393,10 @@ fn the_list_keys_drive_the_list_while_the_search_field_has_focus() {
     let shown = |h: &mut Harness, fx: &mut Fx| texts(&h.frame(Vec::new(), &mut |ui| fx.show(ui)));
     let t = shown(&mut h, &mut fx);
     assert!(t.iter().any(|(s, _)| s == "System 000"), "{t:?}");
-    assert!(!t.iter().any(|(s, _)| s == "Each text's own"), "filtered: {t:?}");
+    assert!(
+        !t.iter().any(|(s, _)| s == "Each text's own"),
+        "filtered: {t:?}"
+    );
 
     // Each list key moves the highlight; the field keeps focus and its text.
     for key in [
@@ -411,15 +414,28 @@ fn the_list_keys_drive_the_list_while_the_search_field_has_focus() {
             t.iter().any(|(s, _)| s == "System 0"),
             "{key:?} left the query alone: {t:?}"
         );
-        assert!(fx.picked.is_empty() && fx.last.is_some(), "{key:?} picked nothing");
+        assert!(
+            fx.picked.is_empty() && fx.last.is_some(),
+            "{key:?} picked nothing"
+        );
     }
     // Home sits on the first match; Down, Down, Page Down, Page Up, Up land
     // back on the second.
-    for key in [Key::ArrowDown, Key::ArrowDown, Key::PageDown, Key::PageUp, Key::ArrowUp] {
+    for key in [
+        Key::ArrowDown,
+        Key::ArrowDown,
+        Key::PageDown,
+        Key::PageUp,
+        Key::ArrowUp,
+    ] {
         h.key(key, &mut |ui| fx.show(ui));
     }
     h.key(Key::Enter, &mut |ui| fx.show(ui));
-    assert_eq!(fx.picked, vec!["System 001".to_owned()], "Enter picks the highlight");
+    assert_eq!(
+        fx.picked,
+        vec!["System 001".to_owned()],
+        "Enter picks the highlight"
+    );
     assert!(fx.last.is_none(), "closed after the pick");
 
     // Escape closes the list in one press (the field does not take it to
@@ -460,8 +476,9 @@ fn the_search_field_sits_inset_in_the_control_row() {
     let want = Rect::from_min_size(control().min, Vec2::new(320.0, control().height()))
         .shrink2(Vec2::new(FIELD_INSET, 2.0));
     assert!(
-        wells.iter().any(|r| (r.min - want.min).length() < 0.01
-            && (r.max - want.max).length() < 0.01),
+        wells
+            .iter()
+            .any(|r| (r.min - want.min).length() < 0.01 && (r.max - want.max).length() < 0.01),
         "want {want:?}, wells {wells:?}"
     );
 }

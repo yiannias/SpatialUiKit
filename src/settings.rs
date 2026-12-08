@@ -188,6 +188,10 @@ pub struct Field<A, Ctx> {
     /// Optional app-owned comparison with its factory default and reset
     /// action. `None` preserves the older, undecorated field behavior.
     pub changed_row: Option<ChangedRow<A, Ctx>>,
+    /// Whether a `Text` control holds what is typed as a draft and sends it
+    /// once, when the edit ends (see [`SettingsNode::commit_on_enter`]).
+    /// `false` for every existing caller: each keystroke still applies.
+    pub commit_text: bool,
 }
 
 /// The control kinds shown in the sketch: a toggle (AutoSave Enabled), a
@@ -274,6 +278,7 @@ impl<A, Ctx> Field<A, Ctx> {
             label_color: None,
             control,
             changed_row: None,
+            commit_text: false,
         }
     }
 
@@ -443,6 +448,22 @@ impl<A, Ctx> SettingsNode<A, Ctx> {
     pub fn nested(mut self) -> Self {
         if let SettingsNode::Field(f) = &mut self {
             f.nested = true;
+        }
+        self
+    }
+
+    /// Makes this `Text` row send its value once, when the edit is done,
+    /// instead of on every keystroke: Enter, Tab, or a click away sends it
+    /// (only if the text changed); Escape sends nothing and the old value
+    /// shows again. A click selects the whole value, and Backspace, Delete
+    /// and the arrow keys edit the draft. A value changed from elsewhere
+    /// shows as soon as the box is not focused, and a draft is dropped (never
+    /// sent late) when its window closes or its page changes. Non-text fields
+    /// are returned unchanged, and a text row without this keeps applying
+    /// each keystroke as before.
+    pub fn commit_on_enter(mut self) -> Self {
+        if let SettingsNode::Field(f) = &mut self {
+            f.commit_text = true;
         }
         self
     }
@@ -1343,6 +1364,13 @@ fn changed_mark_id(field_id: &'static str) -> egui::Id {
     egui::Id::unique(("spatial_ui_kit_settings_changed_mark", field_id))
 }
 
+/// The id of a commit-on-enter text box: the field's own id within the
+/// current ui scope, so it stays put across frames and layout changes, and
+/// two rows or two windows never share a draft.
+fn text_commit_id(ui: &egui::Ui, field_id: &'static str) -> egui::Id {
+    ui.make_persistent_id(("spatial_ui_kit_settings_text_commit", field_id))
+}
+
 /// The one mark for a setting changed from its default (Chris 2026-12-06,
 /// SDB design note 2026-12-06_settings-changed-mark, option A with reset
 /// variant 2). At rest a small highlight-coloured dot at `center` (see
@@ -1506,15 +1534,35 @@ fn render_field_row<A: Clone, Ctx>(
                             }
                         }
                         FieldControl::Text { value, on_change } => {
-                            let mut val = value(ctx);
-                            if ui
-                                .add(
-                                    crate::value_field::ValueField::singleline(&mut val)
-                                        .with(|e| e.desired_width(CONTROL_WIDGET_WIDTH)),
-                                )
-                                .changed()
-                            {
-                                actions.push(on_change(val));
+                            let current = value(ctx);
+                            if field.commit_text {
+                                let id = text_commit_id(ui, field.id);
+                                let (_, edit) = crate::value_field::draft_text(
+                                    ui,
+                                    id,
+                                    &current,
+                                    CONTROL_WIDGET_WIDTH,
+                                    None,
+                                    None,
+                                );
+                                if let crate::value_field::DraftEdit::Commit(text) = edit {
+                                    // Only text that differs from what the
+                                    // setting says now is worth an action.
+                                    if text != current {
+                                        actions.push(on_change(text));
+                                    }
+                                }
+                            } else {
+                                let mut val = current;
+                                if ui
+                                    .add(
+                                        crate::value_field::ValueField::singleline(&mut val)
+                                            .with(|e| e.desired_width(CONTROL_WIDGET_WIDTH)),
+                                    )
+                                    .changed()
+                                {
+                                    actions.push(on_change(val));
+                                }
                             }
                         }
                         FieldControl::Dropdown {
@@ -2254,3 +2302,6 @@ mod slider_row_tests;
 
 #[cfg(test)]
 mod changed_mark_tests;
+
+#[cfg(test)]
+mod text_commit_tests;
