@@ -8,6 +8,8 @@ struct Fx {
     frame: u32,
     text: String,
     field: Rect,
+    /// Where the text starts on screen, after the field's inner margin.
+    text_left: f32,
     /// The field's minimum height (egui's default when 0).
     height: f32,
 }
@@ -25,6 +27,7 @@ impl Fx {
             frame: 0,
             text: text.to_owned(),
             field: Rect::NOTHING,
+            text_left: 0.0,
             height,
         };
         fx.run(Vec::new());
@@ -37,6 +40,7 @@ impl Fx {
         let text = &mut self.text;
         let height = self.height;
         let mut field = Rect::NOTHING;
+        let mut text_left = 0.0;
         let mut out = self.ctx.run_ui(
             RawInput {
                 time: Some(self.frame as f64 * 0.05),
@@ -46,16 +50,19 @@ impl Fx {
             },
             |ui| {
                 let _ = ui.button("Before");
-                field = ui
-                    .add(ValueField::singleline(text).with(|e| {
+                let shown = ValueField::singleline(text)
+                    .with(|e| {
                         e.id(egui::Id::unique("field"))
                             .min_size(Vec2::new(0.0, height))
-                    }))
-                    .rect;
+                    })
+                    .show(ui);
+                field = shown.response.response.rect;
+                text_left = shown.galley_pos.x;
             },
         );
         out.textures_delta.clear();
         self.field = field;
+        self.text_left = text_left;
     }
 
     fn press(&mut self, at: Pos2, pressed: bool) {
@@ -362,13 +369,17 @@ fn a_drag_high_in_a_tall_field_selects_what_the_same_drag_on_the_line_does() {
         let mut fx = Fx::with_height("1200 mm", 40.0);
         fx.click(fx.inside(0.5));
         let y = y_of(fx.field);
-        let from = Pos2::new(fx.field.left() + 12.0, y);
+        // Measured from where the text starts, so the drag lands on the same
+        // characters whatever the field's inner margin is.
+        let left = fx.text_left;
+        let at = |dx: f32| Pos2::new(left + dx, y);
+        let from = at(8.0);
         fx.run(vec![Event::PointerMoved(from)]);
         fx.press(from, true);
-        for x in [16.0, 22.0, 28.0] {
-            fx.run(vec![Event::PointerMoved(Pos2::new(fx.field.left() + x, y))]);
+        for dx in [12.0, 18.0, 24.0] {
+            fx.run(vec![Event::PointerMoved(at(dx))]);
         }
-        fx.press(Pos2::new(fx.field.left() + 28.0, y), false);
+        fx.press(at(24.0), false);
         fx.run(Vec::new());
         fx.selection().expect("a selection")
     };
@@ -400,4 +411,74 @@ fn a_second_click_near_the_end_of_a_number_puts_the_caret_at_the_end() {
     let r = state.cursor.char_range().expect("a caret");
     let (a, b): (usize, usize) = (r.primary.index.into(), r.secondary.index.into());
     assert_eq!((a, b), (4, 4), "the caret after 100%");
+}
+
+/// The corner radius of the capsule the field is drawn in, in points.
+const CAPSULE_RADIUS: u8 = 9;
+
+/// Lays out a one-line field showing `text` in a capsule of [`CAPSULE_RADIUS`]
+/// at `ppp` and returns the field's rect and the text's left and right edges.
+fn laid_out(ppp: f32, text: &str, align: egui::Align2) -> (Rect, f32, f32) {
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(ppp);
+    ctx.global_style_mut(|style| {
+        let w = &mut style.visuals.widgets;
+        for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+            state.corner_radius = egui::CornerRadius::same(CAPSULE_RADIUS);
+        }
+    });
+    let id = egui::Id::unique("padded_field");
+    let mut value = text.to_owned();
+    let mut seen = (Rect::NOTHING, 0.0, 0.0);
+    for frame in 0..3 {
+        let _ = ctx
+            .run_ui(
+                RawInput {
+                    time: Some(frame as f64 * 0.05),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let out = ValueField::singleline(&mut value)
+                        .with(|e| e.id(id).desired_width(88.0).align(align))
+                        .show(ui);
+                    let text_rect = Rect::from_min_size(out.galley_pos, out.galley.rect.size());
+                    seen = (
+                        out.response.response.rect,
+                        text_rect.left(),
+                        text_rect.right(),
+                    );
+                },
+            )
+            .textures_delta
+            .clear();
+    }
+    seen
+}
+
+#[test]
+fn a_right_aligned_value_and_unit_clear_the_capsule_at_100_and_125_percent() {
+    let clear = CAPSULE_RADIUS as f32 + FIELD_EDGE_POINTS;
+    for ppp in [1.0, 1.25] {
+        let (field, _, text_right) = laid_out(ppp, "0.000 mm", egui::Align2::RIGHT_CENTER);
+        assert!(
+            field.right() - text_right >= clear - 0.01,
+            "at {ppp}x the text's right edge {text_right} sits {} from the field's {} edge; it needs {clear}",
+            field.right() - text_right,
+            field.right(),
+        );
+    }
+}
+
+#[test]
+fn a_left_aligned_value_clears_the_capsule_on_its_left_end_too() {
+    let clear = CAPSULE_RADIUS as f32 + FIELD_EDGE_POINTS;
+    for ppp in [1.0, 1.25] {
+        let (field, text_left, _) = laid_out(ppp, "1.000 mm", egui::Align2::LEFT_CENTER);
+        assert!(
+            text_left - field.left() >= clear - 0.01,
+            "at {ppp}x the text starts {} from the field's left edge; it needs {clear}",
+            text_left - field.left(),
+        );
+    }
 }

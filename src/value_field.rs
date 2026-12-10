@@ -17,7 +17,8 @@
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditOutput;
 use egui::{
-    Align, Align2, Id, PointerButton, Pos2, Response, Sense, TextBuffer, TextEdit, Ui, Widget,
+    Align, Align2, Id, Margin, PointerButton, Pos2, Response, Sense, TextBuffer, TextEdit, Ui,
+    Widget,
 };
 
 /// How far the pointer may move, in points, between pressing into an
@@ -61,14 +62,51 @@ impl<'t> ValueField<'t> {
         self
     }
 
-    /// Draws the field and returns egui's full output.
+    /// Draws the field and returns egui's full output. A one-line field keeps
+    /// its text clear of the capsule's rounded ends (see [`FIELD_EDGE_POINTS`]).
     pub fn show(self, ui: &mut Ui) -> TextEditOutput {
-        let mut output = self.edit.show(ui);
+        let edit = if self.singleline {
+            self.edit.margin(field_margin(ui))
+        } else {
+            self.edit
+        };
+        let mut output = edit.show(ui);
         if self.singleline {
             caret_by_x(ui, &mut output);
         }
         select_all_on_focus(ui, &mut output);
         output
+    }
+}
+
+/// Points from a one-line field's edge to its text, beyond the capsule's
+/// corner radius. A right-aligned value or unit ("0.000 mm") that sat flush
+/// against the rounded end had its "m" touching or crossing the curve (Chris,
+/// 2026-12-10, TASK-876).
+pub const FIELD_EDGE_POINTS: f32 = 4.0;
+
+/// The inner margin of a one-line field: the left and right sides clear the
+/// largest corner radius of any widget state by [`FIELD_EDGE_POINTS`]; the
+/// top and bottom keep the theme's button padding. egui's `TextEdit` lays its
+/// stroke inside the margin, so the text sits the full margin in from the
+/// field's outer edge.
+fn field_margin(ui: &Ui) -> Margin {
+    let w = &ui.visuals().widgets;
+    let radius = [&w.inactive, &w.hovered, &w.active, &w.open]
+        .iter()
+        .map(|v| {
+            let c = v.corner_radius;
+            c.nw.max(c.ne).max(c.sw).max(c.se)
+        })
+        .max()
+        .unwrap_or(0);
+    let side = (f32::from(radius) + FIELD_EDGE_POINTS)
+        .ceil()
+        .min(f32::from(i8::MAX)) as i8;
+    Margin {
+        left: side,
+        right: side,
+        ..Margin::from(ui.spacing().button_padding)
     }
 }
 
