@@ -422,6 +422,19 @@ fn position_stop_at(rect: egui::Rect, x: f32, positions: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Per-stop looks for [`position_switch_styled`] (the help level's tier fills
+/// and darker stop dots on the Light theme). The default keeps the switch's own
+/// colours, so [`position_switch`] is unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PositionLook<'a> {
+    /// One track fill per stop, in stop order, shown while the knob is on that
+    /// stop. A missing entry keeps the switch's own track.
+    pub fills: Option<&'a [egui::Color32]>,
+    /// The colour of the dots at the stops the knob is not on. `None` keeps the
+    /// switch's own edge colour.
+    pub stop_dot: Option<egui::Color32>,
+}
+
 /// Draws the switch centred vertically at `rect` and returns the newly chosen
 /// stop, when the user clicked another one or moved it with the arrow keys.
 /// `stops` has one entry per position; `current` indexes it; `glyph` is drawn
@@ -433,6 +446,27 @@ pub fn position_switch(
     current: usize,
     stops: &[PositionStop],
     glyph: PositionGlyph,
+) -> Option<usize> {
+    position_switch_styled(
+        ui,
+        rect,
+        id,
+        current,
+        stops,
+        glyph,
+        &PositionLook::default(),
+    )
+}
+
+/// [`position_switch`] with per-stop fills and stop dots; see [`PositionLook`].
+pub fn position_switch_styled(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    current: usize,
+    stops: &[PositionStop],
+    glyph: PositionGlyph,
+    look: &PositionLook<'_>,
 ) -> Option<usize> {
     let positions = stops.len();
     let scale = rect.height() / 22.0;
@@ -488,8 +522,13 @@ pub fn position_switch(
             visuals.strong_text_color(),
         ),
     };
+    let fill = look
+        .fills
+        .and_then(|fills| fills.get(shown).copied())
+        .unwrap_or(track);
+    let dot = look.stop_dot.unwrap_or(edge);
     let painter = ui.painter();
-    painter.rect_filled(rect, rect.height() / 2.0, track);
+    painter.rect_filled(rect, rect.height() / 2.0, fill);
     painter.rect_stroke(
         rect,
         rect.height() / 2.0,
@@ -520,7 +559,7 @@ pub fn position_switch(
                 );
             }
         } else {
-            painter.circle_filled(at, 2.0 * scale, edge);
+            painter.circle_filled(at, 2.0 * scale, dot);
         }
     }
     if response.has_focus() {
@@ -962,5 +1001,116 @@ mod position_switch_tests {
         assert!((POSITION_PILL_HEIGHT - 22.0 * 0.8).abs() < 1e-3);
         assert!((8.0 * POSITION_SCALE - 8.0 * 0.8).abs() < 1e-3);
         assert!((2.0 * POSITION_SCALE - 2.0 * 0.8).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod position_look_tests {
+    use super::*;
+
+    fn stops() -> [PositionStop; 3] {
+        [
+            PositionStop {
+                title: "Off",
+                detail: "",
+            },
+            PositionStop {
+                title: "Brief",
+                detail: "",
+            },
+            PositionStop {
+                title: "Guided",
+                detail: "",
+            },
+        ]
+    }
+
+    /// Draws the switch once and returns the shapes the frame painted.
+    fn painted(current: usize, look: PositionLook<'_>) -> Vec<egui::epaint::Shape> {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(120.0, 22.0));
+        let stops = stops();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 100.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = position_switch_styled(
+                    ui,
+                    rect,
+                    egui::Id::unique("help_switch"),
+                    current,
+                    &stops,
+                    PositionGlyph::None,
+                    &look,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        out.shapes.into_iter().map(|s| s.shape).collect()
+    }
+
+    fn rect_fills(shapes: &[egui::epaint::Shape]) -> Vec<egui::Color32> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::epaint::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn dot_fills(shapes: &[egui::epaint::Shape]) -> Vec<egui::Color32> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::epaint::Shape::Circle(c) if c.radius == 2.0 => Some(c.fill),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_track_takes_the_fill_of_the_stop_the_knob_is_on() {
+        let fills = [
+            egui::Color32::RED,
+            egui::Color32::GREEN,
+            egui::Color32::BLUE,
+        ];
+        let look = PositionLook {
+            fills: Some(&fills),
+            stop_dot: None,
+        };
+        let shapes = painted(1, look);
+        assert!(
+            rect_fills(&shapes).contains(&egui::Color32::GREEN),
+            "the track of stop 1 is its fill"
+        );
+        assert!(!rect_fills(&shapes).contains(&egui::Color32::RED));
+    }
+
+    #[test]
+    fn the_default_look_keeps_the_switch_own_track() {
+        let shapes = painted(0, PositionLook::default());
+        let fills = rect_fills(&shapes);
+        assert!(!fills.is_empty());
+        assert!(!fills.contains(&egui::Color32::RED));
+    }
+
+    #[test]
+    fn stop_dots_take_the_stop_dot_colour_and_the_knob_is_not_a_dot() {
+        let look = PositionLook {
+            fills: None,
+            stop_dot: Some(egui::Color32::BLACK),
+        };
+        let shapes = painted(0, look);
+        let dots = dot_fills(&shapes);
+        assert_eq!(dots.len(), 2, "two stops are not the knob's: {dots:?}");
+        assert!(dots.iter().all(|c| *c == egui::Color32::BLACK));
     }
 }
