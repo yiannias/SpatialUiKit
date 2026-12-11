@@ -214,7 +214,11 @@ const RULES: &[Rule] = &[
             concat!("Button::new(\"", "Apply\")"),
             concat!("Button::new(\"", "Close\")"),
         ],
-        allowed: &[],
+        allowed: &[(
+            "style_list.rs",
+            1,
+            "the shared footer's Close helper itself (`close_button`)",
+        )],
     },
 ];
 

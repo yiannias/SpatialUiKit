@@ -1322,6 +1322,14 @@ pub fn footer_buttons(
     })
 }
 
+/// The footer's Close on its own, for a window whose only footer action is
+/// Close (the Pattern Editor, which keeps Apply in the same row). A plain
+/// button of the footer's 120 x 34 size, drawn as the manager windows draw
+/// Close (SDB `manager_chrome::footer_bar`), so the two match.
+pub fn close_button(ui: &mut egui::Ui) -> egui::Response {
+    ui.add(egui::Button::new("Close").min_size(Vec2::new(120.0, 34.0)))
+}
+
 /// The label of the button that makes a copy of a list entry in the New / Edit /
 /// Copy / Delete rows. The menu entry and the [`ListEvent`] keep the name
 /// Duplicate; the button says Copy because "Duplicate" is too wide for the row.

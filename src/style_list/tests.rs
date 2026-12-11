@@ -901,3 +901,15 @@ fn the_three_view_switch_is_82_wide_and_picks_a_view() {
     h.click(segments[0].center(), &mut show);
     assert_eq!(*view.borrow(), ViewChoice::List);
 }
+
+#[test]
+fn the_footer_close_is_a_120_by_34_button() {
+    let mut harness = Harness::new();
+    let mut size = None;
+    for _ in 0..2 {
+        let _ = harness.frame(Vec::new(), &mut |ui| {
+            size = Some(close_button(ui).rect.size());
+        });
+    }
+    assert_eq!(size, Some(Vec2::new(120.0, 34.0)));
+}
