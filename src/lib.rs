@@ -31,6 +31,7 @@ pub mod popup;
 pub mod regional_time;
 pub mod reorder;
 pub mod ribbon;
+pub mod row_button;
 pub mod runtime_fonts;
 pub mod search;
 pub mod selection;
