@@ -614,14 +614,17 @@ impl ThemePalette {
                 background: ColorToken::new(DARK_SURFACE_BACKGROUND),
                 // 2026-11-09 (Chris's panel-theming pass): thinner, slightly lighter.
                 // 2026-11-10 (Chris): a translucent white hairline, so the
-                // edge's brightness follows what is behind the card, plus a
-                // tight dark rim just outside it. No directional highlight.
+                // edge's brightness follows what is behind the card. No
+                // directional highlight.
+                // 2026-12-12 (Chris, "yes, remove the dark rim"): the tight
+                // dark rim just outside it is gone, as Light already was. The
+                // rim tokens stay, so a saved theme can still set its own.
                 border_color: ColorToken::new(egui::Color32::from_rgba_unmultiplied(
                     255, 255, 255, 46,
                 )),
                 border_width: DimensionToken::new(1.0),
-                rim_color: ColorToken::new(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150)),
-                rim_width: DimensionToken::new(1.0),
+                rim_color: ColorToken::new(egui::Color32::TRANSPARENT),
+                rim_width: DimensionToken::new(0.0),
             },
             // Every value here is the dark-only literal it replaces, so dark
             // mode renders exactly as it did before these tokens existed:
@@ -761,6 +764,53 @@ mod theme_palette_tests {
         assert_eq!(loaded.border_width.px().unwrap(), 1.0);
     }
 
+    /// 2026-12-12 (Chris, "yes, remove the dark rim"): the Dark theme draws no
+    /// outer rim. The hairline border and the rim tokens stay as they are.
+    #[test]
+    fn the_dark_theme_has_no_outer_rim_and_keeps_its_hairline() {
+        let d = ThemePalette::dark();
+        assert_eq!(
+            d.surface.rim_color.color32().unwrap(),
+            egui::Color32::TRANSPARENT
+        );
+        assert_eq!(d.surface.rim_width.px().unwrap(), 0.0);
+        assert_eq!(
+            d.surface.border_color.color32().unwrap(),
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 46)
+        );
+        assert_eq!(d.surface.border_width.px().unwrap(), 1.0);
+    }
+
+    /// The rim tokens stay in the format: a saved theme that sets its own rim
+    /// keeps it, so the Themes editor's rim rows still work.
+    #[test]
+    fn a_saved_theme_that_sets_its_own_rim_keeps_it() {
+        let mut value = serde_json::to_value(ThemePalette::dark().surface).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.insert(
+            "rim_color".into(),
+            serde_json::to_value(ColorToken::new(egui::Color32::from_rgb(255, 0, 0))).unwrap(),
+        );
+        obj.insert(
+            "rim_width".into(),
+            serde_json::to_value(DimensionToken::new(2.0)).unwrap(),
+        );
+        let loaded: SurfaceTokens = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.rim_width.px().unwrap(), 2.0);
+        assert_eq!(
+            loaded.rim_color.color32().unwrap(),
+            egui::Color32::from_rgb(255, 0, 0)
+        );
+    }
+
+    /// The layout constants do not change with the rim: a rim-less look keeps
+    /// the cards where they were, so the visible gap is what the layout says.
+    #[test]
+    fn the_surface_gap_and_layout_rim_constants_are_unchanged() {
+        assert_eq!(SURFACE_GAP, 6.0);
+        assert_eq!(SURFACE_RIM, 1.0);
+    }
+
     /// 2026-11-26 (TASK-384): a theme file saved before the `interface`
     /// section existed still loads -- a Dark one with today's interface
     /// colours, a Light one with none (the platform look) -- and so equals the
@@ -836,17 +886,13 @@ mod theme_palette_tests {
     #[test]
     fn the_dark_palette_reproduces_the_literals_it_replaced() {
         let d = ThemePalette::dark();
-        // 2026-11-10 (Chris): the dark border is now a translucent white
-        // hairline (alpha 46, about 18%) plus a black alpha-150 outer rim.
+        // 2026-11-10 (Chris): the dark border is a translucent white
+        // hairline (alpha 46, about 18%). 2026-12-12: no outer rim.
         assert_eq!(
             d.surface.border_color.color32().unwrap(),
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 46)
         );
-        assert_eq!(
-            d.surface.rim_color.color32().unwrap(),
-            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150)
-        );
-        assert_eq!(d.surface.rim_width.px().unwrap(), 1.0);
+        assert_eq!(d.surface.rim_width.px().unwrap(), 0.0);
         // 2026-11-09: the surface hairline became 1.0px `#34353B` (was 1.7px
         // `#2B2C31`) in Chris's panel-theming pass.
         assert_eq!(d.surface.border_width.px().unwrap(), 1.0);

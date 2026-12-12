@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, usize)] = &[
     // The tokens' own built-in values: these files *are* the theme.
     ("interface_tokens.rs", 55), // InterfaceColors::DARK + ERROR_ROSE, ERROR_ROSE_ON_LIGHT, the help bubble's five (TASK-832)
-    ("theme.rs", 36), // Dark/Light palettes, ok/warning colours, section_label light grey
+    ("theme.rs", 35), // Dark/Light palettes, ok/warning colours, section_label light grey
     ("tokens.rs", 1), // hex parsing builds the colour
     // Light-theme values. Light is the platform look and has no interface
     // tokens yet (TASK-384 leaves that to the theming workshop).
