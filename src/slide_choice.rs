@@ -28,9 +28,29 @@ fn readable(fill: Color32, a: Color32, b: Color32) -> Color32 {
 }
 
 /// Draws the choice with `levels` in order, weakest first; `current` indexes
-/// them. A click picks a word; with the focus on it, Left and Right step. The
-/// response is `changed()` on the frame the level changed.
+/// them. The track takes the theme's highlight as its tint; the built-in Light
+/// theme has none, so it takes the title bar's mint (`InterfaceColors::DARK`
+/// highlight), as the Help switch does. A click picks a word; with the focus
+/// on it, Left and Right step. The response is `changed()` on the frame the
+/// level changed.
 pub fn slide_choice(ui: &mut Ui, id: egui::Id, current: &mut usize, levels: &[&str]) -> Response {
+    let tint = match crate::interface_tokens::theme_colors(ui) {
+        Some(colors) => colors.highlight,
+        None => crate::interface_tokens::InterfaceColors::DARK.highlight,
+    };
+    slide_choice_tinted(ui, id, current, levels, tint)
+}
+
+/// [`slide_choice`] with its own `tint` for the track, for an app with a
+/// highlight of its own. The words keep at least 4.5 to 1 against what is
+/// under them.
+pub fn slide_choice_tinted(
+    ui: &mut Ui,
+    id: egui::Id,
+    current: &mut usize,
+    levels: &[&str],
+    tint: Color32,
+) -> Response {
     let zoom = crate::window_zoom::current(ui);
     let font = crate::spacing::row_text_font(ui);
     let height = crate::spacing::row_control_height(ui, &font);
@@ -98,13 +118,9 @@ pub fn slide_choice(ui: &mut Ui, id: egui::Id, current: &mut usize, levels: &[&s
     }
 
     let visuals = ui.visuals();
-    let (track, tint, thumb) = match crate::interface_tokens::theme_colors(ui) {
-        Some(c) => (c.switch_off_track, c.highlight, c.switch_knob),
-        None => (
-            visuals.widgets.inactive.bg_fill,
-            visuals.selection.bg_fill,
-            visuals.extreme_bg_color,
-        ),
+    let (track, thumb) = match crate::interface_tokens::theme_colors(ui) {
+        Some(c) => (c.switch_off_track, c.switch_knob),
+        None => (visuals.widgets.inactive.bg_fill, visuals.extreme_bg_color),
     };
     // The words take whichever of the theme's dark and light reads better on
     // what is under them: the track's tint runs from one to the other.
@@ -237,6 +253,58 @@ mod tests {
         let tint = crate::interface_tokens::InterfaceColors::DARK.highlight;
         let far = |c: &Color32| (i32::from(tint.g()) - i32::from(c.g())).abs();
         assert!(far(&fills[0]) > far(&fills[1]) && far(&fills[1]) > far(&fills[2]));
+    }
+
+    /// Every word keeps at least 4.5 to 1 against what is under it, at every
+    /// level, in Dark and in Light (the built-in Light theme has no theme
+    /// colours, so it takes the mint tint).
+    #[test]
+    fn every_word_keeps_4_5_to_1_in_dark_and_light() {
+        for dark in [true, false] {
+            for level in 0..LEVELS.len() {
+                let ctx = egui::Context::default();
+                if !dark {
+                    ctx.set_visuals(egui::Visuals::light());
+                }
+                let mut current = level;
+                let out = crate::layout_output(ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        slide_choice(ui, egui::Id::unique("contrast"), &mut current, &LEVELS);
+                    },
+                ));
+                let track = out.shapes.iter().find_map(|s| match &s.shape {
+                    Shape::Rect(r) => Some(r.fill),
+                    _ => None,
+                });
+                let thumb = out.shapes.iter().filter_map(|s| match &s.shape {
+                    Shape::Rect(r) => Some(r.fill),
+                    _ => None,
+                });
+                let thumb = thumb.clone().nth(1).expect("the thumb is painted");
+                let track = track.expect("the track is painted");
+                let words: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        Shape::Text(t) => Some(t.fallback_color),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(words.len(), LEVELS.len());
+                for (index, ink) in words.iter().enumerate() {
+                    let under = if index == level { thumb } else { track };
+                    let ratio = crate::os_style::contrast_ratio(*ink, under);
+                    assert!(
+                        ratio >= 4.5,
+                        "dark {dark}, level {level}, word {index}: {ratio:.2} to 1"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

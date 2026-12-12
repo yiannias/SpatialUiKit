@@ -1,6 +1,6 @@
 """Draws the one-look pictures from the dumps of the ignored kit test
 `pictures::tests::dump_one_look_pictures` (see `src/pictures/tests.rs`). One sheet per scene:
-Graphite, Dark and Light across, 100% over 125%.
+Graphite, Dark and Light across; 100% pixels per point, 125%, then 150% text.
 
 Run: python -I <this file> <dump-dir> <out-dir> <date>
 """
@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 
 THEMES = ("graphite", "dark", "light")
-SCALES = (100, 125)
+SCALES = ("100", "125", "text150")
 
 
 def rasterize(tri_path, atlas_path):

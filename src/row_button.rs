@@ -6,8 +6,17 @@
 
 use egui::{Color32, Response, Sense, Ui, Vec2};
 
-/// Padding between the button's edge and its label, per side, in points.
-pub const ROW_BUTTON_SIDE_PAD: f32 = 10.0;
+/// Padding between the button's edge and its label, per side, in points at
+/// 100% text. It scales with the text (see [`side_pad`]).
+pub const ROW_BUTTON_SIDE_PAD: f32 = 12.0;
+
+/// The corner radius of a row button at 100% text, in points.
+pub const ROW_BUTTON_RADIUS: f32 = 5.0;
+
+/// The side padding at `ui`'s text scale.
+fn side_pad(ui: &Ui) -> f32 {
+    ROW_BUTTON_SIDE_PAD * crate::theme::current_text_scale(ui)
+}
 
 /// The button's size for `label`: the shared row height, and the label's width
 /// plus the padding on both sides (never narrower than that).
@@ -19,7 +28,7 @@ pub fn row_button_size(ui: &Ui, label: &str) -> Vec2 {
         .size()
         .x;
     Vec2::new(
-        text_w + 2.0 * ROW_BUTTON_SIDE_PAD,
+        text_w + 2.0 * side_pad(ui),
         crate::spacing::row_control_height(ui, &font),
     )
 }
@@ -45,14 +54,10 @@ pub fn row_button(ui: &mut Ui, label: &str) -> Response {
         } else {
             &visuals.widgets.inactive
         };
-        let radius = state.corner_radius;
-        ui.painter().rect(
-            rect,
-            radius,
-            state.weak_bg_fill,
-            egui::Stroke::new(1.0, crate::sketch::control_line(ui)),
-            egui::StrokeKind::Inside,
+        let radius = egui::CornerRadius::same(
+            (ROW_BUTTON_RADIUS * crate::theme::current_text_scale(ui)).round() as u8,
         );
+        ui.painter().rect_filled(rect, radius, state.weak_bg_fill);
         let ink = if ui.is_enabled() {
             state.fg_stroke.color
         } else {
@@ -66,6 +71,13 @@ pub fn row_button(ui: &mut Ui, label: &str) -> Response {
         let top = crate::text_centre::line_top_for_lowercase_middle(ui, &font, rect.center().y);
         let left = rect.center().x - galley.size().x / 2.0;
         ui.painter().galley(egui::pos2(left, top), galley, ink);
+        // The 1 point outline is painted last, so the label never covers it.
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(1.0, crate::sketch::control_line(ui)),
+            egui::StrokeKind::Inside,
+        );
     }
     response
 }
@@ -127,6 +139,7 @@ mod tests {
             "the label keeps its padding each side"
         );
         assert!(ROW_BUTTON_SIDE_PAD >= 10.0);
+        assert_eq!(ROW_BUTTON_SIDE_PAD, 12.0);
     }
 
     #[test]
@@ -275,6 +288,68 @@ mod text_scale_tests {
     fn the_row_controls_clip_nothing_at_150_percent() {
         for rect in row(1.5) {
             assert!(rect.width() > 0.0 && rect.height() > 0.0, "{rect:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod scale_tests {
+    //! The painted row button at 100% and 150% text: the label keeps 12 and 18
+    //! points of padding each side, the corner scales (5 at 100%), and the
+    //! outline is the last shape painted.
+    use super::*;
+    use egui::epaint::{RectShape, Shape};
+    use egui::{Pos2, RawInput, Rect};
+
+    fn painted(pct: u16) -> (Rect, Vec<egui::epaint::ClippedShape>) {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(pct));
+        let mut rect = Rect::NOTHING;
+        let mut shapes = Vec::new();
+        for frame in 0..3 {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    time: Some(frame as f64 * 0.05),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    rect = row_button(ui, "Apply").rect;
+                },
+            );
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        (rect, shapes)
+    }
+
+    #[test]
+    fn the_row_button_pads_and_rounds_with_the_text_scale() {
+        for (pct, pad, radius) in [(100_u16, 12.0_f32, 5_u8), (150, 18.0, 8)] {
+            let (rect, shapes) = painted(pct);
+            let label_left = shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    Shape::Text(t) => Some(t.pos.x),
+                    _ => None,
+                })
+                .expect("the label is painted");
+            assert!(
+                (label_left - rect.left() - pad).abs() < 0.01,
+                "at {pct}%: the label starts {} in, expected {pad}",
+                label_left - rect.left()
+            );
+            let last = match shapes.last().map(|c| &c.shape) {
+                Some(Shape::Rect(r)) => r.clone(),
+                _ => panic!("at {pct}%: the outline is not the last shape"),
+            };
+            let RectShape {
+                stroke,
+                corner_radius,
+                ..
+            } = last;
+            assert_eq!(stroke.width, 1.0, "at {pct}%: the outline is 1 point");
+            assert_eq!(corner_radius.nw, radius, "at {pct}%: the corner radius");
         }
     }
 }

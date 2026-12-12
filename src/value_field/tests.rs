@@ -458,7 +458,9 @@ fn laid_out(ppp: f32, text: &str, align: egui::Align2) -> (Rect, f32, f32) {
 
 #[test]
 fn a_right_aligned_value_and_unit_clear_the_capsule_at_100_and_125_percent() {
-    let clear = CAPSULE_RADIUS as f32 + FIELD_EDGE_POINTS;
+    // The box is now `FIELD_RADIUS` (5) with its text `FIELD_EDGE_POINTS` (8) in;
+    // the text clears the rounded end by the inset alone (Chris measure, 2026-12-12).
+    let clear = FIELD_EDGE_POINTS;
     for ppp in [1.0, 1.25] {
         let (field, _, text_right) = laid_out(ppp, "0.000 mm", egui::Align2::RIGHT_CENTER);
         assert!(
@@ -472,7 +474,9 @@ fn a_right_aligned_value_and_unit_clear_the_capsule_at_100_and_125_percent() {
 
 #[test]
 fn a_left_aligned_value_clears_the_capsule_on_its_left_end_too() {
-    let clear = CAPSULE_RADIUS as f32 + FIELD_EDGE_POINTS;
+    // The box is now `FIELD_RADIUS` (5) with its text `FIELD_EDGE_POINTS` (8) in;
+    // the text clears the rounded end by the inset alone (Chris measure, 2026-12-12).
+    let clear = FIELD_EDGE_POINTS;
     for ppp in [1.0, 1.25] {
         let (field, text_left, _) = laid_out(ppp, "1.000 mm", egui::Align2::LEFT_CENTER);
         assert!(

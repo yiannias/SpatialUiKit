@@ -4,15 +4,24 @@
 
 use egui::{Color32, CornerRadius, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-/// The swatch's size, in points.
+/// The swatch's size at 100% text, in points: 34 x 22.
 pub const SWATCH_SIZE: Vec2 = Vec2::new(34.0, 22.0);
-/// The swatch's corner radius, in points.
+/// The swatch's corner radius at 100% text, in points.
 pub const SWATCH_RADIUS: u8 = 5;
+
+/// The swatch's size for `ui`: the row control height, and the width that
+/// keeps the 34 : 22 proportion, so it grows with the Text Size setting.
+pub fn swatch_size(ui: &Ui) -> Vec2 {
+    let font = crate::spacing::row_text_font(ui);
+    let height = crate::spacing::row_control_height(ui, &font);
+    Vec2::new(height * SWATCH_SIZE.x / SWATCH_SIZE.y, height)
+}
 
 /// A clickable swatch filled with `color`, outlined in the control line.
 pub fn color_swatch(ui: &mut Ui, color: Color32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(SWATCH_SIZE, Sense::click());
-    let radius = CornerRadius::same(SWATCH_RADIUS);
+    let (rect, response) = ui.allocate_exact_size(swatch_size(ui), Sense::click());
+    let scale = rect.height() / SWATCH_SIZE.y;
+    let radius = CornerRadius::same((f32::from(SWATCH_RADIUS) * scale).round() as u8);
     ui.painter().rect_filled(rect, radius, color);
     ui.painter().rect_stroke(
         rect,
@@ -43,15 +52,26 @@ mod tests {
         assert_eq!(rect.corner_radius, CornerRadius::same(SWATCH_RADIUS));
     }
 
-    /// A swatch is the fixed 34 x 22 size, whatever its colour.
+    /// A swatch is 34 x 22 at 100% text, and grows with the text at 150%
+    /// keeping its proportion.
     #[test]
-    fn the_swatch_has_the_fixed_size() {
-        let ctx = egui::Context::default();
-        let mut size = Vec2::ZERO;
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            size = color_swatch(ui, Color32::BLACK).rect.size();
-        })
-        .drop_without_applying_deltas();
-        assert_eq!(size, SWATCH_SIZE);
+    fn the_swatch_has_the_measured_size_and_grows_with_text() {
+        let measure = |scale: u16| {
+            let ctx = egui::Context::default();
+            crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(scale));
+            let mut size = Vec2::ZERO;
+            for _ in 0..2 {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    size = color_swatch(ui, Color32::BLACK).rect.size();
+                })
+                .drop_without_applying_deltas();
+            }
+            size
+        };
+        let base = measure(100);
+        assert_eq!(base, SWATCH_SIZE);
+        let big = measure(150);
+        assert!(big.y > base.y, "{base:?} to {big:?}");
+        assert!((big.x / big.y - 34.0 / 22.0).abs() < 0.01);
     }
 }

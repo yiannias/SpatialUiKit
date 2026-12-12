@@ -38,6 +38,7 @@ pub struct ValueField<'t> {
     edit: TextEdit<'t>,
     singleline: bool,
     bare: bool,
+    digits: bool,
 }
 
 /// The height of every one-line field: the one box the app's fields and
@@ -55,6 +56,7 @@ impl<'t> ValueField<'t> {
             edit: TextEdit::singleline(text).align(Align2::LEFT_CENTER),
             singleline: true,
             bare: false,
+            digits: false,
         }
     }
 
@@ -66,12 +68,21 @@ impl<'t> ValueField<'t> {
         self
     }
 
+    /// The text sits by the middle of its digits, not its lowercase letters
+    /// (a number field's rule, see `text_centre::digit_shift`). The shift is
+    /// fractional, so it lands within half a physical pixel at any scale.
+    pub(crate) fn digits(mut self, digits: bool) -> Self {
+        self.digits = digits;
+        self
+    }
+
     /// A multi-line field.
     pub fn multiline(text: &'t mut dyn TextBuffer) -> Self {
         Self {
             edit: TextEdit::multiline(text),
             singleline: false,
             bare: false,
+            digits: false,
         }
     }
 
@@ -110,11 +121,42 @@ impl<'t> ValueField<'t> {
         let height = crate::spacing::row_control_height(ui, &font);
         let edit = self.edit.min_size(egui::vec2(0.0, height)).frame(
             egui::Frame::new()
-                .inner_margin(field_margin(ui))
+                .inner_margin(field_margin_for(ui, self.digits))
                 .corner_radius(egui::CornerRadius::same(radius)),
         );
-        let mut output = edit.show(ui);
-        let rect = output.response.response.rect;
+        let (mut output, rect) = if self.digits {
+            // The field's margins are whole points, so the digits' fractional
+            // shift moves the edit's own area instead: the edit is laid out
+            // from the cursor, moved down by the shift, and the box (painted
+            // below) stays where the cursor was.
+            let shift = crate::text_centre::digit_shift(ui, &font);
+            let outer = ui.cursor();
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(outer.translate(egui::vec2(0.0, shift)))
+                    .layout(ui.layout().clone()),
+            );
+            let mut output = edit.show(&mut child);
+            let rect = output
+                .response
+                .response
+                .rect
+                .translate(egui::vec2(0.0, -shift));
+            // The response is the painted box, not the lowered edit area, so
+            // callers (hover, drag overlay) see the box the user sees.
+            output.response.response.rect = rect;
+            output.response.response.interact_rect = output
+                .response
+                .response
+                .interact_rect
+                .translate(egui::vec2(0.0, -shift));
+            ui.advance_cursor_after_rect(rect);
+            (output, rect)
+        } else {
+            let output = edit.show(ui);
+            let rect = output.response.response.rect;
+            (output, rect)
+        };
         ui.painter().set(
             fill_at,
             egui::Shape::rect_filled(rect, radius, crate::sketch::field_fill(ui)),
@@ -131,44 +173,39 @@ impl<'t> ValueField<'t> {
     }
 }
 
-/// Points from a one-line field's edge to its text, beyond the capsule's
-/// corner radius. A right-aligned value or unit ("0.000 mm") that sat flush
-/// against the rounded end had its "m" touching or crossing the curve (Chris,
-/// 2026-12-10, TASK-876).
-pub const FIELD_EDGE_POINTS: f32 = 4.0;
+/// Points from a one-line field's edge to its text at 100% text. It is past
+/// the box's corner radius, so a right-aligned value or unit ("0.000 mm") does
+/// not touch the rounded end (Chris, 2026-12-10, TASK-876). It scales with the
+/// text (see [`field_edge`]).
+pub const FIELD_EDGE_POINTS: f32 = 8.0;
 
-/// The corner radius of a one-line field's box: the largest the widgets use,
-/// so the box rounds like the rest of the kit's chrome.
+/// The corner radius of a one-line field's box at 100% text, in points.
+pub const FIELD_RADIUS: f32 = 5.0;
+
+/// The corner radius of a one-line field's box at the current text scale.
 fn field_radius(ui: &Ui) -> u8 {
-    let w = &ui.visuals().widgets;
-    [&w.inactive, &w.hovered, &w.active, &w.open]
-        .iter()
-        .map(|v| {
-            let c = v.corner_radius;
-            c.nw.max(c.ne).max(c.sw).max(c.se)
-        })
-        .max()
-        .unwrap_or(0)
+    (FIELD_RADIUS * crate::theme::current_text_scale(ui)).round() as u8
 }
 
-/// The inner margin of a one-line field: the left and right sides clear the
-/// largest corner radius of any widget state by [`FIELD_EDGE_POINTS`]; the
-/// top and bottom keep the theme's button padding. egui's `TextEdit` lays its
-/// stroke inside the margin, so the text sits the full margin in from the
-/// field's outer edge.
+/// The text's inset from a one-line field's side, at the current text scale.
+fn field_edge(ui: &Ui) -> i8 {
+    (FIELD_EDGE_POINTS * crate::theme::current_text_scale(ui))
+        .round()
+        .min(f32::from(i8::MAX)) as i8
+}
+
+/// The inner margin of a one-line field: the left and right sides are
+/// [`field_edge`] in from the outer edge; the top and bottom keep the theme's
+/// button padding. egui's `TextEdit` lays its stroke inside the margin, so the
+/// text sits the full margin in from the field's outer edge.
 fn field_margin(ui: &Ui) -> Margin {
-    let w = &ui.visuals().widgets;
-    let radius = [&w.inactive, &w.hovered, &w.active, &w.open]
-        .iter()
-        .map(|v| {
-            let c = v.corner_radius;
-            c.nw.max(c.ne).max(c.sw).max(c.se)
-        })
-        .max()
-        .unwrap_or(0);
-    let side = (f32::from(radius) + FIELD_EDGE_POINTS)
-        .ceil()
-        .min(f32::from(i8::MAX)) as i8;
+    field_margin_for(ui, false)
+}
+
+/// [`field_margin`] for a field whose text is `digits` (the top and bottom
+/// stay even: the digit shift is applied to the field's area instead).
+fn field_margin_for(ui: &Ui, digits: bool) -> Margin {
+    let side = field_edge(ui);
     // The text sits by its lowercase middle (see `text_centre`): the top
     // margin grows and the bottom one shrinks by the same whole-point shift,
     // so the frame keeps its height and only the text moves.
@@ -177,7 +214,11 @@ fn field_margin(ui: &Ui) -> Margin {
         .override_font_id
         .clone()
         .unwrap_or_else(|| crate::spacing::row_text_font(ui));
-    let shift = crate::text_centre::lowercase_shift(ui, &font).round() as i8;
+    let shift = if digits {
+        0
+    } else {
+        crate::text_centre::lowercase_shift(ui, &font).round() as i8
+    };
     let padding = Margin::from(ui.spacing().button_padding);
     Margin {
         left: side,
@@ -374,6 +415,19 @@ pub(crate) fn draft_text(
     align: Option<Align2>,
     hint: Option<&str>,
 ) -> (Response, DraftEdit) {
+    draft_text_with(ui, id, shown, width, align, hint, false)
+}
+
+/// [`draft_text`] for a box whose text is `digits` (a number field).
+pub(crate) fn draft_text_with(
+    ui: &mut Ui,
+    id: Id,
+    shown: &str,
+    width: f32,
+    align: Option<Align2>,
+    hint: Option<&str>,
+    digits: bool,
+) -> (Response, DraftEdit) {
     let draft_key = Id::unique(("spatial_ui_kit_value_field_draft", id));
     let pass = ui.ctx().cumulative_pass_nr();
     let stored: Option<Editing> = ui.data(|d| d.get_temp(draft_key));
@@ -388,7 +442,7 @@ pub(crate) fn draft_text(
         Some(held) => (held.text.clone(), held.original.clone(), held.touched),
         None => (shown.to_owned(), shown.to_owned(), false),
     };
-    let mut response = ui.add(ValueField::singleline(&mut text).with(|e| {
+    let mut response = ui.add(ValueField::singleline(&mut text).digits(digits).with(|e| {
         let e = e.id(id).desired_width(width);
         let e = match align {
             Some(align) => e.align(align),
@@ -484,6 +538,9 @@ struct Scrub {
     last: f64,
 }
 
+/// A number field's width at 100% text, in points.
+pub const NUMBER_FIELD_WIDTH: f32 = 90.0;
+
 /// A typed number box: a [`ValueField`] that holds what is typed while it has
 /// focus and commits only on Enter, Tab, or a click away, so a value the
 /// app applies at once (Interface Scale re-zooms the window) is never applied
@@ -516,7 +573,7 @@ pub struct NumberField<'a> {
     trim_decimals: bool,
     prefix: &'a str,
     suffix: &'a str,
-    width: f32,
+    width: Option<f32>,
     id: Option<Id>,
     align: Align,
     drag: Option<f64>,
@@ -536,7 +593,7 @@ impl<'a> NumberField<'a> {
             trim_decimals: false,
             prefix: "",
             suffix: "",
-            width: 56.0,
+            width: None,
             id: None,
             align: Align::RIGHT,
             drag: None,
@@ -577,9 +634,10 @@ impl<'a> NumberField<'a> {
         self
     }
 
-    /// The box's width (default 56).
+    /// The box's width. Default: 90 points at 100% text, scaled by the text
+    /// scale. An explicit width is used as given.
     pub fn width(mut self, width: f32) -> Self {
-        self.width = width;
+        self.width = Some(width);
         self
     }
 
@@ -695,13 +753,17 @@ impl<'a> NumberField<'a> {
         let id = self.id.unwrap_or_else(|| ui.next_auto_id());
         let scrub_key = Id::unique(("spatial_ui_kit_number_scrub", id));
         let shown = self.format(*self.value);
-        let (mut response, draft) = draft_text(
+        let width = self
+            .width
+            .unwrap_or(NUMBER_FIELD_WIDTH * crate::theme::current_text_scale(ui));
+        let (mut response, draft) = draft_text_with(
             ui,
             id,
             &shown,
-            self.width,
+            width,
             Some(Align2([self.align, Align::Center])),
             self.hint.as_deref(),
+            true,
         );
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let mut edit = NumberEdit::None;
@@ -793,6 +855,10 @@ impl<'a> NumberField<'a> {
     }
 }
 
+#[cfg(test)]
+mod box_tests;
+#[cfg(test)]
+mod digit_tests;
 #[cfg(test)]
 mod draft_tests;
 #[cfg(test)]

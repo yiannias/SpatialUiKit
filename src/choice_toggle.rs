@@ -11,8 +11,14 @@ use egui::{
 
 /// Padding between the track edge and the segments, in points.
 const INNER_PAD: f32 = 2.0;
-/// Horizontal text padding inside one segment, per side, in points.
+/// Horizontal text padding inside one segment, per side, in points at 100%
+/// text. It scales with the text (see [`seg_pad`]).
 const SEGMENT_PAD: f32 = 10.0;
+
+/// The segment's text padding per side at `ui`'s text scale.
+fn seg_pad(ui: &Ui) -> f32 {
+    SEGMENT_PAD * crate::theme::current_text_scale(ui)
+}
 
 /// How `count` equal segments are split into rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,12 +160,12 @@ impl<'a, 'o, T: PartialEq + Clone> ChoiceToggle<'a, 'o, T> {
         if self.fit_labels {
             label_ws
                 .iter()
-                .map(|w| w + 2.0 * SEGMENT_PAD)
+                .map(|w| w + 2.0 * seg_pad(ui))
                 .fold(0.0_f32, |x, w| x + w)
                 + 2.0 * INNER_PAD
         } else {
             let widest = label_ws.iter().copied().fold(0.0_f32, f32::max);
-            (widest + 2.0 * SEGMENT_PAD) * self.options.len() as f32 + 2.0 * INNER_PAD
+            (widest + 2.0 * seg_pad(ui)) * self.options.len() as f32 + 2.0 * INNER_PAD
         }
     }
 
@@ -231,7 +237,7 @@ fn show<T: PartialEq + Clone>(
 
     // Each segment's rect, relative to the track's inner top-left corner.
     let (track_w, track_h, local): (f32, f32, Vec<Rect>) = if fit_labels {
-        let widths: Vec<f32> = label_ws.iter().map(|w| w + 2.0 * SEGMENT_PAD).collect();
+        let widths: Vec<f32> = label_ws.iter().map(|w| w + 2.0 * seg_pad(ui)).collect();
         let usable = if available.is_finite() {
             (available - 2.0 * INNER_PAD).max(0.0)
         } else {
@@ -252,7 +258,7 @@ fn show<T: PartialEq + Clone>(
         )
     } else {
         let widest = label_ws.iter().copied().fold(0.0_f32, f32::max);
-        let segment_w = widest + 2.0 * SEGMENT_PAD;
+        let segment_w = widest + 2.0 * seg_pad(ui);
         let natural = segment_w * options.len() as f32 + 2.0 * INNER_PAD;
         let track_w = if available.is_finite() {
             natural.min(available)
@@ -303,11 +309,14 @@ fn show<T: PartialEq + Clone>(
             chosen = Some(value.clone());
         }
         if selected {
+            // The picked part sits 1 point inside the frame (the segments are
+            // INNER_PAD, 2, in), so it grows out by 1 on every side.
+            let chip = rect.expand(1.0);
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(4), fade(chip_fill));
+                .rect_filled(chip, CornerRadius::same(4), fade(chip_fill));
             if chip_stroke.width > 0.0 {
                 ui.painter().rect_stroke(
-                    rect,
+                    chip,
                     CornerRadius::same(4),
                     chip_stroke,
                     StrokeKind::Inside,
@@ -452,14 +461,11 @@ pub fn icon_choice_toggle<T: PartialEq + Clone>(
             chosen = Some(option.value.clone());
         }
         if selected {
-            painter.rect_filled(seg_rect, chip_radius, fade(colors.chip));
+            // One point inside the frame, as in the word form.
+            let chip = seg_rect.expand(1.0);
+            painter.rect_filled(chip, chip_radius, fade(colors.chip));
             if colors.chip_stroke.width > 0.0 {
-                painter.rect_stroke(
-                    seg_rect,
-                    chip_radius,
-                    colors.chip_stroke,
-                    StrokeKind::Inside,
-                );
+                painter.rect_stroke(chip, chip_radius, colors.chip_stroke, StrokeKind::Inside);
             }
         }
         let ink = if selected {
@@ -502,13 +508,20 @@ pub fn icon_choice_toggle<T: PartialEq + Clone>(
 
 #[cfg(test)]
 mod tests {
+    /// A context at the app's Body size (100% text), not egui's own default.
+    fn test_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        ctx
+    }
+
     use super::*;
 
     /// Words or icons, the control wears the number field's 1 point line, and
     /// nothing is painted over it (Chris, 2026-12-12).
     #[test]
     fn both_forms_paint_one_frame_around_the_whole_control_last() {
-        let ctx = egui::Context::default();
+        let ctx = test_ctx();
         let blank = |_: &egui::Painter, _: Rect, _: Color32| {};
         for icons in [false, true] {
             let mut rect = Rect::NOTHING;
@@ -542,7 +555,7 @@ mod tests {
 
     #[test]
     fn selected_segment_uses_the_theme_accent_fill() {
-        let ctx = egui::Context::default();
+        let ctx = test_ctx();
         ctx.set_visuals(egui::Visuals::dark());
         let expected = crate::interface_tokens::InterfaceColors::DARK.pill_active;
         let mut value = 1u8;
@@ -601,7 +614,7 @@ mod tests {
 
     /// Every shape a choice toggle paints, as text, in a column `width` wide.
     fn record_at(width: f32, labels: &[&str], fit: bool, dark: bool) -> (Vec<String>, Rect) {
-        let ctx = egui::Context::default();
+        let ctx = test_ctx();
         ctx.set_visuals(if dark {
             egui::Visuals::dark()
         } else {
@@ -709,7 +722,7 @@ mod tests {
         let options = [(0u8, "On paper"), (1u8, "Real size"), (2u8, "Calligraphy")];
         for zoom in [1.0, 1.25] {
             for fit in [false, true] {
-                let ctx = egui::Context::default();
+                let ctx = test_ctx();
                 ctx.set_zoom_factor(zoom);
                 let mut value = 0u8;
                 let (mut predicted, mut painted, mut row_h) = (0.0, Rect::NOTHING, 0.0);
@@ -735,7 +748,7 @@ mod tests {
     /// Hovers segment `hover` (of three, the third without a hint) for a
     /// second and returns every text painted in the tooltip layer.
     fn tooltip_texts(hints: &[&str], hover: usize) -> Vec<String> {
-        let ctx = egui::Context::default();
+        let ctx = test_ctx();
         ctx.set_visuals(egui::Visuals::dark());
         let options = [(0u8, "Ortho"), (1u8, "Polar"), (2u8, "Free")];
         let mut value = 0u8;
@@ -862,7 +875,7 @@ mod tests {
 
     #[test]
     fn a_click_on_another_segment_changes_the_value() {
-        let ctx = egui::Context::default();
+        let ctx = test_ctx();
         let mut value = 0u8;
         // Learn the layout, then click the middle of the track: the second segment.
         let probe = frame(&ctx, &mut value, vec![]);
@@ -896,7 +909,7 @@ mod tests {
         assert!((segments[0].width() - 32.5).abs() < 1e-3);
         assert!((segments[1].right() - (rect.right() - 2.5)).abs() < 1e-3);
 
-        let ctx = egui::Context::default();
+        let ctx = test_ctx();
         ctx.set_visuals(egui::Visuals::dark());
         let mut value = 0u8;
         let run = |value: &mut u8, events: Vec<egui::Event>| {
@@ -941,7 +954,11 @@ mod tests {
             (changed, chip)
         };
         let (_, chip) = run(&mut value, vec![]);
-        assert_eq!(chip, Some(segments[0]));
+        assert_eq!(
+            chip,
+            Some(segments[0].expand(1.0)),
+            "the picked part sits 1 point inside the frame"
+        );
         let at = segments[1].center();
         run(&mut value, vec![egui::Event::PointerMoved(at)]);
         let mut changed = false;
@@ -958,6 +975,6 @@ mod tests {
             .0;
         }
         assert!(changed && value == 1);
-        assert_eq!(run(&mut value, vec![]).1, Some(segments[1]));
+        assert_eq!(run(&mut value, vec![]).1, Some(segments[1].expand(1.0)));
     }
 }

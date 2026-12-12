@@ -11,6 +11,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
         ctx.set_pixels_per_point(1.0);
         Self { ctx, frame: 0 }
     }
@@ -155,7 +156,7 @@ fn the_chosen_icon_sits_on_the_blue_chip_in_the_choice_toggle_look() {
     let dark = crate::interface_tokens::InterfaceColors::DARK;
     let chip_under = |out: &egui::FullOutput, rect: Rect| {
         out.shapes.iter().any(|c| {
-            matches!(&c.shape, egui::Shape::Rect(r) if r.rect == rect && r.fill == dark.pill_active)
+            matches!(&c.shape, egui::Shape::Rect(r) if r.rect == rect.expand(1.0) && r.fill == dark.pill_active)
         })
     };
     let mode = RefCell::new(StyleListMode::List);
@@ -896,7 +897,7 @@ fn the_three_view_switch_is_82_wide_and_picks_a_view() {
     let blue = crate::interface_tokens::InterfaceColors::DARK.pill_active;
     assert!(out.shapes.iter().any(|c| matches!(
         &c.shape,
-        egui::Shape::Rect(r) if r.rect == segments[2] && r.fill == blue
+        egui::Shape::Rect(r) if r.rect == segments[2].expand(1.0) && r.fill == blue
     )));
     h.click(segments[0].center(), &mut show);
     assert_eq!(*view.borrow(), ViewChoice::List);
@@ -905,6 +906,7 @@ fn the_three_view_switch_is_82_wide_and_picks_a_view() {
 #[test]
 fn the_footer_close_is_a_120_by_34_button() {
     let mut harness = Harness::new();
+    crate::theme::apply_text_scale(&harness.ctx, crate::theme::TextScale::new(100));
     let mut size = None;
     for _ in 0..2 {
         let _ = harness.frame(Vec::new(), &mut |ui| {
@@ -912,4 +914,51 @@ fn the_footer_close_is_a_120_by_34_button() {
         });
     }
     assert_eq!(size, Some(Vec2::new(120.0, 34.0)));
+}
+
+/// The footer Close at 100% and 150% text: 120 by 34 and then 180 by 51, with
+/// the 2 point outline (radius 6, then 9) painted last and inside the button.
+#[test]
+fn the_footer_close_scales_its_size_outline_and_radius_with_the_text() {
+    for (pct, size, radius) in [
+        (100_u16, Vec2::new(120.0, 34.0), 6_u8),
+        (150, Vec2::new(180.0, 51.0), 9),
+    ] {
+        let harness = Harness::new();
+        crate::theme::apply_text_scale(&harness.ctx, crate::theme::TextScale::new(pct));
+        let mut rect = egui::Rect::NOTHING;
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = harness.ctx.run_ui(
+                RawInput {
+                    time: Some(0.1),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(400.0, 200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    rect = close_button(ui).rect;
+                },
+            );
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        assert!(
+            (rect.size() - size).length() < 0.1,
+            "at {pct}%: the footer Close is {:?}",
+            rect.size()
+        );
+        let outline = match shapes.last().map(|c| &c.shape) {
+            Some(egui::Shape::Rect(r)) => r.clone(),
+            _ => panic!("at {pct}%: the outline is not the last shape"),
+        };
+        assert_eq!(outline.stroke.width, 2.0, "at {pct}%: a 2 point outline");
+        assert_eq!(outline.corner_radius.nw, radius, "at {pct}%: the radius");
+        assert!(
+            rect.contains_rect(outline.rect.shrink(1.0)),
+            "at {pct}%: the outline is inside the button"
+        );
+    }
 }

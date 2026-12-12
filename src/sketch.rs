@@ -806,11 +806,13 @@ pub fn footer_row(
     clicked
 }
 
-/// The thicker frame a footer button wears: 2 points, radius 6, inside `rect`.
+/// The thicker frame a footer button wears: 2 points, radius 6 at 100% text
+/// (scaled with the text), inside `rect`.
 pub fn footer_frame(ui: &egui::Ui, rect: Rect) {
+    let radius = (6.0 * crate::theme::current_text_scale(ui)).round() as u8;
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::same(radius),
         Stroke::new(2.0, control_line(ui)),
         StrokeKind::Inside,
     );

@@ -40,6 +40,35 @@ pub fn lowercase_shift(ui: &Ui, font: &FontId) -> f32 {
     row_height / 2.0 - lowercase_middle(ui, font)
 }
 
+/// Where the middle of the digits sits in one line of `font`: points below the
+/// top of the line box. Measured from the ink of a `0`, the digit whose middle
+/// is the figures' middle (digits are taller than the lowercase letters, so
+/// their middle sits higher than the lowercase middle).
+pub fn digit_middle(ui: &Ui, font: &FontId) -> f32 {
+    let galley =
+        ui.painter()
+            .layout_no_wrap("0".to_owned(), font.clone(), ui.visuals().text_color());
+    let glyph = galley
+        .rows
+        .first()
+        .and_then(|row| row.glyphs.first())
+        .expect("a 0 has a glyph");
+    let uv = glyph.uv_rect;
+    glyph.pos.y + uv.offset.y + uv.size.y / 2.0
+}
+
+/// How far a centred line box must move so the middle of its digits, not its
+/// box middle, sits on the centre: points, positive downward. A number field
+/// applies it (fractionally) to its text.
+pub fn digit_shift(ui: &Ui, font: &FontId) -> f32 {
+    let row_height = ui
+        .painter()
+        .layout_no_wrap("x".to_owned(), font.clone(), ui.visuals().text_color())
+        .size()
+        .y;
+    row_height / 2.0 - digit_middle(ui, font)
+}
+
 /// The top of a line box, in points, whose lowercase middle lands on `centre_y`.
 pub fn line_top_for_lowercase_middle(ui: &Ui, font: &FontId, centre_y: f32) -> f32 {
     centre_y - lowercase_middle(ui, font)

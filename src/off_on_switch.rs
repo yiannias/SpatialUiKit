@@ -15,10 +15,17 @@ use egui::{Color32, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 /// Text size of the segment labels before the text scale (the 11 px minimum).
 const LABEL_SIZE: f32 = 11.0;
-/// egui's 12 pt title-menu text occupies 15.6 logical points at the default
-/// style; its accepted 80%-scale pill is 17.6 points. Keep that ratio as the
-/// single sizing rule for every switch.
-const HEIGHT_PER_TEXT: f32 = 22.0 * 0.8 / 15.6;
+/// The Body text is 13.8125 logical points tall at 100%; the round-knob switch
+/// is 16 points tall there (Chris: 30 by 16 at 100% text). Its height stays
+/// this ratio of the text height, so it scales with the text.
+const HEIGHT_PER_TEXT: f32 = 16.0 / 13.8125;
+/// The title pill's ratio (egui's 12 pt title-menu text is 15.6 points tall,
+/// and the accepted pill there is 17.6 points). Kept unchanged for
+/// [`position_switch_scale`].
+const POSITION_HEIGHT_PER_TEXT: f32 = 22.0 * 0.8 / 15.6;
+/// The round-knob switch is twice as wide as it is tall, less 2 points: 30 by
+/// 16 at 100% text.
+const KNOB_WIDTH_PER_HEIGHT: f32 = 30.0 / 16.0;
 /// Horizontal padding inside a segment, each side, before the text scale.
 /// Keep this compact at egui 0.37's wider default text metrics.
 const SEGMENT_PAD: f32 = 2.5;
@@ -78,7 +85,7 @@ pub fn height_for_text_height(text_height: f32) -> f32 {
 /// Size of a round-knob switch beside text of `text_height` points.
 pub fn size_for_text_height(text_height: f32) -> Vec2 {
     let height = height_for_text_height(text_height);
-    egui::vec2(height * 2.0, height)
+    egui::vec2(height * KNOB_WIDTH_PER_HEIGHT, height)
 }
 
 /// The switch's size beside the current Body text, for layouts that need it
@@ -380,7 +387,7 @@ fn position_width(positions: usize) -> f32 {
 /// the same ratio as every other shared switch.
 pub fn position_switch_scale(ui: &egui::Ui) -> f32 {
     let text_height = ui.text_style_height(&egui::TextStyle::Button);
-    height_for_text_height(text_height) / 22.0
+    text_height * POSITION_HEIGHT_PER_TEXT / 22.0
 }
 
 /// Size of the title switch at this UI's text scale.
@@ -700,7 +707,9 @@ mod tests {
             let size = size_for_text_height(text_height);
             let ratio = size.y / text_height;
             assert!((ratio - HEIGHT_PER_TEXT).abs() < 1e-6);
-            assert!((size.x - size.y * 2.0).abs() < 1e-6);
+            // 30 by 16 at 100% text, so 1.875 wide per point of height (this
+            // was 2.0 before the measure, which gave 31.2 by 15.6).
+            assert!((size.x - size.y * KNOB_WIDTH_PER_HEIGHT).abs() < 1e-6);
         }
 
         let ctx = egui::Context::default();
@@ -780,8 +789,10 @@ mod tests {
             let mut on = false;
             let rect = off_on_switch(ui, &mut on, "Reveal hidden").rect;
             assert!((rect.height() - height_for_text_height(body_height)).abs() < 0.2);
+            // 30 wide at 100% text (see `knob_size_tests`): the measure, not the
+            // old 31.2 the 2:1 ratio gave.
             assert!(
-                rect.width() > 30.0 && rect.width() < 64.0,
+                rect.width() >= 30.0 && rect.width() < 64.0,
                 "{}",
                 rect.width()
             );
@@ -1112,5 +1123,45 @@ mod position_look_tests {
         let dots = dot_fills(&shapes);
         assert_eq!(dots.len(), 2, "two stops are not the knob's: {dots:?}");
         assert!(dots.iter().all(|c| *c == egui::Color32::BLACK));
+    }
+}
+
+#[cfg(test)]
+mod knob_size_tests {
+    //! The round-knob `switch` at 100% and 150% text: 30 by 16 points at 100%,
+    //! scaled with the text.
+    use super::*;
+
+    fn knob_size(pct: u16) -> Vec2 {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(pct));
+        let mut size = Vec2::ZERO;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let mut on = false;
+                size = switch(ui, &mut on, "Reveal hidden").rect.size();
+            });
+            out.textures_delta.clear();
+        }
+        size
+    }
+
+    #[test]
+    fn the_round_knob_switch_is_30_by_16_at_100_and_scales_with_the_text() {
+        // Text heights are rounded by egui's layout, so allow a tenth of a point.
+        let at_100 = knob_size(100);
+        assert!(
+            (at_100.x - 30.0).abs() < 0.1 && (at_100.y - 16.0).abs() < 0.1,
+            "at 100% the switch is {:.4} by {:.4}",
+            at_100.x,
+            at_100.y
+        );
+        let at_150 = knob_size(150);
+        assert!(
+            (at_150.x - 45.0).abs() < 0.1 && (at_150.y - 24.0).abs() < 0.1,
+            "at 150% the switch is {:.4} by {:.4}",
+            at_150.x,
+            at_150.y
+        );
     }
 }

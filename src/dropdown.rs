@@ -753,11 +753,14 @@ impl<'a> Dropdown<'a> {
         if st.open {
             self.materialise();
         }
-        let style = self
+        // The corner radius scales with the text (5 at 100%).
+        let text_scale = crate::theme::current_text_scale(ui);
+        let mut style = self
             .style
             .clone()
             .unwrap_or_else(|| DropdownStyle::for_ui(ui))
             .with_opaque_box();
+        style.corner_radius = (f32::from(style.corner_radius) * text_scale).round() as u8;
         let font = self
             .font
             .clone()
@@ -773,8 +776,10 @@ impl<'a> Dropdown<'a> {
             .map(|r| r.height())
             .unwrap_or_else(|| crate::spacing::row_control_height(ui, &font));
         let thumb_side = self.thumb_side.unwrap_or(ctrl_h - 6.0).min(row_h - 2.0);
-        let pad = 8.0;
-        let arrow_w = 22.0;
+        // The text inset and the arrow's room scale with the text (8 and 22
+        // at 100%: the arrow's centre sits 11 in from the right).
+        let pad = 8.0 * text_scale;
+        let arrow_w = 22.0 * text_scale;
 
         let text = self
             .text
@@ -1572,7 +1577,7 @@ fn paint_face(ui: &Ui, rect: Rect, face: &Face<'_, '_>) {
 pub(crate) fn paint_arrow(ui: &Ui, c: Pos2, open: bool, color: Color32) {
     crate::glyphs::chevron(
         ui.painter(),
-        Rect::from_center_size(c, Vec2::splat(12.0)),
+        Rect::from_center_size(c, Vec2::splat(12.0 * crate::theme::current_text_scale(ui))),
         if open {
             crate::glyphs::Dir::Up
         } else {
@@ -1648,6 +1653,8 @@ fn layout(
     }
 }
 
+#[cfg(test)]
+mod scale_tests;
 #[cfg(test)]
 mod tests;
 
