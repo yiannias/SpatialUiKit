@@ -19,7 +19,18 @@
 
 use std::collections::HashMap;
 
-use egui::{Color32, Context, Id, Order, Rect, Response, ViewportId, WidgetText};
+use egui::{
+    Color32, Context, Id, Order, Popup, PopupKind, Rect, RectAlign, Response, Sense, Tooltip,
+    ViewportId, WidgetText,
+};
+
+/// Where a [`hover_hint_beside`](ResponseTooltipExt::hover_hint_beside) hint
+/// opens, first to fit wins: right of the menu, left of it, then below it.
+const BESIDE_ALIGNS: [RectAlign; 3] = [
+    RectAlign::RIGHT_START,
+    RectAlign::LEFT_START,
+    RectAlign::BOTTOM_START,
+];
 
 mod help_bubble;
 pub use help_bubble::{
@@ -55,6 +66,13 @@ pub trait ResponseTooltipExt: Sized {
     fn hover_hint(self, text: impl Into<WidgetText>) -> Self;
     /// `on_disabled_hover_text`, subject to the switch.
     fn disabled_hover_hint(self, text: impl Into<WidgetText>) -> Self;
+    /// [`hover_hint`](Self::hover_hint) for a hint about a menu: it opens beside
+    /// `menu_rect` (right side first, then left, else below) and never covers
+    /// it. Same look and delay as `hover_hint`; hovering this widget shows it.
+    fn hover_hint_beside(self, text: impl Into<WidgetText>, menu_rect: Rect) -> Self;
+    /// [`hover_hint_beside`](Self::hover_hint_beside) for a disabled widget, as
+    /// [`disabled_hover_hint`](Self::disabled_hover_hint) is to `hover_hint`.
+    fn disabled_hover_hint_beside(self, text: impl Into<WidgetText>, menu_rect: Rect) -> Self;
     /// [`hover_hint`](Self::hover_hint) for a widget with a stable anchor key:
     /// records the anchor ([`mark_anchor`]) and, when the app has listed the
     /// key with [`set_show_me_keys`], adds a "Show me" link under the text.
@@ -98,6 +116,22 @@ impl ResponseTooltipExt for Response {
         } else {
             self
         }
+    }
+
+    fn hover_hint_beside(self, text: impl Into<WidgetText>, menu_rect: Rect) -> Self {
+        if enabled(&self.ctx) {
+            let open = self.enabled() && Tooltip::should_show_tooltip(&self, true);
+            beside_hint(&self, menu_rect, text.into(), open);
+        }
+        self
+    }
+
+    fn disabled_hover_hint_beside(self, text: impl Into<WidgetText>, menu_rect: Rect) -> Self {
+        if enabled(&self.ctx) {
+            let open = !self.enabled() && Tooltip::should_show_tooltip(&self, true);
+            beside_hint(&self, menu_rect, text.into(), open);
+        }
+        self
     }
 
     fn anchored_hint(self, key: &str, text: impl Into<WidgetText>) -> Self {
@@ -153,6 +187,25 @@ impl ResponseTooltipExt for Response {
         }
         self
     }
+}
+
+/// Paints a hint beside `menu_rect` while `open`, with the tooltip's look and
+/// gap. Returns the hint's rectangle when it was drawn.
+fn beside_hint(response: &Response, menu_rect: Rect, text: WidgetText, open: bool) -> Option<Rect> {
+    Popup::from_response(response)
+        .kind(PopupKind::Tooltip)
+        .anchor(menu_rect)
+        .align(RectAlign::RIGHT_START)
+        .align_alternatives(&BESIDE_ALIGNS)
+        .gap(4.0)
+        .width(response.ctx.global_style().spacing.tooltip_width)
+        .sense(Sense::hover())
+        .open(open)
+        .show(|ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.add(egui::Label::new(text));
+        })
+        .map(|inner| inner.response.rect)
 }
 
 /// Where a stable anchor was last drawn, and in which window.
@@ -363,6 +416,91 @@ mod tests {
         assert!(ring_shapes("ribbon.line") > 0);
         assert_eq!(ring_shapes("ribbon.arc"), 0);
         set_anchor_highlight(&ctx, None);
+    }
+
+    /// Paints a beside-hint for `menu` on a screen `screen` big, and returns the
+    /// hint's rectangle once the popup has settled over a few frames.
+    fn beside_rect(screen: Rect, menu: Rect) -> Option<Rect> {
+        let ctx = Context::default();
+        let mut out = None;
+        for _ in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = ui.put(menu, egui::Label::new("Menu").sense(Sense::hover()));
+                    out = beside_hint(&r, menu, "Tip".into(), true);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        out
+    }
+
+    fn screen() -> Rect {
+        Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))
+    }
+
+    /// Near the right edge there is no room on the right, so the hint opens on
+    /// the left and clears the menu.
+    #[test]
+    fn at_the_right_edge_the_hint_opens_left_of_the_menu() {
+        let menu = Rect::from_min_size(egui::pos2(700.0, 100.0), egui::vec2(80.0, 200.0));
+        let hint = beside_rect(screen(), menu).expect("hint drawn");
+        assert!(hint.right() <= menu.left(), "hint {hint:?} covers {menu:?}");
+        assert!(screen().contains_rect(hint), "hint {hint:?} off screen");
+    }
+
+    /// Near the left edge the hint opens on the right and clears the menu.
+    #[test]
+    fn at_the_left_edge_the_hint_opens_right_of_the_menu() {
+        let menu = Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(80.0, 200.0));
+        let hint = beside_rect(screen(), menu).expect("hint drawn");
+        assert!(hint.left() >= menu.right(), "hint {hint:?} covers {menu:?}");
+        assert!(screen().contains_rect(hint), "hint {hint:?} off screen");
+    }
+
+    /// A menu near the bottom of the screen with room on its right keeps the
+    /// hint on screen and off the menu.
+    #[test]
+    fn at_the_bottom_edge_the_hint_stays_on_screen_and_off_the_menu() {
+        let menu = Rect::from_min_size(egui::pos2(380.0, 540.0), egui::vec2(40.0, 40.0));
+        let hint = beside_rect(screen(), menu).expect("hint drawn");
+        assert!(screen().contains_rect(hint), "hint {hint:?} off screen");
+        assert!(!hint.intersects(menu), "hint {hint:?} covers {menu:?}");
+    }
+
+    /// A full-width menu bar at the top leaves no room on either side, so the
+    /// hint opens below it.
+    #[test]
+    fn with_no_room_beside_the_hint_opens_below() {
+        let menu = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 30.0));
+        let hint = beside_rect(screen(), menu).expect("hint drawn");
+        assert!(hint.top() >= menu.bottom(), "hint {hint:?} covers {menu:?}");
+        assert!(screen().contains_rect(hint), "hint {hint:?} off screen");
+    }
+
+    /// The disabled variant follows the same rule when its widget is disabled,
+    /// and draws nothing while the hint is closed.
+    #[test]
+    fn a_closed_beside_hint_draws_nothing() {
+        let ctx = Context::default();
+        let menu = Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(80.0, 200.0));
+        let mut drawn = Some(Rect::NOTHING);
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen()),
+                ..Default::default()
+            },
+            |ui| {
+                let r = ui.put(menu, egui::Label::new("Menu").sense(Sense::hover()));
+                drawn = beside_hint(&r, menu, "Tip".into(), false);
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(drawn.is_none());
     }
 
     /// Show me keys and the request round-trip; the request is taken once.
