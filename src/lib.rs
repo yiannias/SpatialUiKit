@@ -35,6 +35,9 @@ mod pictures {
     mod sliding {
         mod tests;
     }
+    mod main_ribbon {
+        mod tests;
+    }
 }
 mod pod_handle;
 pub mod popup;
