@@ -37,17 +37,33 @@ fn click_slop(ui: &Ui) -> f32 {
 pub struct ValueField<'t> {
     edit: TextEdit<'t>,
     singleline: bool,
+    bare: bool,
 }
+
+/// The height of every one-line field: the one box the app's fields and
+/// dropdowns share (Chris, 2026-12-12; provisional until the standard manager
+/// window sheet fixes the heights).
+pub const FIELD_HEIGHT: f32 = 28.0;
 
 impl<'t> ValueField<'t> {
     /// A one-line field.
     pub fn singleline(text: &'t mut dyn TextBuffer) -> Self {
         Self {
             // Centred across the field, as a button's text is: egui's default is
-            // the top of the field (Chris, 2026-12-12).
+            // the top of the field (Chris, 2026-12-12). Text is left; numbers
+            // are right (see `NumberField`).
             edit: TextEdit::singleline(text).align(Align2::LEFT_CENTER),
             singleline: true,
+            bare: false,
         }
+    }
+
+    /// A one-line field with no box of its own: the caller paints the frame
+    /// (a search bar in a bar's own surface, say). The default is the one
+    /// shared box, drawn by the field.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
 
     /// A multi-line field.
@@ -55,6 +71,7 @@ impl<'t> ValueField<'t> {
         Self {
             edit: TextEdit::multiline(text),
             singleline: false,
+            bare: false,
         }
     }
 
@@ -67,16 +84,44 @@ impl<'t> ValueField<'t> {
     /// Draws the field and returns egui's full output. A one-line field keeps
     /// its text clear of the capsule's rounded ends (see [`FIELD_EDGE_POINTS`]).
     pub fn show(self, ui: &mut Ui) -> TextEditOutput {
-        let edit = if self.singleline {
-            self.edit.margin(field_margin(ui))
-        } else {
-            self.edit
-        };
-        let mut output = edit.show(ui);
-        if self.singleline {
-            caret_by_x(ui, &mut output);
+        if !self.singleline || self.bare {
+            let edit = if self.singleline {
+                self.edit.margin(field_margin(ui))
+            } else {
+                self.edit
+            };
+            let mut output = edit.show(ui);
+            if self.singleline {
+                caret_by_x(ui, &mut output);
+            }
+            select_all_on_focus(ui, &mut output);
+            return output;
         }
+        // The one box: the fill is painted before the text (a placeholder
+        // keeps its place in the paint order), the text is drawn with no frame
+        // of its own, and the outline is painted last, whole all the way round.
+        let radius = field_radius(ui);
+        let colours = crate::sketch::colors(ui);
+        let fill_at = ui.painter().add(egui::Shape::Noop);
+        let edit = self.edit.min_size(egui::vec2(0.0, FIELD_HEIGHT)).frame(
+            egui::Frame::new()
+                .inner_margin(field_margin(ui))
+                .corner_radius(egui::CornerRadius::same(radius)),
+        );
+        let mut output = edit.show(ui);
+        let rect = output.response.response.rect;
+        ui.painter().set(
+            fill_at,
+            egui::Shape::rect_filled(rect, radius, colours.field),
+        );
+        caret_by_x(ui, &mut output);
         select_all_on_focus(ui, &mut output);
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(1.0, colours.field_border),
+            egui::StrokeKind::Inside,
+        );
         output
     }
 }
@@ -86,6 +131,20 @@ impl<'t> ValueField<'t> {
 /// against the rounded end had its "m" touching or crossing the curve (Chris,
 /// 2026-12-10, TASK-876).
 pub const FIELD_EDGE_POINTS: f32 = 4.0;
+
+/// The corner radius of a one-line field's box: the largest the widgets use,
+/// so the box rounds like the rest of the kit's chrome.
+fn field_radius(ui: &Ui) -> u8 {
+    let w = &ui.visuals().widgets;
+    [&w.inactive, &w.hovered, &w.active, &w.open]
+        .iter()
+        .map(|v| {
+            let c = v.corner_radius;
+            c.nw.max(c.ne).max(c.sw).max(c.se)
+        })
+        .max()
+        .unwrap_or(0)
+}
 
 /// The inner margin of a one-line field: the left and right sides clear the
 /// largest corner radius of any widget state by [`FIELD_EDGE_POINTS`]; the

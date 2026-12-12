@@ -3143,7 +3143,6 @@ mod pod_render_dump {
                         *pod,
                         *opacity,
                     );
-                    let mut child = child;
                     let fill = Rect::from_min_max(
                         Pos2::new(child.max_rect().min.x, outer.min.y),
                         Pos2::new(outer.max.x, outer.max.y),
@@ -3182,7 +3181,7 @@ mod pod_render_dump {
                 painter.rect_filled(pod, pod_corner_radius(ROW_H), fill);
                 let painter = ui.ctx().layer_painter(egui::LayerId::new(
                     egui::Order::Foreground,
-                    egui::Id::new("pod_corner_flow_out"),
+                    egui::Id::unique("pod_corner_flow_out"),
                 ));
                 paint_flow_out(
                     &painter,

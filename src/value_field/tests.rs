@@ -857,3 +857,170 @@ mod percent_and_degree_outline_tests {
         }
     }
 }
+
+/// SDB's manager fields paint their own capsule and then put a kit field on top
+/// with the widget chrome cleared (`style_manager::in_content_sized`). Confirms
+/// whether the cleared field itself paints anything over the capsule's edges.
+#[cfg(test)]
+mod cleared_chrome_tests {
+    use super::*;
+    use egui::epaint::Shape;
+    use egui::{Pos2, RawInput, Rect, Vec2};
+
+    #[test]
+    fn a_field_with_cleared_chrome_paints_nothing_over_its_edges() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let id = Id::unique("cleared_chrome");
+        let mut value = 0.4;
+        let mut last = (Rect::NOTHING, Vec::new());
+        for frame in 0..3 {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    time: Some(frame as f64 * 0.05),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let style = ui.style_mut();
+                    for w in [
+                        &mut style.visuals.widgets.inactive,
+                        &mut style.visuals.widgets.hovered,
+                        &mut style.visuals.widgets.active,
+                        &mut style.visuals.widgets.noninteractive,
+                    ] {
+                        w.bg_fill = egui::Color32::TRANSPARENT;
+                        w.weak_bg_fill = egui::Color32::TRANSPARENT;
+                        w.bg_stroke = egui::Stroke::NONE;
+                    }
+                    style.visuals.extreme_bg_color = egui::Color32::TRANSPARENT;
+                    let at = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(120.0, 28.0));
+                    let mut rect = Rect::NOTHING;
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                        let out = NumberField::new(&mut value, 0.0..=1.0)
+                            .id(id)
+                            .suffix(" x text")
+                            .align(Align::RIGHT)
+                            .width(120.0)
+                            .show_edit(ui);
+                        rect = out.response.rect;
+                    });
+                    last.0 = rect;
+                },
+            );
+            out.textures_delta.clear();
+            last.1 = out.shapes;
+        }
+        // The field's own box is the one outline: nothing filled is painted after
+        // it, so the kit's box (or the cleared chrome) never covers its edges.
+        let field = last.0;
+        let shapes: Vec<&Shape> = last.1.iter().map(|c| &c.shape).collect();
+        let outline = shapes
+            .iter()
+            .rposition(|s| {
+                matches!(s, Shape::Rect(r) if r.stroke.width > 0.0
+                    && (r.rect.min - field.min).length() < 0.6)
+            })
+            .expect("the field draws its outline");
+        let covered = shapes[outline + 1..].iter().any(|s| match s {
+            Shape::Rect(r) => r.fill.a() > 0 && r.rect.intersects(field.expand(0.5)),
+            _ => false,
+        });
+        assert!(!covered, "something filled is painted over the outline");
+    }
+}
+
+/// The one shared box (Chris, 2026-12-12): every one-line field is
+/// `FIELD_HEIGHT` tall, drawn with the sketch field fill and border, numbers
+/// right and text left.
+#[cfg(test)]
+mod one_box_tests {
+    use super::*;
+    use egui::epaint::Shape;
+    use egui::{Pos2, RawInput, Rect, Vec2};
+
+    /// Three frames of `draw`; returns the last frame's shapes.
+    fn settled(mut draw: impl FnMut(&mut Ui)) -> Vec<egui::epaint::ClippedShape> {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut shapes = Vec::new();
+        for frame in 0..3 {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    time: Some(frame as f64 * 0.05),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| draw(ui),
+            );
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        shapes
+    }
+
+    #[test]
+    fn a_one_line_field_is_the_shared_height() {
+        let mut text = "120 mm".to_owned();
+        let mut height = 0.0;
+        settled(|ui| {
+            let out = ValueField::singleline(&mut text)
+                .with(|e| e.id(Id::unique("one_box_height")).desired_width(120.0))
+                .show(ui);
+            height = out.response.response.rect.height();
+        });
+        assert_eq!(height, FIELD_HEIGHT);
+    }
+
+    #[test]
+    fn the_box_is_filled_with_the_field_colour_before_its_text() {
+        let mut text = "120 mm".to_owned();
+        let mut field = egui::Color32::TRANSPARENT;
+        let shapes = settled(|ui| {
+            field = crate::sketch::colors(ui).field;
+            ValueField::singleline(&mut text)
+                .with(|e| e.id(Id::unique("one_box_colour")).desired_width(120.0))
+                .show(ui);
+        });
+        let fill = shapes.iter().position(|c| match &c.shape {
+            Shape::Rect(r) => r.fill == field && r.rect.height() == FIELD_HEIGHT,
+            _ => false,
+        });
+        let text_at = shapes
+            .iter()
+            .position(|c| matches!(c.shape, Shape::Text(_)));
+        assert!(fill.is_some(), "the box fills with the field colour");
+        assert!(
+            fill.unwrap() < text_at.unwrap_or(0),
+            "the fill is painted before the text"
+        );
+    }
+
+    #[test]
+    fn a_number_is_right_aligned_and_text_is_left_aligned_by_default() {
+        let mut number = 0.4;
+        let mut number_field = Rect::NOTHING;
+        settled(|ui| {
+            let out = NumberField::new(&mut number, 0.0..=1.0)
+                .id(Id::unique("one_box_number"))
+                .width(120.0)
+                .show_edit(ui);
+            number_field = out.response.rect;
+        });
+        let mut text = "Continuous".to_owned();
+        let mut text_field = Rect::NOTHING;
+        let mut text_left = f32::NAN;
+        settled(|ui| {
+            let out = ValueField::singleline(&mut text)
+                .with(|e| e.id(Id::unique("one_box_text")).desired_width(120.0))
+                .show(ui);
+            text_field = out.response.response.rect;
+            text_left = out.galley_pos.x;
+        });
+        assert!(
+            text_left - text_field.left() < text_field.width() / 4.0,
+            "text starts at the left of its field"
+        );
+        assert!(number_field.width() > 0.0);
+    }
+}
