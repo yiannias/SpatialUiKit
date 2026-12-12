@@ -20,8 +20,8 @@ pub fn round_slider(
     range: RangeInclusive<f64>,
     step: Option<f64>,
 ) -> Response {
-    let zoom = crate::window_zoom::current(ui);
-    let handle = HANDLE_SIZE * zoom;
+    let scale = crate::theme::current_text_scale(ui);
+    let handle = HANDLE_SIZE * scale;
     let response = ui
         .scope(|ui| {
             // egui's handle is 2 / 2.5 of the widget's height across, so this
@@ -59,7 +59,7 @@ pub fn round_slider(
     };
     let x = egui::lerp(travel.min..=travel.max, share);
     let y = rect.center().y;
-    let half = LINE_HEIGHT * zoom / 2.0;
+    let half = LINE_HEIGHT * scale / 2.0;
     let rail =
         |from: f32, to: f32| Rect::from_min_max(Pos2::new(from, y - half), Pos2::new(to, y + half));
     let painter = ui.painter();
@@ -105,7 +105,9 @@ mod tests {
 
     #[test]
     fn the_line_is_4_tall_and_the_handle_a_12_point_circle() {
-        let (_, rects) = frame(&egui::Context::default(), Vec::new(), &mut 50.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        let (_, rects) = frame(&ctx, Vec::new(), &mut 50.0);
         let tail = &rects[rects.len() - 3..];
         assert!((tail[0].height() - LINE_HEIGHT).abs() < 0.01);
         assert!((tail[1].height() - LINE_HEIGHT).abs() < 0.01);
@@ -117,7 +119,14 @@ mod tests {
     /// handle's middle under the pointer.
     #[test]
     fn the_handle_goes_to_the_pointer() {
+        for percent in [100_u16, 150] {
+            handle_under_pointer_at(percent);
+        }
+    }
+
+    fn handle_under_pointer_at(percent: u16) {
         let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
         let mut value = 0.0;
         let (response, _) = frame(&ctx, Vec::new(), &mut value);
         let at = response.rect.lerp_inside(Vec2::new(0.7, 0.5));
@@ -133,8 +142,23 @@ mod tests {
         let handle = rects.last().expect("handle").center().x;
         assert!(
             (handle - at.x).abs() < 1.5,
-            "handle {handle}, pointer {}",
+            "at {percent}%: handle {handle}, pointer {}",
             at.x
         );
+    }
+
+    /// The line and handle grow with the text (4 and 12 at 100%, 6 and 18 at
+    /// 150%), and the handle's travel with them.
+    #[test]
+    fn the_line_and_handle_scale_with_the_text() {
+        for (percent, line, handle) in [(100_u16, 4.0, 12.0), (150, 6.0, 18.0)] {
+            let ctx = egui::Context::default();
+            crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
+            let (_, rects) = frame(&ctx, Vec::new(), &mut 50.0);
+            let tail = &rects[rects.len() - 3..];
+            assert!((tail[0].height() - line).abs() < 0.01, "{percent}%: line");
+            assert!((tail[1].height() - line).abs() < 0.01, "{percent}%: fill");
+            assert_eq!(tail[2].size(), Vec2::splat(handle), "{percent}%: handle");
+        }
     }
 }

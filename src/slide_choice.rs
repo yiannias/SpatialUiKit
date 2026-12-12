@@ -51,7 +51,7 @@ pub fn slide_choice_tinted(
     levels: &[&str],
     tint: Color32,
 ) -> Response {
-    let zoom = crate::window_zoom::current(ui);
+    let scale = crate::theme::current_text_scale(ui);
     let font = crate::spacing::row_text_font(ui);
     let height = crate::spacing::row_control_height(ui, &font);
     let widths: Vec<f32> = levels
@@ -60,7 +60,7 @@ pub fn slide_choice_tinted(
             let text =
                 ui.painter()
                     .layout_no_wrap((*word).to_owned(), font.clone(), Color32::PLACEHOLDER);
-            text.size().x + 2.0 * WORD_PAD * zoom
+            text.size().x + 2.0 * WORD_PAD * scale
         })
         .collect();
     let size = Vec2::new(widths.iter().sum(), height);
@@ -150,7 +150,7 @@ pub fn slide_choice_tinted(
         Pos2::new(edge("left", target.left()), rect.top()),
         Pos2::new(edge("right", target.right()), rect.bottom()),
     )
-    .shrink(THUMB_INSET * zoom);
+    .shrink(THUMB_INSET * scale);
     let painter = ui.painter();
     painter.rect_filled(rect, height / 2.0, fade(fill));
     painter.rect_filled(knob, knob.height() / 2.0, fade(thumb));
@@ -230,9 +230,34 @@ mod tests {
         }
     }
 
+    /// At 150% text the word padding and the thumb inset grow with the text:
+    /// the track is then 1.5 times as wide as at 100%, and the thumb sits 3 in.
+    #[test]
+    fn the_padding_and_thumb_inset_follow_the_text_size() {
+        let width = |percent: u16| {
+            let ctx = egui::Context::default();
+            crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
+            let mut level = 0;
+            frame(&ctx, Vec::new(), &mut level)
+        };
+        let (base, big) = (width(100), width(150));
+        assert!(
+            (big.rect.width() - 1.5 * base.rect.width()).abs() < 2.0,
+            "150%: {} against 1.5 x {}",
+            big.rect.width(),
+            base.rect.width()
+        );
+        let [track, thumb, _] = &big.rects[..] else {
+            panic!("{} rectangles", big.rects.len());
+        };
+        assert_eq!(track.rect, big.rect);
+        assert!((thumb.rect.left() - big.rect.left() - 3.0).abs() < 0.01);
+    }
+
     #[test]
     fn it_is_22_tall_with_the_thumb_2_in_and_the_frame_last() {
         let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
         let mut level = 0;
         let drawn = frame(&ctx, Vec::new(), &mut level);
         assert_eq!(drawn.rect.height(), crate::spacing::ROW_CONTROL_HEIGHT);

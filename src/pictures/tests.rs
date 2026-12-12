@@ -67,7 +67,8 @@ fn controls(ui: &mut Ui, v: &mut Values) {
             for name in ["New", "Copy", "Delete"] {
                 crate::row_button::row_button(ui, name);
             }
-            let size = crate::choice_toggle::icon_choice_toggle_size(2, 22.0 / 24.0);
+            let scale = crate::theme::current_text_scale(ui);
+            let size = crate::choice_toggle::icon_choice_toggle_size(2, 22.0 / 24.0 * scale);
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             crate::style_list::view_mode_switch_at(
                 ui,
@@ -88,22 +89,60 @@ fn controls(ui: &mut Ui, v: &mut Values) {
 }
 
 /// Step 2: a list's groups: nested, a group of one, and a closed one.
-fn groups(ui: &mut Ui, _: &mut Values) {
-    use crate::folding_group::folding_group;
+fn groups(ui: &mut Ui, v: &mut Values) {
+    use crate::folding_group::{folding_group, FoldingGroup, TitleStyle};
     ui.spacing_mut().item_spacing.y = 6.0;
     folding_group(ui, Id::unique("w"), "Walls", Some("5"), true, |rows, ui| {
         rows.row(ui, |ui| ui.label("Exterior"));
+        rows.row(ui, |ui| {
+            let (area, _) = ui.allocate_exact_size(Vec2::new(90.0, 32.0), egui::Sense::hover());
+            let well = Rect::from_center_size(area.center(), Vec2::new(60.0, 24.0));
+            let ink = ui.visuals().weak_text_color();
+            ui.painter()
+                .rect_stroke(well, 4.0, (1.0, ink), egui::StrokeKind::Inside);
+            let mid = well.center().y;
+            ui.painter().line_segment(
+                [
+                    Pos2::new(well.left() + 6.0, mid),
+                    Pos2::new(well.right() - 6.0, mid),
+                ],
+                (1.0, ink),
+            );
+        });
+        rows.row_with_note(
+            ui,
+            |ui| {
+                label(ui, "Weight");
+                crate::value_field::NumberField::new(&mut v.number, 0.0..=10.0)
+                    .decimals(2)
+                    .width(90.0)
+                    .id(Id::unique("picture_weight"))
+                    .show(ui);
+            },
+            "Heavier lines print darker.",
+        );
         rows.group(ui, Id::unique("i"), "Interior", true, |rows, ui| {
             for name in ["Fire Rated", "Glazed"] {
                 rows.row(ui, |ui| ui.label(name));
             }
         });
-        rows.row(ui, |ui| ui.label("Curtain"));
     });
     folding_group(ui, Id::unique("d"), "Doors", None, true, |rows, ui| {
         rows.row(ui, |ui| ui.label("Only one, so no branch"));
     });
     folding_group(ui, Id::unique("f"), "Furniture", None, false, |_, _| {});
+    for (title, style) in [
+        ("Quiet Group", TitleStyle::Quiet),
+        ("Plain Group", TitleStyle::Plain),
+    ] {
+        FoldingGroup::new(Id::unique(title), title)
+            .style(style)
+            .default_open(true)
+            .show(ui, |rows, ui| {
+                rows.row(ui, |ui| ui.label("First row"));
+                rows.row(ui, |ui| ui.label("Second row"));
+            });
+    }
 }
 
 /// Step 3: a style manager, with more settings than fit.
@@ -190,7 +229,7 @@ type Scene = (&'static str, Vec2, fn(&mut Ui, &mut Values));
 
 const SCENES: [Scene; 5] = [
     ("1-frames", Vec2::new(790.0, 150.0), controls),
-    ("2-groups", Vec2::new(260.0, 270.0), groups),
+    ("2-groups", Vec2::new(340.0, 640.0), groups),
     ("3-manager", Vec2::new(860.0, 560.0), manager),
     ("3-manager-small", Vec2::new(560.0, 420.0), manager),
     ("4-sliding", Vec2::new(330.0, 210.0), sliding),

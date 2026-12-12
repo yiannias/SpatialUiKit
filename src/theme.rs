@@ -1089,6 +1089,15 @@ mod status_color_tests {
 /// current text scale, letter-spaced, muted grey, with 8 points above and 2
 /// below. Replaces oversized in-panel headings (Chris, 2026-11-09).
 pub fn section_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add_space(8.0);
+    let response = ui.add(egui::Label::new(section_label_job(ui, text)));
+    ui.add_space(2.0);
+    response
+}
+
+/// The text of a [`section_label`]: upper-case, 10 points at the current text
+/// scale, letter-spaced, in the muted tier. Other headings reuse this look.
+pub fn section_label_job(ui: &egui::Ui, text: &str) -> egui::text::LayoutJob {
     // Dark: the theme's muted text tier (SDB TASK-384).
     let color = if let Some(c) = crate::interface_tokens::theme_colors(ui) {
         c.text_muted
@@ -1107,8 +1116,5 @@ pub fn section_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
             ..Default::default()
         },
     );
-    ui.add_space(8.0);
-    let response = ui.add(egui::Label::new(job));
-    ui.add_space(2.0);
-    response
+    job
 }

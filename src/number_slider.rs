@@ -145,6 +145,10 @@ impl<'a> NumberSlider<'a> {
             .horizontal(|ui| {
                 if let Some(width) = self.slider_width {
                     ui.spacing_mut().slider_width = width;
+                } else {
+                    // The default track grows with the text, as its handle does.
+                    let scale = crate::theme::current_text_scale(ui);
+                    ui.spacing_mut().slider_width *= scale;
                 }
                 let before = val;
                 let track =

@@ -962,3 +962,54 @@ fn the_footer_close_scales_its_size_outline_and_radius_with_the_text() {
         );
     }
 }
+
+/// The Close caption sits in the middle of its button in a top-down column and
+/// in a left-to-right row (in a column it used to hug the left edge).
+#[test]
+fn the_close_caption_is_centred_in_any_layout() {
+    fn caption(shapes: &[egui::epaint::ClippedShape]) -> Option<Pos2> {
+        fn find(shape: &egui::Shape) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == "Close" => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(v) => v.iter().find_map(find),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|s| find(&s.shape))
+    }
+    for vertical in [true, false] {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        let (mut button, mut centre) = (egui::Rect::NOTHING, None);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    time: Some(0.1),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(400.0, 200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut draw = |ui: &mut egui::Ui| button = close_button(ui).rect;
+                    if vertical {
+                        ui.vertical(|ui| draw(ui));
+                    } else {
+                        ui.horizontal(|ui| draw(ui));
+                    }
+                },
+            );
+            centre = caption(&out.shapes);
+            out.textures_delta.clear();
+        }
+        let centre = centre.expect("the caption is painted");
+        assert!(
+            (centre - button.center()).length() < 1.0,
+            "vertical {vertical}: caption {centre:?}, button {:?}",
+            button.center()
+        );
+    }
+}

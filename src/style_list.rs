@@ -1328,8 +1328,21 @@ pub fn footer_buttons(
 /// Close (SDB `manager_chrome::footer_bar`), so the two match.
 pub fn close_button(ui: &mut egui::Ui) -> egui::Response {
     let scale = crate::theme::current_text_scale(ui);
-    let response =
-        ui.add(egui::Button::new("Close").min_size(Vec2::new(120.0 * scale, 34.0 * scale)));
+    let size = Vec2::new(120.0 * scale, 34.0 * scale);
+    // Centred in whatever layout the button sits in, or the caption would
+    // hug the left of a top-down column.
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let builder =
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::centered_and_justified(
+                egui::Direction::TopDown,
+            ));
+    let response = ui
+        .scope_builder(builder, |ui| {
+            ui.add(egui::Button::new("Close").min_size(size))
+        })
+        .inner;
     crate::sketch::footer_frame(ui, response.rect);
     response
 }
