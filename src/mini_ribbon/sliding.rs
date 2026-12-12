@@ -196,6 +196,8 @@ fn show_sliding_inner<A: Clone>(
         glyphs,
         sliding: true,
         listed: false,
+        moving: false,
+        aimed: false,
     };
 
     let pods: Vec<Pod> = groups
@@ -325,6 +327,35 @@ fn show_sliding_inner<A: Clone>(
     };
     let row: Row = st.slide.step(&pods, &m, room, &input).clone();
     st.extent = Some(edge_of(&row));
+    #[cfg(test)]
+    {
+        // Test only: each shown command's id and centre, for the pictures' pointer.
+        let mut centres: Vec<(&'static str, Pos2)> = Vec::new();
+        for (p, placed) in row.pods.iter().enumerate() {
+            for (slot, &b) in placed.shown.iter().enumerate() {
+                let left = origin + row.command_x(&pods, &m, p, slot) as f32;
+                let width = pods[p].buttons[b] as f32;
+                let centre = Pos2::new(
+                    left + width / 2.0,
+                    rect.top() + gap + style.button_height / 2.0,
+                );
+                if let Some(item) = groups[p].items.get(b) {
+                    centres.push((item.id, centre));
+                }
+            }
+        }
+        for (p, placed) in row.pods.iter().enumerate() {
+            if placed.shown.len() < pods[p].buttons.len() {
+                let right = origin + (placed.x + placed.width) as f32;
+                centres.push((
+                    groups[p].label,
+                    Pos2::new(right - 6.0, rect.top() + gap + style.button_height / 2.0),
+                ));
+            }
+        }
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(id.with("centres"), centres));
+    }
     if st.slide.open_pod().is_none() {
         st.kb_opened = false;
     }
@@ -334,6 +365,20 @@ fn show_sliding_inner<A: Clone>(
     let reduce = crate::motion::reduce_motion(&ctx);
     let frame: Frame = st.motion.follow(now, &pods, &m, &row, spring, reduce);
     st.moving = frame.moving;
+    #[cfg(test)]
+    {
+        // Test only: each pod's left edge and width this frame, for the pictures' checks.
+        let edges: Vec<(&'static str, f32, f32)> = groups
+            .iter()
+            .zip(&frame.pods)
+            .map(|(g, f)| (g.label, origin + f.x as f32, f.width as f32))
+            .collect();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(id.with("edges"), edges));
+        // And the open pod: an open pod can be as wide as it is at rest.
+        let open: Option<&'static str> = st.slide.open_pod().map(|p| groups[p].label);
+        ui.ctx().data_mut(|d| d.insert_temp(id.with("open"), open));
+    }
     if frame.moving || st.motion.fading(now) {
         ctx.request_repaint();
     } else if let Some(wait) = st.slide.wake_after(now) {
@@ -344,6 +389,14 @@ fn show_sliding_inner<A: Clone>(
     let open = st.slide.open_pod();
     let cue_w = m.cue as f32;
     let tail = m.tail as f32;
+    // The command the pointer will be over once the pods stop: the target row's
+    // command under it, when the pointer is inside the row's height.
+    let aimed: Option<(usize, usize)> = pointer
+        .filter(|&(_, y)| (0.0..f64::from(row_h)).contains(&y))
+        .and_then(|(x, _)| match row.under(&pods, &m, x) {
+            Some((p, Some(b), _)) => Some((p, b)),
+            _ => None,
+        });
     let mut actions: Vec<A> = Vec::new();
     let mut found = Next::default();
     for (i, (group, pod_frame)) in groups.iter().zip(&frame.pods).enumerate() {
@@ -472,14 +525,18 @@ fn show_sliding_inner<A: Clone>(
             // published to a screen reader; one leaving the row is not.
             let cmd_host = MiniHost {
                 listed: row.pods[i].shown.contains(&cmd.button),
+                moving: frame.moving,
+                aimed: aimed == Some((i, cmd.button)),
                 ..host
             };
+            // A command the pointer will not reach while the pods move has no
+            // flyout, so it neither holds open nor shows the hold hint.
+            let mut button = kit_button(item);
+            if frame.moving && aimed != Some((i, cmd.button)) {
+                button.flyout = None;
+            }
             let acts = crate::ribbon::button_with_flyout_joined(
-                &mut child,
-                &cmd_host,
-                &kit_button(item),
-                left,
-                right,
+                &mut child, &cmd_host, &button, left, right,
             );
             if !acts.is_empty() && st.press_at_rest && !frame.moving {
                 actions.extend(acts);
@@ -554,21 +611,24 @@ fn show_sliding_inner<A: Clone>(
 
         // The side arrow, then the outline.
         if visible && hides && pod_frame.cue > 0.0 {
+            // At rest the arrow is the name strip's text colour; hovered, the
+            // theme's strong text. Its ink is 4.5 by 8.5 points at 100% text.
             let base = if hovered {
-                theme.label_foreground
+                ui.visuals().strong_text_color()
             } else {
-                theme.label_foreground.gamma_multiply(0.6)
+                theme.label_foreground
             };
             let icon_mid_y = rect.top() + gap + style.icon_top + style.icon_size / 2.0;
-            let chevron = Rect::from_center_size(
+            let ink = Rect::from_center_size(
                 Pos2::new(zone.center().x, icon_mid_y),
-                egui::vec2(4.0 * s, 8.0 * s),
+                egui::vec2(4.5 * s, 8.5 * s),
             );
-            crate::glyphs::chevron(
+            crate::glyphs::side_arrow(
                 ui.painter(),
-                chevron,
+                ink,
                 crate::glyphs::Dir::Right,
                 base.gamma_multiply(pod_frame.cue),
+                1.2 * s,
             );
         }
         if visible {
@@ -2174,5 +2234,233 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The commands whose hover highlight is painted in `shapes`, by label.
+    fn hovered_labels(ctx: &egui::Context, shapes: &[egui::Shape]) -> Vec<String> {
+        let hover = ctx.global_style().visuals.widgets.hovered.weak_bg_fill;
+        let highlights: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.fill == hover => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        let mut labels: Vec<String> = texts(shapes)
+            .into_iter()
+            .filter(|(_, b, _)| highlights.iter().any(|h| h.contains(b.center())))
+            // Captions are lowercase; a letter stand-in for a missing glyph is not.
+            .filter(|(t, _, _)| t.chars().any(char::is_lowercase))
+            .map(|(t, _, _)| t)
+            .collect();
+        labels.sort();
+        labels.dedup();
+        labels
+    }
+
+    /// Whether the click flash is painted in `shapes`: its outline is 1.5 points wide.
+    fn flash_painted(shapes: &[egui::Shape]) -> bool {
+        shapes
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Rect(r) if r.stroke.width == 1.5 && r.stroke.color.a() > 0))
+    }
+
+    #[test]
+    fn while_the_pods_slide_only_the_command_the_pointer_will_reach_looks_hovered() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let (_, shapes) = frame(&ctx, 0.0, Vec::new(), 510.0, &groups, &opts);
+        let create = pod_rects(&shapes, ROW_H)[0];
+        // Create opens on a rest over its name strip; then the pointer rests on Modify.
+        let open = rest_at(
+            &ctx,
+            0.01,
+            0.8,
+            Some(create.center()),
+            510.0,
+            &groups,
+            &opts,
+        );
+        assert!(
+            open[0].width() > create.width() + 5.0,
+            "Create should open first"
+        );
+        let modify = open[1].center();
+        frame(&ctx, 0.82, vec![move_to(modify)], 510.0, &groups, &opts);
+        let (_, shapes) = frame(&ctx, 0.822, Vec::new(), 510.0, &groups, &opts);
+        let before = hovered_labels(&ctx, &shapes);
+        let mut seen: Vec<String> = Vec::new();
+        let mut moved = false;
+        let mut now = 0.822;
+        let mut last = shapes;
+        while now < 1.8 {
+            now += 0.004;
+            let (_, shapes) = frame(&ctx, now, Vec::new(), 510.0, &groups, &opts);
+            moved |= state(&ctx).moving;
+            seen.extend(hovered_labels(&ctx, &shapes));
+            last = shapes;
+        }
+        assert!(moved, "Modify never slid");
+        let after = hovered_labels(&ctx, &last);
+        seen.sort();
+        seen.dedup();
+        let allowed: Vec<String> = before.iter().chain(&after).cloned().collect();
+        for label in &seen {
+            assert!(
+                allowed.contains(label),
+                "{label} looked hovered during the slide (before {before:?}, after {after:?})"
+            );
+        }
+        assert!(
+            seen.len() <= 2,
+            "more than two commands looked hovered: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn opening_create_with_the_pointer_on_circle_keeps_circle_looking_hovered() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let (_, shapes) = frame(&ctx, 0.0, Vec::new(), 510.0, &groups, &opts);
+        let circle = caption_centre(&shapes, "circle");
+        let mut now = 0.01;
+        frame(&ctx, now, vec![move_to(circle)], 510.0, &groups, &opts);
+        let mut moved = false;
+        while now < 0.9 {
+            now += 0.004;
+            let (_, shapes) = frame(&ctx, now, Vec::new(), 510.0, &groups, &opts);
+            moved |= state(&ctx).moving;
+            let hovered = hovered_labels(&ctx, &shapes);
+            assert!(
+                hovered.iter().any(|l| l == "circle"),
+                "circle lost its hover at {now:.3} s: {hovered:?}"
+            );
+        }
+        assert!(moved, "Create never slid");
+    }
+
+    #[test]
+    fn a_normal_click_at_rest_flashes_and_runs() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let (_, shapes) = frame(&ctx, 0.0, Vec::new(), 510.0, &groups, &opts);
+        let at = caption_centre(&shapes, "line");
+        frame(&ctx, 0.01, vec![move_to(at)], 510.0, &groups, &opts);
+        frame(&ctx, 0.02, vec![press(at, true)], 510.0, &groups, &opts);
+        let (out, shapes) = frame(&ctx, 0.05, vec![press(at, false)], 510.0, &groups, &opts);
+        assert_eq!(out.actions, vec!["c.line"]);
+        assert!(flash_painted(&shapes), "a normal click should flash");
+    }
+
+    #[test]
+    fn a_click_during_a_slide_flashes_nothing() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let (_, shapes) = frame(&ctx, 0.0, Vec::new(), 510.0, &groups, &opts);
+        let create = pod_rects(&shapes, ROW_H)[0];
+        frame(
+            &ctx,
+            0.01,
+            vec![move_to(create.center())],
+            510.0,
+            &groups,
+            &opts,
+        );
+        let mut t = 0.02;
+        while t < 0.2 {
+            frame(&ctx, t, Vec::new(), 510.0, &groups, &opts);
+            t += 0.01;
+        }
+        let (_, shapes) = frame(&ctx, 0.2, Vec::new(), 510.0, &groups, &opts);
+        let at = caption_centre(&shapes, "line");
+        frame(&ctx, 0.21, vec![press(at, true)], 510.0, &groups, &opts);
+        let (out, shapes) = frame(&ctx, 0.23, vec![press(at, false)], 510.0, &groups, &opts);
+        assert!(out.actions.is_empty(), "ran {:?}", out.actions);
+        assert!(!flash_painted(&shapes), "a click during the slide flashed");
+        let mut t = 0.24;
+        while t < 0.8 {
+            let (_, shapes) = frame(&ctx, t, Vec::new(), 510.0, &groups, &opts);
+            assert!(!flash_painted(&shapes), "a flash at {t:.2} s");
+            t += 0.02;
+        }
+    }
+
+    #[test]
+    fn a_press_at_rest_released_mid_slide_runs_and_flashes_nothing() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let (_, shapes) = frame(&ctx, 0.0, Vec::new(), 510.0, &groups, &opts);
+        let at = caption_centre(&shapes, "line");
+        frame(&ctx, 0.01, vec![move_to(at)], 510.0, &groups, &opts);
+        frame(&ctx, 0.02, vec![press(at, true)], 510.0, &groups, &opts);
+        // A held press keeps the pods still, so the room changes under it: the
+        // ribbon widens, and the pods slide to the new rest while the button is down.
+        frame(&ctx, 0.1, Vec::new(), 900.0, &groups, &opts);
+        let mut t = 0.12;
+        let mut slid = false;
+        while t < 0.25 {
+            frame(&ctx, t, Vec::new(), 900.0, &groups, &opts);
+            slid |= state(&ctx).moving;
+            t += 0.01;
+        }
+        assert!(slid, "the pods should slide while the press is held");
+        let (out, shapes) = frame(&ctx, 0.25, vec![press(at, false)], 900.0, &groups, &opts);
+        assert!(out.actions.is_empty(), "ran {:?}", out.actions);
+        assert!(!flash_painted(&shapes), "a release mid-slide flashed");
+    }
+
+    #[test]
+    fn a_press_begun_mid_slide_does_not_click_once_the_pods_settle() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let (_, shapes) = frame(&ctx, 0.0, Vec::new(), 510.0, &groups, &opts);
+        let create = pod_rects(&shapes, ROW_H)[0];
+        frame(
+            &ctx,
+            0.01,
+            vec![move_to(create.center())],
+            510.0,
+            &groups,
+            &opts,
+        );
+        let mut t = 0.02;
+        while t < 0.2 {
+            frame(&ctx, t, Vec::new(), 510.0, &groups, &opts);
+            t += 0.01;
+        }
+        let (_, shapes) = frame(&ctx, 0.2, Vec::new(), 510.0, &groups, &opts);
+        let at = caption_centre(&shapes, "line");
+        frame(
+            &ctx,
+            0.21,
+            vec![move_to(at), press(at, true)],
+            510.0,
+            &groups,
+            &opts,
+        );
+        let mut t = 0.22;
+        let mut flashed = false;
+        let mut ran = Vec::new();
+        while t < 0.9 {
+            let (out, shapes) = frame(&ctx, t, Vec::new(), 510.0, &groups, &opts);
+            flashed |= flash_painted(&shapes);
+            ran.extend(out.actions);
+            t += 0.02;
+        }
+        assert!(
+            state(&ctx).slide.open_pod().is_some(),
+            "Create should be open"
+        );
+        let (out, shapes) = frame(&ctx, 0.9, vec![press(at, false)], 510.0, &groups, &opts);
+        flashed |= flash_painted(&shapes);
+        ran.extend(out.actions);
+        assert!(ran.is_empty(), "ran {ran:?} after the slide");
+        assert!(!flashed, "a press begun mid-slide flashed");
     }
 }

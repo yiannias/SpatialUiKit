@@ -146,6 +146,27 @@ pub fn chevron(painter: &Painter, rect: Rect, dir: Dir, color: Color32) {
     f.path(&chevron_points(dir), color);
 }
 
+/// The corner points of a side arrow whose stroke centreline fills `ink`
+/// exactly: the apex is at the middle of the edge the arrow points to.
+pub fn side_arrow_points(ink: Rect, dir: Dir) -> [Pos2; 3] {
+    let (l, r, t, b) = (ink.left(), ink.right(), ink.top(), ink.bottom());
+    let (mx, my) = (ink.center().x, ink.center().y);
+    match dir {
+        Dir::Right => [Pos2::new(l, t), Pos2::new(r, my), Pos2::new(l, b)],
+        Dir::Left => [Pos2::new(r, t), Pos2::new(l, my), Pos2::new(r, b)],
+        Dir::Down => [Pos2::new(l, t), Pos2::new(mx, b), Pos2::new(r, t)],
+        Dir::Up => [Pos2::new(l, b), Pos2::new(mx, t), Pos2::new(r, b)],
+    }
+}
+
+/// A side arrow (the pod's cue) drawn at its own ink size, `width` points
+/// thick. Unlike [`chevron`], the stroke's centreline spans all of `ink`, so
+/// a caller sizes the arrow in points (the reference is 4.5 by 8.5 at 100%).
+pub fn side_arrow(painter: &Painter, ink: Rect, dir: Dir, color: Color32, width: f32) {
+    let pts = side_arrow_points(ink, dir).to_vec();
+    painter.add(Shape::line(pts, Stroke::new(width, color)));
+}
+
 /// The magnifier's lens centre, radius and handle in the 0..100 unit square;
 /// the icon library's zoom family shares them, so every magnifier is one shape.
 pub const MAGNIFIER_LENS: ((f32, f32), f32) = ((44.0, 42.0), 26.0);
@@ -200,6 +221,26 @@ mod tests {
             }
         }
         assert_eq!(chevron_points(Dir::Left)[1].0, 34.0);
+    }
+
+    /// The pod arrow's ink is 4.5 wide and 8.5 tall at 100% text: the
+    /// points of the stroke fill that box exactly, whatever the box's place.
+    #[test]
+    fn the_side_arrow_ink_is_4_5_by_8_5_at_full_text() {
+        let ink = Rect::from_min_size(Pos2::new(10.0, 20.0), egui::vec2(4.5, 8.5));
+        for dir in [Dir::Right, Dir::Left] {
+            let pts = side_arrow_points(ink, dir);
+            let xs = pts.map(|p| p.x);
+            let ys = pts.map(|p| p.y);
+            let w = xs.iter().cloned().fold(f32::MIN, f32::max)
+                - xs.iter().cloned().fold(f32::MAX, f32::min);
+            let h = ys.iter().cloned().fold(f32::MIN, f32::max)
+                - ys.iter().cloned().fold(f32::MAX, f32::min);
+            assert!(
+                (w - 4.5).abs() < 1e-5 && (h - 8.5).abs() < 1e-5,
+                "{dir:?}: {w} x {h}"
+            );
+        }
     }
 
     #[test]

@@ -625,14 +625,14 @@ const SCENES: [Scene; 6] = [
 
 /// One look: its name in the picture files, its pixels per point, its Text Size
 /// percentage, and how much larger its canvas is (the 150% text needs room).
-struct Look {
-    name: &'static str,
-    ppp: f32,
-    text: u16,
-    canvas: f32,
+pub(super) struct Look {
+    pub(super) name: &'static str,
+    pub(super) ppp: f32,
+    pub(super) text: u16,
+    pub(super) canvas: f32,
 }
 
-const LOOKS: [Look; 3] = [
+pub(super) const LOOKS: [Look; 3] = [
     Look {
         name: "100",
         ppp: 1.0,
@@ -653,7 +653,7 @@ const LOOKS: [Look; 3] = [
     },
 ];
 
-fn themed(palette: &ThemePalette, look: &Look) -> egui::Context {
+pub(super) fn themed(palette: &ThemePalette, look: &Look) -> egui::Context {
     let ctx = egui::Context::default();
     ctx.set_pixels_per_point(look.ppp);
     let colors = palette.interface_colors();
@@ -668,6 +668,29 @@ fn themed(palette: &ThemePalette, look: &Look) -> egui::Context {
     crate::interface_tokens::set_interface_colors(&ctx, colors);
     crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(look.text));
     ctx
+}
+
+/// Adds the font atlas pieces in `out` to `atlas`; the whole atlas comes first.
+pub(super) fn merge_textures(atlas: &mut Option<ColorImage>, out: &egui::FullOutput) {
+    for delta in out
+        .textures_delta
+        .set
+        .iter()
+        .flat_map(|(_, deltas)| deltas.iter())
+    {
+        let ImageData::Color(image) = &delta.image;
+        let Some([x, y]) = delta.pos else {
+            *atlas = Some((**image).clone());
+            continue;
+        };
+        let full = atlas.as_mut().expect("the whole atlas comes first");
+        for row in 0..image.size[1] {
+            let from = row * image.size[0];
+            let to = (y + row) * full.size[0] + x;
+            full.pixels[to..to + image.size[0]]
+                .copy_from_slice(&image.pixels[from..from + image.size[0]]);
+        }
+    }
 }
 
 /// Draws `scene` until it settles; returns its shapes and the font atlas.
@@ -721,29 +744,41 @@ fn draw(
             let inside = egui::UiBuilder::new().max_rect(all.shrink(margin));
             ui.scope_builder(inside, |ui| add(ui, &mut values));
         });
-        for delta in out
-            .textures_delta
-            .set
-            .iter()
-            .flat_map(|(_, deltas)| deltas.iter())
-        {
-            let ImageData::Color(image) = &delta.image;
-            let Some([x, y]) = delta.pos else {
-                atlas = Some((**image).clone());
-                continue;
-            };
-            let full = atlas.as_mut().expect("the whole atlas comes first");
-            for row in 0..image.size[1] {
-                let from = row * image.size[0];
-                let to = (y + row) * full.size[0] + x;
-                full.pixels[to..to + image.size[0]]
-                    .copy_from_slice(&image.pixels[from..from + image.size[0]]);
-            }
-        }
+        merge_textures(&mut atlas, &out);
         out.textures_delta.clear();
         shapes = out.shapes;
     }
     (shapes, atlas.expect("the font atlas"))
+}
+
+/// The `.tri` text the rasterizer reads: a size line, then one triangle a line.
+pub(super) fn triangle_text(
+    ctx: &egui::Context,
+    shapes: Vec<egui::epaint::ClippedShape>,
+    canvas: Vec2,
+    ppp: f32,
+) -> String {
+    let mut text = format!("S {} {} {ppp}\n", canvas.x, canvas.y);
+    for part in ctx.tessellate(shapes, ppp) {
+        let Primitive::Mesh(mesh) = &part.primitive else {
+            continue;
+        };
+        let c = part.clip_rect;
+        for corners in mesh.indices.chunks_exact(3) {
+            let _ = write!(text, "T {} {} {} {}", c.min.x, c.min.y, c.max.x, c.max.y);
+            for &i in corners {
+                let p = mesh.vertices[i as usize];
+                let [r, g, b, a] = p.color.to_array();
+                let _ = write!(
+                    text,
+                    " {} {} {} {} {r} {g} {b} {a}",
+                    p.pos.x, p.pos.y, p.uv.x, p.uv.y
+                );
+            }
+            text.push('\n');
+        }
+    }
+    text
 }
 
 #[test]
@@ -772,26 +807,7 @@ fn dump_one_look_pictures() {
                 let (shapes, atlas) = draw(&ctx, scene, look.canvas);
                 let stem = format!("{}_{theme}_{}", scene.0, look.name);
                 let canvas = scene.1 * look.canvas;
-                let mut text = format!("S {} {} {ppp}\n", canvas.x, canvas.y);
-                for part in ctx.tessellate(shapes, ppp) {
-                    let Primitive::Mesh(mesh) = &part.primitive else {
-                        continue;
-                    };
-                    let c = part.clip_rect;
-                    for corners in mesh.indices.chunks_exact(3) {
-                        let _ = write!(text, "T {} {} {} {}", c.min.x, c.min.y, c.max.x, c.max.y);
-                        for &i in corners {
-                            let p = mesh.vertices[i as usize];
-                            let [r, g, b, a] = p.color.to_array();
-                            let _ = write!(
-                                text,
-                                " {} {} {} {} {r} {g} {b} {a}",
-                                p.pos.x, p.pos.y, p.uv.x, p.uv.y
-                            );
-                        }
-                        text.push('\n');
-                    }
-                }
+                let text = triangle_text(&ctx, shapes, canvas, ppp);
                 std::fs::write(dir.join(format!("{stem}.tri")), text).expect("triangles");
                 let mut bytes = format!("{} {}\n", atlas.size[0], atlas.size[1]).into_bytes();
                 bytes.extend(atlas.pixels.iter().flat_map(|p| p.to_array()));

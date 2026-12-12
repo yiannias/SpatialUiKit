@@ -32,6 +32,9 @@ pub mod os_style;
 #[cfg(test)]
 mod pictures {
     mod tests;
+    mod sliding {
+        mod tests;
+    }
 }
 pub mod popup;
 pub mod regional_time;

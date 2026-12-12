@@ -817,6 +817,9 @@ pub const FADE_SECS: f64 = 0.12;
 /// Points an edge or a staying command may be from its target and still count as settled.
 const SETTLED: f64 = 0.5;
 
+/// Speed in units a second above which a moving pod still counts as moving.
+const SWING_SPEED: f32 = 15.0;
+
 /// One frame of the moving row, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
@@ -983,14 +986,20 @@ impl Motion {
                 next.push(tracked);
             }
             self.pods = next;
+            // A spring can cross its target at speed, so a pod is also moving while fast.
+            let fast = |v: f32| v.abs() > SWING_SPEED;
             self.moving = self.pods.iter().any(|t| {
                 let edge_off = (t.x.value(now) - t.x.target()).abs() > SETTLED as f32
                     || ((t.x.value(now) + t.width.value(now)) - (t.x.target() + t.width.target()))
                         .abs()
                         > SETTLED as f32;
                 edge_off
+                    || fast(t.x.velocity(now))
+                    || fast(t.width.velocity(now))
                     || t.commands.iter().any(|c| {
-                        !c.leaving && (c.x.value(now) - c.x.target()).abs() > SETTLED as f32
+                        !c.leaving
+                            && ((c.x.value(now) - c.x.target()).abs() > SETTLED as f32
+                                || fast(c.x.velocity(now)))
                     })
             });
         }
@@ -2551,6 +2560,40 @@ mod tests {
         let last = frames.last().unwrap();
         assert!(!last.moving, "still moving at 0.5 s");
         assert!((last.pods[0].x - open_row.pods[0].x).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_swinging_pod_stays_moving_until_it_settles() {
+        // A spring overshoots: the pod crosses its target at speed, where its
+        // distance is briefly under SETTLED. It must not count as still there.
+        let pods = model(false, false);
+        let rest_row = rest(&pods, &M, 494.0);
+        let x = rest_row.command_x(&pods, &M, 0, 1) + 5.0;
+        let mut rig = Rig::new(pods.clone(), 494.0);
+        let mut motion = Motion::default();
+        motion.follow(0.0, &pods, &M, &rest_row, Spring::PODS_REBALANCE, false);
+        let t_open = open_create_at(&mut rig, x);
+        let open_row = rig.at(t_open, Some(x)).clone();
+        let mut t = t_open;
+        let mut seen_moving = false;
+        let mut seen_still = false;
+        while t <= t_open + 1.0 {
+            let f = motion.follow(t, &pods, &M, &open_row, Spring::PODS_REBALANCE, false);
+            if f.moving {
+                assert!(
+                    !seen_still,
+                    "moving came back at {t:.3} s without a new target"
+                );
+                seen_moving = true;
+            } else if seen_moving {
+                seen_still = true;
+            }
+            t += 0.002;
+        }
+        assert!(
+            seen_moving && seen_still,
+            "the slide should move, then settle"
+        );
     }
 
     #[test]

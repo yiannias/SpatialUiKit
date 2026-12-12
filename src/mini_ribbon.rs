@@ -234,6 +234,8 @@ fn fold_to_fit<A: Clone>(
         glyphs,
         sliding: false,
         listed: false,
+        moving: false,
+        aimed: false,
     };
     let available = ui.available_width();
     let mut shown: Vec<MiniRibbonGroup<A>> = groups.to_vec();
@@ -324,6 +326,8 @@ fn show_inner<A: Clone>(
         glyphs,
         sliding: false,
         listed: false,
+        moving: false,
+        aimed: false,
     };
     let kit_groups: Vec<RibbonGroup<A>> = groups
         .iter()
@@ -389,6 +393,11 @@ struct MiniHost<'a> {
     sliding: bool,
     /// The command is listed to a screen reader: its state is published.
     listed: bool,
+    /// The pods are sliding: the command takes no click, and shows hover only
+    /// if it is the one the pointer will be over once they stop (`aimed`).
+    moving: bool,
+    /// The command the pointer will be over once the pods stop.
+    aimed: bool,
 }
 
 impl MiniHost<'_> {
@@ -490,10 +499,15 @@ impl RibbonHost for MiniHost<'_> {
         enabled: bool,
         _disabled_hint: &str,
     ) -> egui::Response {
-        let sense = match (enabled, self.sliding) {
-            (false, _) => egui::Sense::hover(),
-            (true, true) => egui::Sense::CLICK,
-            (true, false) => egui::Sense::click(),
+        // While the pods slide, a command takes no click, so nothing is clicked or
+        // flashed. Only the command the pointer will reach (`aimed`) may show hover
+        // or a hint; the others are drawn as not hovered. The response stays
+        // enabled either way, so the screen reader state does not change.
+        let live = !self.moving || self.aimed;
+        let sense = match (enabled, self.sliding, self.moving) {
+            (false, _, _) | (true, true, true) => egui::Sense::hover(),
+            (true, true, false) => egui::Sense::CLICK,
+            (true, false, _) => egui::Sense::click(),
         };
         let size = egui::vec2(self.button_width(ui, key, label), self.style.button_height);
         let (rect, response) = ui.allocate_exact_size(size, sense);
@@ -513,7 +527,7 @@ impl RibbonHost for MiniHost<'_> {
                 crate::icon_button::IconButtonState {
                     on: selected,
                     enabled,
-                    hovered: response.hovered(),
+                    hovered: response.hovered() && live,
                 },
             );
             let icon_rect = self.icon_rect(rect);
@@ -533,7 +547,11 @@ impl RibbonHost for MiniHost<'_> {
             .map(|entry| entry.tooltip)
             .filter(|tooltip| !tooltip.is_empty())
             .unwrap_or(label);
-        response.on_hover_text(tooltip)
+        if live {
+            response.on_hover_text(tooltip)
+        } else {
+            response
+        }
     }
 }
 
