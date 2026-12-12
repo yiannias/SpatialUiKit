@@ -10,6 +10,7 @@ pub mod command_status_panel;
 pub mod cursor_card;
 pub mod dock;
 pub mod dropdown;
+pub mod folding_group;
 pub mod font_picker;
 pub mod fonts;
 pub mod form;
