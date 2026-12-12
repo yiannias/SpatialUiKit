@@ -3067,3 +3067,213 @@ mod pod_outline_tests {
         assert!(is_outline_of(&last, rect, FRAME_STROKE));
     }
 }
+
+#[cfg(test)]
+mod pod_render_dump {
+    //! Dumps the triangles egui paints for pods and a fly-out column, for
+    //! `docs/render/2026-12-12_pod-corners-render.py` (Chris, 2026-12-12: the
+    //! outline is the last thing a pod paints, at 100% and 125%, dark and
+    //! light). Run: `POD_DUMP_DIR=<dir> cargo test --lib dump_pod_corners -- --ignored`.
+    //! Labels are empty, so the render has no text: the corners are what is
+    //! checked. Each pod's content background runs to the pod's right edge.
+    use super::*;
+    use egui::epaint::Primitive;
+    use egui::{Pos2, Rect, Vec2, Visuals};
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+
+    const ROW_H: f32 = 56.0;
+
+    fn scene(ctx: &egui::Context, dark: bool) -> Vec<egui::epaint::ClippedShape> {
+        let mut style = ModuleFrameStyle::default();
+        if !dark {
+            style.border = egui::Color32::from_rgb(150, 151, 158);
+            style.label_background = egui::Color32::from_rgb(0xDD, 0xDE, 0xE2);
+            style.label_foreground = egui::Color32::from_rgb(0x33, 0x34, 0x38);
+            style.fill = Some(egui::Color32::from_rgb(0xF0, 0xF0, 0xF2));
+        }
+        let highlight = egui::Color32::from_rgb(255, 178, 82);
+        let pods: [(&str, Rect, PodStyle, f32); 4] = [
+            (
+                "normal",
+                Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(150.0, ROW_H)),
+                PodStyle::default(),
+                1.0,
+            ),
+            (
+                "highlighted",
+                Rect::from_min_size(Pos2::new(200.0, 20.0), Vec2::new(150.0, ROW_H)),
+                PodStyle {
+                    border: Some(highlight),
+                    label_background: Some(highlight.gamma_multiply(0.35)),
+                    ..PodStyle::default()
+                },
+                1.0,
+            ),
+            (
+                "tall",
+                Rect::from_min_size(Pos2::new(380.0, 20.0), Vec2::new(150.0, 90.0)),
+                PodStyle {
+                    height: Some(90.0),
+                    ..PodStyle::default()
+                },
+                1.0,
+            ),
+            (
+                "animating",
+                Rect::from_min_size(Pos2::new(20.0, 120.0), Vec2::new(150.0, ROW_H)),
+                PodStyle::default(),
+                0.4,
+            ),
+        ];
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(560.0, 260.0))),
+                ..Default::default()
+            },
+            |ui| {
+                for (_, outer, pod, opacity) in pods.iter() {
+                    let (child, outline) = module_frame_at(
+                        ui,
+                        *outer,
+                        "",
+                        outer.width() - 16.0 - 16.0,
+                        ROW_H,
+                        style,
+                        *pod,
+                        *opacity,
+                    );
+                    let mut child = child;
+                    let fill = Rect::from_min_max(
+                        Pos2::new(child.max_rect().min.x, outer.min.y),
+                        Pos2::new(outer.max.x, outer.max.y),
+                    );
+                    child
+                        .painter()
+                        .rect_filled(fill, 0.0, egui::Color32::from_rgb(190, 60, 60));
+                    paint_pod_outline(ui, outline);
+                }
+            },
+        );
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    fn flow_out_scene(ctx: &egui::Context, dark: bool) -> Vec<egui::epaint::ClippedShape> {
+        let pod = Rect::from_min_size(Pos2::new(200.0, 120.0), Vec2::new(150.0, ROW_H));
+        let column =
+            Rect::from_min_size(Pos2::new(pod.left(), pod.bottom()), Vec2::new(110.0, ROW_H));
+        let fill = if dark {
+            egui::Color32::from_rgb(0x2A, 0x2B, 0x30)
+        } else {
+            egui::Color32::from_rgb(0xF0, 0xF0, 0xF2)
+        };
+        let stroke_colour = egui::Color32::from_rgb(255, 178, 82);
+        let stroke = egui::Stroke::new(1.0, stroke_colour);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(560.0, 260.0))),
+                ..Default::default()
+            },
+            |ui| {
+                // The pod's own frame first, then the fly-out's combined outline in
+                // its own foreground layer, as the app draws it.
+                let painter = ui.painter().clone();
+                painter.rect_filled(pod, pod_corner_radius(ROW_H), fill);
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("pod_corner_flow_out"),
+                ));
+                paint_flow_out(
+                    &painter,
+                    pod,
+                    pod_corner_radius(ROW_H),
+                    column,
+                    pod_corner_radius(ROW_H),
+                    Join::Flush,
+                    Join::Flare,
+                    fill,
+                    stroke,
+                    egui::Color32::TRANSPARENT,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    fn dump(
+        path: &std::path::Path,
+        ctx: &egui::Context,
+        shapes: Vec<egui::epaint::ClippedShape>,
+        ppp: f32,
+    ) {
+        let primitives = ctx.tessellate(shapes, ppp);
+        let mut text = String::new();
+        for clipped in &primitives {
+            let Primitive::Mesh(mesh) = &clipped.primitive else {
+                continue;
+            };
+            let clip = clipped.clip_rect;
+            for tri in mesh.indices.chunks_exact(3) {
+                let _ = write!(
+                    text,
+                    "T {} {} {} {}",
+                    clip.min.x, clip.min.y, clip.max.x, clip.max.y
+                );
+                for &i in tri {
+                    let v = mesh.vertices[i as usize];
+                    let c = v.color;
+                    let _ = write!(
+                        text,
+                        " {} {} {} {} {} {}",
+                        v.pos.x,
+                        v.pos.y,
+                        c.r(),
+                        c.g(),
+                        c.b(),
+                        c.a()
+                    );
+                }
+                text.push('\n');
+            }
+        }
+        std::fs::File::create(path)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .expect("write the triangle dump");
+    }
+
+    #[test]
+    #[ignore = "writes render dumps; set POD_DUMP_DIR and run with --ignored"]
+    fn dump_pod_corners_for_the_render() {
+        let Some(dir) = std::env::var_os("POD_DUMP_DIR") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("out dir");
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            for ppp in [1.0f32, 1.25] {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(ppp);
+                ctx.set_visuals(if dark {
+                    Visuals::dark()
+                } else {
+                    Visuals::light()
+                });
+                // Warm up so egui's first-frame fade is settled.
+                let _ = scene(&ctx, dark);
+                let _ = flow_out_scene(&ctx, dark);
+                let pods = scene(&ctx, dark);
+                let flow = flow_out_scene(&ctx, dark);
+                let mut all = pods;
+                all.extend(flow);
+                dump(
+                    &dir.join(format!("pods-{theme}-{}.txt", (ppp * 100.0) as u32)),
+                    &ctx,
+                    all,
+                    ppp,
+                );
+            }
+        }
+    }
+}
