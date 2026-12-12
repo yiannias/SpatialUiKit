@@ -179,7 +179,7 @@ pub fn render_field(
         if active {
             Stroke::new(1.25, accent)
         } else {
-            visuals.widgets.noninteractive.bg_stroke
+            Stroke::new(1.0, crate::sketch::control_line(ui))
         },
         egui::StrokeKind::Inside,
     );

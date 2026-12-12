@@ -342,7 +342,7 @@ fn show<T: PartialEq + Clone>(
     ui.painter().rect_stroke(
         track,
         CornerRadius::same(5),
-        Stroke::new(1.0, crate::sketch::colors(ui).field_border),
+        Stroke::new(1.0, crate::sketch::control_line(ui)),
         StrokeKind::Inside,
     );
     if let Some(value) = chosen {
@@ -488,7 +488,7 @@ pub fn icon_choice_toggle<T: PartialEq + Clone>(
     painter.rect_stroke(
         rect,
         CornerRadius::same((5.0 * scale).round() as u8),
-        Stroke::new(1.0, crate::sketch::colors(ui).field_border),
+        Stroke::new(1.0, crate::sketch::control_line(ui)),
         StrokeKind::Inside,
     );
     if let Some(value) = chosen {
@@ -514,7 +514,7 @@ mod tests {
             let mut rect = Rect::NOTHING;
             let mut line = Color32::TRANSPARENT;
             let mut draw = |ui: &mut Ui| {
-                line = crate::sketch::colors(ui).field_border;
+                line = crate::sketch::control_line(ui);
                 let mut current = 1;
                 rect = if icons {
                     let at = Rect::from_min_size(Pos2::ZERO, icon_choice_toggle_size(2, 1.0));

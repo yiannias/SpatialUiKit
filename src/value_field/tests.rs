@@ -1022,3 +1022,32 @@ mod one_box_tests {
         assert!(number_field.width() > 0.0);
     }
 }
+
+/// The built-in Light theme publishes no interface colours. Its fields once
+/// took Dark's fill under Light's dark text, which nobody could read (found in
+/// the one-look pictures, 2026-12-12).
+#[test]
+fn a_fields_text_is_readable_in_the_light_theme() {
+    for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(visuals);
+        let mut value = 2.5;
+        let mut draw = |ui: &mut egui::Ui| {
+            NumberField::new(&mut value, 0.0..=9.0).show(ui);
+        };
+        ctx.run_ui(Default::default(), |ui| draw(ui))
+            .drop_without_applying_deltas();
+        let out = crate::layout_output(ctx.run_ui(Default::default(), |ui| draw(ui)));
+        let fill = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill.a() == 255 => Some(r.fill),
+            _ => None,
+        });
+        let ink = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.job.sections[0].format.color),
+            _ => None,
+        });
+        let (fill, ink) = (fill.expect("a box"), ink.expect("a number"));
+        let contrast = crate::os_style::contrast_ratio(ink, fill);
+        assert!(contrast >= 4.5, "{ink:?} on {fill:?} is {contrast}");
+    }
+}

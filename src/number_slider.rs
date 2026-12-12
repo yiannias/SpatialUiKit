@@ -147,11 +147,8 @@ impl<'a> NumberSlider<'a> {
                     ui.spacing_mut().slider_width = width;
                 }
                 let before = val;
-                let mut slider = egui::Slider::new(&mut val, self.range.clone()).show_value(false);
-                if let Some(step) = self.step {
-                    slider = slider.step_by(step);
-                }
-                let track = ui.add(slider);
+                let track =
+                    crate::slider::round_slider(ui, &mut val, self.range.clone(), self.step);
                 if track.changed() {
                     if hold.is_some() || track.dragged() || track.is_pointer_button_down_on() {
                         let start = hold.map_or(before, |h| h.start);

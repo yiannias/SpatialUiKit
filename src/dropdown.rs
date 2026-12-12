@@ -1158,7 +1158,7 @@ impl<'a> Dropdown<'a> {
             // The one control outline (Chris, 2026-12-12): the number field's
             // 1 point line, drawn last so the face never covers it. Open and
             // hovered keep their own stronger outline where the style has one.
-            let rest = crate::sketch::colors(ui).field_border;
+            let rest = crate::sketch::control_line(ui);
             let stroke = if st.open {
                 style.border_strong
             } else if response.hovered() && enabled && style.border_hover != Color32::TRANSPARENT {

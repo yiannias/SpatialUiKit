@@ -20,6 +20,7 @@ pub mod idle_input;
 pub mod interface_tokens;
 pub mod layers;
 pub mod list_nav;
+pub mod manager_window;
 pub mod menu;
 pub mod mini_ribbon;
 pub mod modal;
@@ -28,6 +29,10 @@ pub mod navigation;
 pub mod number_slider;
 pub mod off_on_switch;
 pub mod os_style;
+#[cfg(test)]
+mod pictures {
+    mod tests;
+}
 pub mod popup;
 pub mod regional_time;
 pub mod reorder;
@@ -38,6 +43,8 @@ pub mod search;
 pub mod selection;
 pub mod settings;
 pub mod sketch;
+pub mod slide_choice;
+pub mod slider;
 pub mod spacing;
 pub mod style_list;
 pub mod swatch;
@@ -51,6 +58,7 @@ pub mod virtual_list;
 pub use theme::section_label;
 pub mod tokens;
 pub mod window_chrome;
+pub mod window_zoom;
 
 /// Keep shapes, interaction and viewport output from a headless layout pass.
 /// Without a renderer there is no GPU texture cache to update.

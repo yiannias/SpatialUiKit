@@ -14,6 +14,22 @@ pub fn colors(ui: &egui::Ui) -> crate::interface_tokens::InterfaceColors {
     crate::interface_tokens::interface_colors(ui.ctx())
 }
 
+/// The one outline every row control wears (One Look, Chris 2026-12-12): the
+/// theme's `field_border`. The built-in Light theme has no interface colours,
+/// and [`colors`] answers Dark's for it, so it takes the platform's line.
+pub fn control_line(ui: &egui::Ui) -> Color32 {
+    crate::interface_tokens::theme_colors(ui).map_or_else(
+        || ui.visuals().widgets.noninteractive.bg_stroke.color,
+        |c| c.field_border,
+    )
+}
+
+/// The fill of a box the user types in; see [`control_line`] for Light.
+pub fn field_fill(ui: &egui::Ui) -> Color32 {
+    crate::interface_tokens::theme_colors(ui)
+        .map_or_else(|| ui.visuals().extreme_bg_color, |c| c.field)
+}
+
 /// Colors taken from the sketch's fills and borders. Color stays out of the
 /// chrome: only previews, color chips and the selection use it.
 ///
@@ -795,7 +811,7 @@ pub fn footer_frame(ui: &egui::Ui, rect: Rect) {
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(6),
-        Stroke::new(2.0, colors(ui).field_border),
+        Stroke::new(2.0, control_line(ui)),
         StrokeKind::Inside,
     );
 }

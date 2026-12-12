@@ -101,7 +101,6 @@ impl<'t> ValueField<'t> {
         // keeps its place in the paint order), the text is drawn with no frame
         // of its own, and the outline is painted last, whole all the way round.
         let radius = field_radius(ui);
-        let colours = crate::sketch::colors(ui);
         let fill_at = ui.painter().add(egui::Shape::Noop);
         let font = ui
             .style()
@@ -118,14 +117,14 @@ impl<'t> ValueField<'t> {
         let rect = output.response.response.rect;
         ui.painter().set(
             fill_at,
-            egui::Shape::rect_filled(rect, radius, colours.field),
+            egui::Shape::rect_filled(rect, radius, crate::sketch::field_fill(ui)),
         );
         caret_by_x(ui, &mut output);
         select_all_on_focus(ui, &mut output);
         ui.painter().rect_stroke(
             rect,
             radius,
-            egui::Stroke::new(1.0, colours.field_border),
+            egui::Stroke::new(1.0, crate::sketch::control_line(ui)),
             egui::StrokeKind::Inside,
         );
         output

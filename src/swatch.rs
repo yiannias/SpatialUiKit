@@ -17,7 +17,7 @@ pub fn color_swatch(ui: &mut Ui, color: Color32) -> Response {
     ui.painter().rect_stroke(
         rect,
         radius,
-        Stroke::new(1.0, crate::sketch::colors(ui).field_border),
+        Stroke::new(1.0, crate::sketch::control_line(ui)),
         StrokeKind::Inside,
     );
     response

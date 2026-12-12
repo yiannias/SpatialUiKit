@@ -1,5 +1,5 @@
 //! One folding group for lists and settings alike (One Look, Chris
-//! 2026-12-12): an arrow, a title, and rows indented 16 under it. A nested
+//! 2026-12-12): an arrow, a title, and rows indented under it. A nested
 //! group's title is smaller (12, not 13.7) and its rows go 16 further in. Each
 //! row hangs from a rounded branch (see [`tree_branches`](crate::tree_branches)),
 //! but a group with a single row draws no branch: that row keeps its indent. A
@@ -15,8 +15,11 @@ use egui::{Key, Modifiers, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, UiBui
 
 use crate::glyphs::{self, Dir};
 
-/// Rows sit this far right of the group's left edge.
+/// A nested group sits this far right of the one it is in.
 pub const INDENT: f32 = 16.0;
+/// A row's contents start this far right of the group's left edge, a little in
+/// from the title's own text.
+pub const ROW_INDENT: f32 = 28.0;
 /// Corner radius of each rounded branch.
 pub const BRANCH_RADIUS: f32 = 6.0;
 /// The title size of a top-level group.
@@ -26,7 +29,7 @@ pub const NESTED_TITLE_SIZE: f32 = 12.0;
 /// The arrow's square hit area; the trunk drops from its centre.
 const ARROW_SIDE: f32 = 16.0;
 /// Space between a branch's end and the row's contents.
-const BRANCH_GAP: f32 = 2.0;
+const BRANCH_GAP: f32 = 4.0;
 
 /// Collects the rows of an open group so each can get its branch.
 #[derive(Default)]
@@ -39,7 +42,7 @@ pub struct GroupRows {
 impl GroupRows {
     /// Adds one row, indented under the group's title.
     pub fn row<R>(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let inner = indented(ui, |ui| ui.horizontal(add));
+        let inner = indented(ui, ROW_INDENT, |ui| ui.horizontal(add));
         let rect = inner.response.rect;
         self.ends.push(Pos2::new(rect.left(), rect.center().y));
         inner.inner
@@ -55,7 +58,7 @@ impl GroupRows {
         default_open: bool,
         add_rows: impl FnOnce(&mut GroupRows, &mut Ui),
     ) -> bool {
-        let (open, header) = indented(ui, |ui| {
+        let (open, header) = indented(ui, INDENT, |ui| {
             show(ui, id, title, None, true, default_open, add_rows)
         });
         self.ends.push(Pos2::new(header.left(), header.center().y));
@@ -63,10 +66,10 @@ impl GroupRows {
     }
 }
 
-/// Runs `add` with its left edge [`INDENT`] further in.
-fn indented<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// Runs `add` with its left edge `by` further in.
+fn indented<R>(ui: &mut Ui, by: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let mut room = ui.available_rect_before_wrap();
-    room.min.x += INDENT;
+    room.min.x += by;
     ui.scope_builder(UiBuilder::new().max_rect(room), add).inner
 }
 

@@ -61,10 +61,11 @@ pub fn row_text_font(ui: &egui::Ui) -> egui::FontId {
 
 /// A row control's height for `font`: `ROW_CONTROL_HEIGHT`, or the font's text
 /// height plus 4 points when text is larger, so text is never cut off (the
-/// Scale dropdown's rule, SDB `drafting_scale_picker::scale_expander`).
+/// Scale dropdown's rule, SDB `drafting_scale_picker::scale_expander`). In a
+/// window with its own zoom the 22 points zoom with it.
 pub fn row_control_height(ui: &egui::Ui, font: &egui::FontId) -> f32 {
     let text = ui.ctx().fonts_mut(|fonts| fonts.row_height(font));
-    ROW_CONTROL_HEIGHT.max(text + 4.0)
+    (ROW_CONTROL_HEIGHT * crate::window_zoom::current(ui)).max(text + 4.0)
 }
 
 /// Helper text: the size of a hint under a control.

@@ -426,7 +426,7 @@ text "Walls" at [48.0 42.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #BEBEBEFF
 == dark false mixed false y 40 closed hover
 clip [[0.0 0.0] - [900.0 700.0]]
 rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #DCDCDCFF stroke 0 #00000000
@@ -555,7 +555,7 @@ text "Walls" at [48.0 42.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #BEBEBEFF
 clip [[0.0 0.0] - [900.0 700.0]]
 rect [[39.0 39.0] - [131.0 63.0]] rCornerRadius { nw: 7, ne: 7, sw: 7, se: 7 } fill #00000000 stroke 1 #00537DFF
 == dark false mixed true y 40 closed
@@ -566,7 +566,7 @@ text "Multiple" at [48.0 42.5] #3C3C3CFF true
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #BEBEBEFF
 == dark false mixed true y 40 closed hover
 clip [[0.0 0.0] - [900.0 700.0]]
 rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #DCDCDCFF stroke 0 #00000000
@@ -697,7 +697,7 @@ text "Multiple" at [48.0 42.5] #3C3C3CFF true
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #BEBEBEFF
 clip [[0.0 0.0] - [900.0 700.0]]
 rect [[39.0 39.0] - [131.0 63.0]] rCornerRadius { nw: 7, ne: 7, sw: 7, se: 7 } fill #00000000 stroke 1 #00537DFF
 == dark false mixed false y 640 closed
@@ -708,7 +708,7 @@ text "Walls" at [48.0 642.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 649.5], [119.5 652.5], [122.5 649.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #BEBEBEFF
 == dark false mixed false y 640 closed hover
 clip [[0.0 0.0] - [900.0 700.0]]
 rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #DCDCDCFF stroke 0 #00000000
@@ -835,6 +835,6 @@ text "Walls" at [48.0 642.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 649.5], [119.5 652.5], [122.5 649.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #BEBEBEFF
 clip [[0.0 0.0] - [900.0 700.0]]
 rect [[39.0 639.0] - [131.0 663.0]] rCornerRadius { nw: 7, ne: 7, sw: 7, se: 7 } fill #00000000 stroke 1 #00537DFF

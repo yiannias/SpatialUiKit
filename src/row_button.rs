@@ -50,7 +50,7 @@ pub fn row_button(ui: &mut Ui, label: &str) -> Response {
             rect,
             radius,
             state.weak_bg_fill,
-            state.bg_stroke,
+            egui::Stroke::new(1.0, crate::sketch::control_line(ui)),
             egui::StrokeKind::Inside,
         );
         let ink = if ui.is_enabled() {

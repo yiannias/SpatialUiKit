@@ -19,7 +19,7 @@ rect [[96.2 12.0] - [180.4 30.0]] r4 fill #FF_FF_FF_FF stroke 0 #00_00_00_00
 rect [[96.2 12.0] - [180.4 30.0]] r4 fill #00_00_00_00 stroke 1 #00_00_00_18
 text "Calligraphy" at [106.2 13.5] #20_20_24_FF
 text "On paper" at [195.4 13.5] #4A_4C_54_FF
-rect [[10.0 10.0] - [266.6 32.0]] r5 fill #00_00_00_00 stroke 1 #4A_4B_52_FF
+rect [[10.0 10.0] - [266.6 32.0]] r5 fill #00_00_00_00 stroke 1 #BE_BE_BE_FF
 == dark false width 120 -> [[10.0 10.0] - [130.0 68.0]]
 rect [[10.0 10.0] - [130.0 68.0]] r5 fill #E2_E3_E8_FF stroke 0 #00_00_00_00
 text "Normal" at [48.6 13.5] #4A_4C_54_FF
@@ -27,4 +27,4 @@ rect [[12.0 30.0] - [128.0 48.0]] r4 fill #FF_FF_FF_FF stroke 0 #00_00_00_00
 rect [[12.0 30.0] - [128.0 48.0]] r4 fill #00_00_00_00 stroke 1 #00_00_00_18
 text "Calligraphy" at [37.9 31.5] #20_20_24_FF
 text "On paper" at [42.9 49.5] #4A_4C_54_FF
-rect [[10.0 10.0] - [130.0 68.0]] r5 fill #00_00_00_00 stroke 1 #4A_4B_52_FF
+rect [[10.0 10.0] - [130.0 68.0]] r5 fill #00_00_00_00 stroke 1 #BE_BE_BE_FF

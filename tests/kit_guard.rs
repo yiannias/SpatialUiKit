@@ -174,7 +174,7 @@ const RULES: &[Rule] = &[
             concat!("add(Slider", "::new("),
         ],
         allowed: &[
-            ("number_slider.rs", 1, "stays: the owner"),
+            ("slider.rs", 1, "stays: the owner"),
             (
                 "command_status_panel.rs",
                 1,
