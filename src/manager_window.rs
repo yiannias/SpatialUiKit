@@ -1,7 +1,8 @@
 //! The one manager window (One Look, Chris 2026-12-12): a framed list at the
 //! left, a framed side at the right with the edited item's name above it, and a
 //! footer across the whole window. Every number is in points at 100% zoom and
-//! scales with the window's own zoom.
+//! scales with the live text size and the window's own zoom
+//! ([`crate::theme::current_text_scale`]).
 //!
 //! ```text
 //! 24 | Dimension Styles        14 | Default                        | 24
@@ -61,12 +62,22 @@ pub const SCROLL_TO_CONTENTS: f32 = 8.0;
 /// The picked row's inset from the frame; the search row's inset.
 const ROW_INSET: f32 = 7.0;
 const SEARCH_INSET: f32 = 8.0;
+/// The side's least width.
+const SIDE_MIN_WIDTH: f32 = 240.0;
 /// A side's contents, in from its frame.
 const SIDE_INSET: f32 = 14.0;
 /// Between a preview and the frame under it.
 const PREVIEW_GAP: f32 = 10.0;
 /// A heading's indent from its frame.
 const HEADING_INDENT: f32 = 6.0;
+/// A pill's height and its padding on each side of its caption.
+const PILL_HEIGHT: f32 = 18.0;
+const PILL_PAD: f32 = 10.0;
+/// The pill's caption, and the text of a preview's label.
+const PILL_TEXT: &str = "Set Current";
+const PREVIEW_LABEL: f32 = 12.0;
+/// The row of a list with a pill has a height of its own (see [`list_row_with`]).
+const ROW_WITH_HEIGHT: f32 = 26.0;
 
 /// The question asked when a window closes with edits that were not applied.
 pub const CLOSE_HEADING: &str = "Unsaved changes";
@@ -85,18 +96,19 @@ pub struct ManagerLayout {
     pub footer: Rect,
 }
 
-/// Lays out a window filling `window` at `zoom`.
-pub fn layout(window: Rect, zoom: f32) -> ManagerLayout {
-    let footer_top = (window.bottom() - FOOTER_HEIGHT * zoom).max(window.top());
+/// Lays out a window filling `window` at `scale`, the live text scale (which
+/// includes the window's zoom).
+pub fn layout(window: Rect, scale: f32) -> ManagerLayout {
+    let footer_top = (window.bottom() - FOOTER_HEIGHT * scale).max(window.top());
     let footer = Rect::from_min_max(Pos2::new(window.left(), footer_top), window.max);
     let (left, right) = (
-        window.left() + MARGIN * zoom,
-        window.right() - MARGIN * zoom,
+        window.left() + MARGIN * scale,
+        window.right() - MARGIN * scale,
     );
-    let top = window.top() + FRAME_TOP * zoom;
-    let bottom = (footer_top - GAP * zoom).max(top);
-    let width = (window.width() * LIST_SHARE).clamp(LIST_MIN_WIDTH * zoom, LIST_WIDTH * zoom);
-    let side_left = left + width + GAP * zoom;
+    let top = window.top() + FRAME_TOP * scale;
+    let bottom = (footer_top - GAP * scale).max(top);
+    let width = (window.width() * LIST_SHARE).clamp(LIST_MIN_WIDTH * scale, LIST_WIDTH * scale);
+    let side_left = left + width + GAP * scale;
     ManagerLayout {
         list: Rect::from_min_max(Pos2::new(left, top), Pos2::new(left + width, bottom)),
         side: Rect::from_min_max(
@@ -214,15 +226,18 @@ impl<'a> ManagerWindow<'a> {
         };
         ui.scope_builder(UiBuilder::new().max_rect(window), |ui| {
             window_zoom::apply(ui, zoom);
+            // After the zoom: the live text size, with the Text Size setting
+            // and the window's zoom both in it.
+            let scale = crate::theme::current_text_scale(ui);
             ui.painter()
                 .rect_filled(window, 0.0, ui.visuals().panel_fill);
-            let parts = layout(window, zoom);
+            let parts = layout(window, scale);
             let mut contents = ManagerBody {
                 id,
                 zoom,
+                scale,
                 parts,
                 side_top: parts.side.top(),
-                list_bottom: parts.list.bottom(),
             };
             let above = Rect::from_min_max(window.min, parts.footer.right_top());
             let state = ui
@@ -232,7 +247,7 @@ impl<'a> ManagerWindow<'a> {
                 .inner;
             let viewport = viewport_id(ui.ctx());
             ui.data_mut(|d| d.insert_temp(viewport, (id, state.unsaved)));
-            let pressed = draw_footer(ui, parts.footer, zoom, &footer, &state, extra);
+            let pressed = draw_footer(ui, parts.footer, zoom, scale, &footer, &state, extra);
             out.primary = pressed.primary;
             out.leading = pressed.leading;
             if pressed.close {
@@ -245,7 +260,7 @@ impl<'a> ManagerWindow<'a> {
                 }
             }
             // Last, so the question covers the footer too.
-            if let Some(discard) = close_question(ui, id, window, zoom, state.unsaved) {
+            if let Some(discard) = close_question(ui, id, window, zoom, scale, state.unsaved) {
                 out.close |= discard;
                 out.discard |= discard && state.unsaved;
             }
@@ -280,13 +295,20 @@ pub fn request_close(ctx: &egui::Context) -> bool {
 
 /// The question over the window. `Some(true)` closes, `Some(false)` keeps
 /// editing, `None` while it waits or when there is none.
-fn close_question(ui: &mut Ui, id: Id, window: Rect, zoom: f32, unsaved: bool) -> Option<bool> {
+fn close_question(
+    ui: &mut Ui,
+    id: Id,
+    window: Rect,
+    zoom: f32,
+    scale: f32,
+    unsaved: bool,
+) -> Option<bool> {
     let key = question_id(id);
     if !ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
         return None;
     }
     let answer = if unsaved {
-        ask(ui, id, window, zoom)
+        ask(ui, id, window, zoom, scale)
     } else {
         // Applied since the question came up: nothing is left to lose.
         Some(true)
@@ -298,32 +320,32 @@ fn close_question(ui: &mut Ui, id: Id, window: Rect, zoom: f32, unsaved: bool) -
     answer
 }
 
-fn ask(ui: &mut Ui, id: Id, window: Rect, zoom: f32) -> Option<bool> {
+fn ask(ui: &mut Ui, id: Id, window: Rect, zoom: f32, scale: f32) -> Option<bool> {
     let c = colors(ui);
     // In the window's own layer, over its contents: the scrim takes every click.
     ui.interact(window, id.with("scrim"), Sense::click_and_drag());
     ui.painter().rect_filled(window, 0.0, c.scrim);
-    let button = FOOTER_BUTTON * zoom;
-    let gap = FOOTER_BUTTON_GAP * zoom;
-    let inset = 20.0 * zoom;
+    let button = FOOTER_BUTTON * scale;
+    let gap = FOOTER_BUTTON_GAP * scale;
+    let inset = 20.0 * scale;
     let size = Vec2::new(
         button.x * 2.0 + gap + inset * 2.0,
-        button.y + 76.0 * zoom + inset,
+        button.y + 76.0 * scale + inset,
     );
     let card = Rect::from_center_size(window.center(), size);
     ui.painter().rect_filled(
         card,
-        FRAME_RADIUS * zoom,
+        FRAME_RADIUS * scale,
         ui.visuals().window_fill().to_opaque(),
     );
-    outline(ui, card, FRAME_RADIUS * zoom, 1.0);
+    outline(ui, card, FRAME_RADIUS * scale, 1.0);
     let text = |y: f32, text: &str, size: f32, ink| {
-        let at = card.min + Vec2::new(inset, y * zoom);
+        let at = card.min + Vec2::new(inset, y * scale);
         ui.painter().text(
             at,
             Align2::LEFT_TOP,
             text,
-            FontId::proportional(size * zoom),
+            FontId::proportional(size * scale),
             ink,
         );
     };
@@ -334,8 +356,8 @@ fn ask(ui: &mut Ui, id: Id, window: Rect, zoom: f32) -> Option<bool> {
         let left = card.left() + inset + (button.x + gap) * index;
         Rect::from_min_size(Pos2::new(left, top), button)
     };
-    let discard = footer_button(ui, place(0.0), zoom, CLOSE_DISCARD, false, true);
-    let keep = footer_button(ui, place(1.0), zoom, CLOSE_KEEP, true, true);
+    let discard = footer_button(ui, place(0.0), zoom, scale, CLOSE_DISCARD, false, true);
+    let keep = footer_button(ui, place(1.0), zoom, scale, CLOSE_KEEP, true, true);
     keep.request_focus();
     if discard.clicked() {
         return Some(true);
@@ -362,16 +384,18 @@ struct Pressed {
     close: bool,
 }
 
-/// A 120 x 34 button filling `rect`, with the footer's 2 point frame.
+/// A 120 x 34 button at the text scale filling `rect`, with the footer's
+/// 2 point frame (which scales with the window's zoom only).
 fn footer_button(
     ui: &mut Ui,
     rect: Rect,
     zoom: f32,
+    scale: f32,
     label: &str,
     primary: bool,
     enabled: bool,
 ) -> Response {
-    let radius = 6.0 * zoom;
+    let radius = 6.0 * scale;
     let c = colors(ui);
     // Centred, or a button wider than its caption draws it at the left.
     let builder = UiBuilder::new()
@@ -407,6 +431,7 @@ fn draw_footer(
     ui: &mut Ui,
     rect: Rect,
     zoom: f32,
+    scale: f32,
     footer: &Footer<'_>,
     state: &BodyState,
     extra: Option<&mut dyn FnMut(&mut Ui)>,
@@ -415,32 +440,32 @@ fn draw_footer(
     ui.painter().hline(rect.x_range(), rect.top(), line);
 
     let mut pressed = Pressed::default();
-    let size = FOOTER_BUTTON * zoom;
-    let bottom = rect.bottom() - FOOTER_BUTTON_BOTTOM * zoom;
-    let mut right = rect.right() - MARGIN * zoom;
+    let size = FOOTER_BUTTON * scale;
+    let bottom = rect.bottom() - FOOTER_BUTTON_BOTTOM * scale;
+    let mut right = rect.right() - MARGIN * scale;
     let mut next = || {
         let slot = Rect::from_min_max(Pos2::new(right, bottom) - size, Pos2::new(right, bottom));
-        right = slot.left() - FOOTER_BUTTON_GAP * zoom;
+        right = slot.left() - FOOTER_BUTTON_GAP * scale;
         slot
     };
     // Laid out from the right, so a missing button leaves no hole.
     if let Some(label) = footer.primary {
-        let mut button = footer_button(ui, next(), zoom, label, true, state.ready);
+        let mut button = footer_button(ui, next(), zoom, scale, label, true, state.ready);
         if !state.ready && !state.not_ready_hint.is_empty() {
             button = button.disabled_hover_hint(state.not_ready_hint.as_str());
         }
         pressed.primary = button.clicked();
     }
-    pressed.close = footer_button(ui, next(), zoom, footer.close, false, true).clicked();
+    pressed.close = footer_button(ui, next(), zoom, scale, footer.close, false, true).clicked();
     if let Some(label) = footer.leading {
-        pressed.leading = footer_button(ui, next(), zoom, label, false, true).clicked();
+        pressed.leading = footer_button(ui, next(), zoom, scale, label, false, true).clicked();
     }
 
     // The zoom text, the small controls and the message share what is left.
     let middle = bottom - size.y / 2.0;
     let room = Rect::from_min_max(
-        Pos2::new(rect.left() + MARGIN * zoom, middle - size.y / 2.0),
-        Pos2::new(right - GAP * zoom, middle + size.y / 2.0),
+        Pos2::new(rect.left() + MARGIN * scale, middle - size.y / 2.0),
+        Pos2::new(right - GAP * scale, middle + size.y / 2.0),
     );
     if room.is_positive() {
         let builder = UiBuilder::new()
@@ -448,15 +473,17 @@ fn draw_footer(
             .layout(Layout::left_to_right(Align::Center));
         ui.scope_builder(builder, |ui| {
             ui.set_clip_rect(room.intersect(ui.clip_rect()));
-            ui.spacing_mut().item_spacing.x = GAP * zoom;
+            ui.spacing_mut().item_spacing.x = GAP * scale;
             let quiet = |text: &str, size| RichText::new(text).size(size).weak();
-            // At a fixed size, so it can be read at 50%.
-            ui.add(egui::Label::new(quiet(&zoom_text(zoom), 11.0)).truncate());
+            // The Text Size setting scales it, the zoom does not: it stays
+            // readable at 50%.
+            let zoom_size = 11.0 * scale / zoom;
+            ui.add(egui::Label::new(quiet(&zoom_text(zoom), zoom_size)).truncate());
             if let Some(extra) = extra {
                 extra(ui);
             }
             if !footer.message.is_empty() {
-                let message = quiet(footer.message, 12.0 * zoom);
+                let message = quiet(footer.message, 12.0 * scale);
                 ui.add(egui::Label::new(message).truncate());
             }
         });
@@ -470,7 +497,8 @@ pub fn zoom_text(zoom: f32) -> String {
 }
 
 /// The solid scroll bar of a framed part: 7.5 wide, 8 clear of the contents.
-/// The frame it sits in leaves 6.5 outside it.
+/// The frame it sits in leaves 6.5 outside it. `zoom` is the measure's scale
+/// (the live text scale in the manager window).
 pub fn scroll_style(ui: &mut Ui, zoom: f32) {
     let bar = colors(ui);
     let scroll = &mut ui.spacing_mut().scroll;
@@ -512,20 +540,31 @@ pub struct ListColumn<'a> {
 pub struct ManagerBody {
     id: Id,
     zoom: f32,
+    scale: f32,
     parts: ManagerLayout,
     side_top: f32,
-    list_bottom: f32,
 }
 
 impl ManagerBody {
-    /// The window's zoom, for contents laid out in fixed measurements.
+    /// The window's own zoom, for contents laid out in fixed measurements.
     pub fn zoom(&self) -> f32 {
         self.zoom
+    }
+
+    /// The live text scale that every measure here is multiplied by: the Text
+    /// Size setting times the window's zoom.
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     /// Where the parts are.
     pub fn parts(&self) -> ManagerLayout {
         self.parts
+    }
+
+    /// The key of the height the list's buttons took last frame.
+    fn buttons_key(&self) -> Id {
+        self.id.with("list_buttons_height")
     }
 
     /// The left column. `rows` draws the rows (see [`list_row`]) in a scroll
@@ -538,12 +577,12 @@ impl ManagerBody {
         rows: impl FnOnce(&mut Ui),
         buttons: impl FnOnce(&mut Ui),
     ) {
-        let zoom = self.zoom;
+        let s = self.scale;
         let id = self.id.with("list");
         let room = self.list_frame(ui, column);
         ui.scope_builder(UiBuilder::new().max_rect(room), |ui| {
             self.scroll(ui, id, room, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0 * zoom;
+                ui.spacing_mut().item_spacing.y = 2.0 * s;
                 rows(ui);
             });
         });
@@ -554,20 +593,32 @@ impl ManagerBody {
     /// left in the frame, for a list that scrolls itself, such as
     /// [`crate::style_list::StyleList`] (renaming, its menu, thumbnails). Draw
     /// the list in it, then call [`Self::list_buttons`], so Tab goes in order.
+    ///
+    /// The space under the frame is the larger of `button_rows` rows and the
+    /// height the buttons really took last frame, so text that wraps the
+    /// buttons to another row pushes the frame up instead of the footer.
     pub fn list_frame(&mut self, ui: &mut Ui, column: ListColumn<'_>) -> Rect {
-        let zoom = self.zoom;
+        let s = self.scale;
         let area = self.parts.list;
-        let muted = colors(ui).text_muted;
+        let muted = muted_ink(ui);
         self.heading(ui, area, column.heading, LIST_TEXT, muted);
 
         let control = control_height(ui);
-        let row = control + 8.0 * zoom;
+        let row = control + 8.0 * s;
+        let taken = ui
+            .data(|d| d.get_temp::<f32>(self.buttons_key()))
+            .unwrap_or(0.0);
+        // No buttons drawn and none to make room for: the frame runs to the bottom.
+        let space = if column.button_rows == 0 && taken <= 0.0 {
+            0.0
+        } else {
+            (row * column.button_rows as f32).max(taken + 8.0 * s)
+        };
         let mut frame = area;
-        frame.max.y = (area.bottom() - row * column.button_rows as f32).max(area.top());
-        self.list_bottom = frame.bottom();
+        frame.max.y = (area.bottom() - space).max(area.top());
 
-        let mut top = frame.top() + SEARCH_INSET * zoom;
-        let inner = frame.shrink2(Vec2::new(SEARCH_INSET * zoom, 0.0));
+        let mut top = frame.top() + SEARCH_INSET * s;
+        let inner = frame.shrink2(Vec2::new(SEARCH_INSET * s, 0.0));
         let mut search_right = inner.right();
         let has_row = column.view.is_some() || column.search.is_some();
         if let Some(mode) = column.view {
@@ -576,13 +627,10 @@ impl ManagerBody {
             let size = natural * (control / natural.y);
             let at = Rect::from_min_size(Pos2::new(inner.right() - size.x, top), size);
             crate::style_list::view_mode_switch_at(ui, at, self.id.with("view"), mode);
-            search_right = at.left() - 8.0 * zoom;
+            search_right = at.left() - 8.0 * s;
         }
         if let Some((query, hint)) = column.search {
-            let at = Rect::from_min_max(
-                Pos2::new(inner.left(), top),
-                Pos2::new(search_right, top + control),
-            );
+            let at = search_rect(frame, s, control, search_right);
             ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
                 let options = crate::search::SearchFieldOptions {
                     hint,
@@ -593,32 +641,47 @@ impl ManagerBody {
             });
         }
         if has_row {
-            top += control + 6.0 * zoom;
+            top += control + 6.0 * s;
         }
-        outline(ui, frame, FRAME_RADIUS * zoom, 1.0);
+        outline(ui, frame, FRAME_RADIUS * s, 1.0);
         Rect::from_min_max(
-            Pos2::new(frame.left() + ROW_INSET * zoom, top),
+            Pos2::new(frame.left() + ROW_INSET * s, top),
             Pos2::new(
-                frame.right() - SCROLL_TO_FRAME * zoom,
-                (frame.bottom() - ROW_INSET * zoom).max(top),
+                frame.right() - SCROLL_TO_FRAME * s,
+                (frame.bottom() - ROW_INSET * s).max(top),
             ),
         )
     }
 
-    /// The buttons under the list's frame, 22 tall and 8 apart.
+    /// The buttons under the list's frame, 8 apart, with their bottom level
+    /// with the list column's bottom. Their height is remembered for the next
+    /// frame (see [`Self::list_frame`]), which asks for a repaint when it changes.
     pub fn list_buttons(&mut self, ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
-        let zoom = self.zoom;
+        let s = self.scale;
         let area = self.parts.list;
-        let top = self.list_bottom + 8.0 * zoom;
+        let key = self.buttons_key();
+        let taken = ui.data(|d| d.get_temp::<f32>(key));
+        // Nothing taken yet: one control's height, and the next frame knows better.
+        let block = taken
+            .filter(|h| *h > 0.0)
+            .unwrap_or_else(|| control_height(ui));
+        let top = area.bottom() - block;
         let under = Rect::from_min_max(Pos2::new(area.left(), top), area.max);
         if !under.is_positive() {
             return;
         }
         let wrap = Layout::left_to_right(Align::Min).with_main_wrap(true);
-        ui.scope_builder(UiBuilder::new().max_rect(under).layout(wrap), |ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(8.0 * zoom);
-            buttons(ui);
-        });
+        let used = ui
+            .scope_builder(UiBuilder::new().max_rect(under).layout(wrap), |ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0 * s);
+                buttons(ui);
+                ui.min_rect().height()
+            })
+            .inner;
+        if taken.is_none_or(|h| (h - used).abs() > 0.1) {
+            ui.data_mut(|d| d.insert_temp(key, used));
+            ui.ctx().request_repaint();
+        }
     }
 
     /// The name of the thing being edited, over the side.
@@ -630,47 +693,87 @@ impl ManagerBody {
     }
 
     fn heading(&self, ui: &Ui, area: Rect, text: &str, size: f32, ink: Color32) {
-        let zoom = self.zoom;
+        let s = self.scale;
         let ink = match crate::interface_tokens::theme_colors(ui) {
             None if size == LIST_TEXT => ui.visuals().weak_text_color(),
             _ => ink,
         };
-        let left = area.left() + HEADING_INDENT * zoom;
-        let font = FontId::proportional(size * zoom);
+        let left = area.left() + HEADING_INDENT * s;
+        let font = FontId::proportional(size * s);
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
         job.wrap = egui::text::TextWrapping::truncate_at_width((area.right() - left).max(0.0));
         let galley = ui.painter().layout_job(job);
-        let y = area.top() - (FRAME_TOP - HEADING_Y) * zoom - galley.size().y / 2.0;
+        let y = area.top() - (FRAME_TOP - HEADING_Y) * s - galley.size().y / 2.0;
         ui.painter().galley(Pos2::new(left, y), galley, ink);
     }
 
     /// A framed drawing area `height` tall over the side. Previews stack, each
     /// 10 above what follows. Returns the room to draw in.
     pub fn preview(&mut self, ui: &mut Ui, height: f32) -> Rect {
-        let zoom = self.zoom;
+        let s = self.scale;
         let mut rect = self.parts.side;
         rect.min.y = self.side_top;
-        rect.max.y = (rect.top() + height * zoom).min(self.parts.side.bottom());
-        let well = crate::interface_tokens::theme_colors(ui)
-            .map_or(ui.visuals().extreme_bg_color, |c| c.well);
-        ui.painter().rect_filled(rect, FRAME_RADIUS * zoom, well);
-        outline(ui, rect, FRAME_RADIUS * zoom, 1.0);
-        self.side_top = rect.bottom() + PREVIEW_GAP * zoom;
+        rect.max.y = (rect.top() + height * s).min(self.parts.side.bottom());
+        let well = well_fill(ui);
+        ui.painter().rect_filled(rect, FRAME_RADIUS * s, well);
+        outline(ui, rect, FRAME_RADIUS * s, 1.0);
+        self.side_top = rect.bottom() + PREVIEW_GAP * s;
         rect
+    }
+
+    /// Framed wells side by side across the side, `height` tall, 14 apart. They
+    /// share the side's width by their `labels` weights, and each has its
+    /// muted label 14 in from its left and 8 down from its top. Returns the room
+    /// under each label. Like [`Self::preview`], the side starts 10 under them.
+    pub fn previews(&mut self, ui: &mut Ui, height: f32, labels: &[(&str, f32)]) -> Vec<Rect> {
+        let s = self.scale;
+        let side = self.parts.side;
+        let top = self.side_top;
+        let bottom = (top + height * s).min(side.bottom());
+        let gap = GAP * s;
+        let gaps = gap * labels.len().saturating_sub(1) as f32;
+        let usable = (side.width() - gaps).max(0.0);
+        let total: f32 = labels.iter().map(|l| l.1).sum();
+        let well = well_fill(ui);
+        let muted = muted_ink(ui);
+        let mut left = side.left();
+        let mut rooms = Vec::with_capacity(labels.len());
+        for (label, weight) in labels {
+            let share = if total > 0.0 { weight / total } else { 0.0 };
+            let width = usable * share;
+            let rect = Rect::from_min_max(Pos2::new(left, top), Pos2::new(left + width, bottom));
+            ui.painter().rect_filled(rect, FRAME_RADIUS * s, well);
+            outline(ui, rect, FRAME_RADIUS * s, 1.0);
+            let font = FontId::proportional(PREVIEW_LABEL * s);
+            let at = rect.min + Vec2::new(14.0 * s, 8.0 * s);
+            ui.painter().text(at, Align2::LEFT_TOP, *label, font, muted);
+            // Under the label: its line and the gap, then the frame's inset.
+            let room_top = rect.top() + 26.0 * s;
+            rooms.push(Rect::from_min_max(
+                Pos2::new(rect.left() + SIDE_INSET * s, room_top),
+                Pos2::new(
+                    rect.right() - SIDE_INSET * s,
+                    (rect.bottom() - SIDE_INSET * s).max(room_top),
+                ),
+            ));
+            left += width + gap;
+        }
+        self.side_top = bottom + PREVIEW_GAP * s;
+        rooms
     }
 
     /// The framed side, filling what the previews left. Its contents scroll up
     /// and down, with the bar inside the frame, and must fit its width; put a
     /// part that cannot in [`sideways`].
     pub fn side<R>(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
-        let zoom = self.zoom;
+        let s = self.scale;
         let mut frame = self.parts.side;
         frame.min.y = self.side_top.min(frame.bottom());
-        outline(ui, frame, FRAME_RADIUS * zoom, 1.0);
-        let inset = SIDE_INSET * zoom;
+        outline(ui, frame, FRAME_RADIUS * s, 1.0);
+        let inset = SIDE_INSET * s;
         let room = Rect::from_min_max(
             frame.min + Vec2::splat(inset),
-            frame.max - Vec2::new(SCROLL_TO_FRAME * zoom, inset),
+            frame.max - Vec2::new(SCROLL_TO_FRAME * s, inset),
         );
         let id = self.id.with("side");
         ui.scope_builder(UiBuilder::new().max_rect(room), |ui| {
@@ -679,13 +782,77 @@ impl ManagerBody {
         .inner
     }
 
+    /// [`Self::side`] with a search field in its first row: 8 in from the
+    /// frame's edges and 22 tall. The contents scroll under it.
+    pub fn side_with_search<R>(
+        &mut self,
+        ui: &mut Ui,
+        query: &mut String,
+        hint: &str,
+        contents: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        let s = self.scale;
+        let mut frame = self.parts.side;
+        frame.min.y = self.side_top.min(frame.bottom());
+        outline(ui, frame, FRAME_RADIUS * s, 1.0);
+        let control = control_height(ui);
+        let inset = SEARCH_INSET * s;
+        let at = search_rect(frame, s, control, (frame.right() - inset).max(frame.left()));
+        ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
+            let options = crate::search::SearchFieldOptions {
+                hint,
+                height: control,
+                count: crate::search::SearchCount::Hidden,
+            };
+            crate::search::render_field(ui, query, options);
+        });
+        let top = at.bottom() + SEARCH_INSET * s;
+        let side_inset = SIDE_INSET * s;
+        let room = Rect::from_min_max(
+            Pos2::new(frame.left() + side_inset, top),
+            Pos2::new(
+                frame.right() - SCROLL_TO_FRAME * s,
+                (frame.bottom() - side_inset).max(top),
+            ),
+        );
+        let id = self.id.with("side_search");
+        ui.scope_builder(UiBuilder::new().max_rect(room), |ui| {
+            self.scroll(ui, id, room, contents)
+        })
+        .inner
+    }
+
+    /// A framed column `width` wide (at 100%) cut off the right of the side,
+    /// 14 from it, with a muted heading over it. Returns the room inside its
+    /// outline. Called before [`Self::name`] and [`Self::side`]. If the side
+    /// would fall under 240 (at 100%), the aside is narrower instead, never
+    /// under 0.
+    pub fn aside(&mut self, ui: &mut Ui, heading: &str, width: f32) -> Rect {
+        let s = self.scale;
+        let side = self.parts.side;
+        let gap = GAP * s;
+        let room_for_aside = side.width() - gap - SIDE_MIN_WIDTH * s;
+        let w = (width * s).min(room_for_aside).max(0.0);
+        let frame = Rect::from_min_max(
+            Pos2::new(side.right() - w, side.top()),
+            Pos2::new(side.right(), side.bottom()),
+        );
+        let muted = muted_ink(ui);
+        self.heading(ui, frame, heading, LIST_TEXT, muted);
+        outline(ui, frame, FRAME_RADIUS * s, 1.0);
+        if w > 0.0 {
+            self.parts.side.max.x = (frame.left() - gap).max(side.left());
+        }
+        frame.shrink(SIDE_INSET * s)
+    }
+
     /// Scrolls `add` up and down in `room`. The bar's room is always kept, so
     /// nothing moves sideways when the bar comes or goes.
     fn scroll<R>(&self, ui: &mut Ui, id: Id, room: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let zoom = self.zoom;
+        let s = self.scale;
         let plain = ui.style().clone();
-        scroll_style(ui, zoom);
-        let width = room.width() - (SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+        scroll_style(ui, s);
+        let width = room.width() - (SCROLL_BAR + SCROLL_TO_CONTENTS) * s;
         ScrollArea::vertical()
             .id_salt(id)
             .auto_shrink(false)
@@ -709,13 +876,18 @@ impl ManagerBody {
     }
 }
 
+/// The fill of a framed well: the theme's well, or the built-in one.
+fn well_fill(ui: &Ui) -> Color32 {
+    crate::interface_tokens::theme_colors(ui).map_or(ui.visuals().extreme_bg_color, |c| c.well)
+}
+
 /// A part of a side that may scroll sideways, because it cannot get narrower
 /// (Fill Styles' three panes under 780).
 pub fn sideways<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let zoom = window_zoom::current(ui);
+    let scale = crate::theme::current_text_scale(ui);
     ui.scope(|ui| {
         let plain = ui.style().clone();
-        scroll_style(ui, zoom);
+        scroll_style(ui, scale);
         ScrollArea::horizontal()
             .id_salt(id)
             .auto_shrink([false, true])
@@ -728,6 +900,33 @@ pub fn sideways<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// A list's heading line: 12 muted, in the list's own column (for example
+/// "Built in" over one group of styles, and "Yours" over the next).
+pub fn list_heading(ui: &mut Ui, text: &str) {
+    let scale = crate::theme::current_text_scale(ui);
+    let muted = muted_ink(ui);
+    let label = egui::Label::new(RichText::new(text).size(12.0 * scale).color(muted));
+    ui.add(label.truncate());
+}
+
+/// The muted ink of a window's secondary text: the theme's, or the built-in
+/// Light theme's weak text (its own palette, not Dark's `text_muted`).
+pub(crate) fn muted_ink(ui: &Ui) -> Color32 {
+    crate::interface_tokens::theme_colors(ui)
+        .map_or_else(|| ui.visuals().weak_text_color(), |c| c.text_muted)
+}
+
+/// The search field's rect in a frame at `frame.top()`: 8 in from the left,
+/// the same top, and `control` tall, the list's height. Used by both the list
+/// and the side, so their fields match.
+fn search_rect(frame: Rect, scale: f32, control: f32, right: f32) -> Rect {
+    let top = frame.top() + SEARCH_INSET * scale;
+    Rect::from_min_max(
+        Pos2::new(frame.left() + SEARCH_INSET * scale, top),
+        Pos2::new(right, top + control),
+    )
+}
+
 fn control_height(ui: &Ui) -> f32 {
     let font = crate::spacing::row_text_font(ui);
     crate::spacing::row_control_height(ui, &font)
@@ -737,15 +936,181 @@ fn control_height(ui: &Ui) -> f32 {
 /// right. A picked row is plain gray, with no highlight frame. It takes the
 /// keyboard focus; the arrow keys move between rows and Enter picks.
 pub fn list_row(ui: &mut Ui, label: &str, trailing: &str, picked: bool) -> Response {
-    let zoom = window_zoom::current(ui);
-    let size = Vec2::new(ui.available_width(), LIST_ROW * zoom);
+    let scale = crate::theme::current_text_scale(ui);
+    let (rect, response) = allocate_row(ui, LIST_ROW * scale, label, picked);
+    let cut = paint_row(
+        ui,
+        rect,
+        &response,
+        label,
+        trailing,
+        picked,
+        0.0,
+        0.0,
+        |_, _| {},
+    );
+    if cut {
+        response.hover_hint(label)
+    } else {
+        response
+    }
+}
+
+/// [`list_row`] 26 tall, with `lead` points kept at its left for the caller's
+/// drawing: `paint` gets the painter and that lead room (Themes' two small
+/// swatches).
+pub fn list_row_with(
+    ui: &mut Ui,
+    label: &str,
+    trailing: &str,
+    picked: bool,
+    lead: f32,
+    paint: impl FnOnce(&egui::Painter, Rect),
+) -> Response {
+    let scale = crate::theme::current_text_scale(ui);
+    let (rect, response) = allocate_row(ui, ROW_WITH_HEIGHT * scale, label, picked);
+    let cut = paint_row(
+        ui,
+        rect,
+        &response,
+        label,
+        trailing,
+        picked,
+        lead * scale,
+        0.0,
+        paint,
+    );
+    if cut {
+        response.hover_hint(label)
+    } else {
+        response
+    }
+}
+
+/// The row of a style manager with a current style. When `current`, the muted
+/// word "Current" sits at its right. Otherwise, while the pointer is over the
+/// row, or the row or the pill has the keyboard focus, a blue "Set Current"
+/// pill sits at its right. The bool is true on the frame the pill is pressed,
+/// by mouse, Enter or Space; pressing it does not also click the row.
+pub fn list_row_current(ui: &mut Ui, label: &str, picked: bool, current: bool) -> (Response, bool) {
+    let scale = crate::theme::current_text_scale(ui);
+    let c = colors(ui);
+    let (rect, response) = allocate_row(ui, LIST_ROW * scale, label, picked);
+    let pill_id = response.id.with("set_current");
+    let font = FontId::proportional(12.0 * scale);
+    let caption_w = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(PILL_TEXT.to_owned(), font.clone(), c.text_strong)
+            .size()
+            .x
+    });
+    let pill_w = caption_w + 2.0 * PILL_PAD * scale;
+    let pill = Rect::from_min_size(
+        Pos2::new(
+            rect.right() - 8.0 * scale - pill_w,
+            rect.center().y - PILL_HEIGHT * scale / 2.0,
+        ),
+        Vec2::new(pill_w, PILL_HEIGHT * scale),
+    );
+    // The row gave up the focus on the last frame: the pill is drawn this frame
+    // too, so Tab from the row lands on it (egui only moves to what is drawn).
+    let had_focus_key = pill_id.with("row_had_focus");
+    let row_had_focus = ui
+        .data(|d| d.get_temp::<bool>(had_focus_key))
+        .unwrap_or(false);
+    let has_focus_now = response.has_focus();
+    ui.data_mut(|d| d.insert_temp(had_focus_key, has_focus_now));
+    let show = !current
+        && ui.is_enabled()
+        && (ui.rect_contains_pointer(rect)
+            || response.has_focus()
+            || row_had_focus
+            || ui.memory(|m| m.has_focus(pill_id)));
+    let reserve = if show { pill_w + 8.0 * scale } else { 0.0 };
+    let trailing = if current { "Current" } else { "" };
+    let cut = paint_row(
+        ui,
+        rect,
+        &response,
+        label,
+        trailing,
+        picked,
+        0.0,
+        reserve,
+        |_, _| {},
+    );
+    let mut pressed = false;
+    if show {
+        let button = ui.interact(pill, pill_id, Sense::click());
+        let enabled = ui.is_enabled();
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, PILL_TEXT));
+        pressed = button.clicked();
+        let (fill, strong, window) = match crate::interface_tokens::theme_colors(ui) {
+            Some(t) => (t.primary, t.text_strong, t.popup_background),
+            None => {
+                let v = ui.visuals();
+                // The footer's main button is this blue in Light too.
+                (c.primary, v.strong_text_color(), v.window_fill)
+            }
+        };
+        let ink = pill_ink(fill, strong, window);
+        let painter = ui.painter();
+        painter.rect_filled(pill, pill.height() / 2.0, fill);
+        if ui.memory(|m| m.has_focus(pill_id)) {
+            let ring = ui.visuals().selection.stroke.color;
+            let stroke = Stroke::new(2.0, ring);
+            painter.rect_stroke(pill, pill.height() / 2.0, stroke, StrokeKind::Outside);
+        }
+        painter.text(pill.center(), Align2::CENTER_CENTER, PILL_TEXT, font, ink);
+    }
+    let response = if cut {
+        response.hover_hint(label)
+    } else {
+        response
+    };
+    (response, pressed)
+}
+
+/// The caption ink of a pill on `fill`: the theme's strong text or the window's
+/// fill, whichever reads better (as in `slide_choice`).
+pub(crate) fn pill_ink(fill: Color32, strong: Color32, window: Color32) -> Color32 {
+    let contrast = |ink| crate::os_style::contrast_ratio(ink, fill);
+    if contrast(strong) >= contrast(window) {
+        strong
+    } else {
+        window
+    }
+}
+
+/// The shared allocation of a list row of `height`: a click target, and its
+/// name for a screen reader.
+fn allocate_row(ui: &mut Ui, height: f32, label: &str, picked: bool) -> (Rect, Response) {
+    let size = Vec2::new(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::ListBoxOption, ui.is_enabled(), picked, label)
     });
+    (rect, response)
+}
+
+/// Paints a row in `rect`: its fill, the `lead` room (for `paint`), the quiet
+/// `trailing` word, and the label cut short of `reserve` on the right. Returns
+/// whether the label was cut.
+#[allow(clippy::too_many_arguments)]
+fn paint_row(
+    ui: &Ui,
+    rect: Rect,
+    response: &Response,
+    label: &str,
+    trailing: &str,
+    picked: bool,
+    lead: f32,
+    reserve: f32,
+    paint: impl FnOnce(&egui::Painter, Rect),
+) -> bool {
     if !ui.is_rect_visible(rect) {
-        return response;
+        return false;
     }
+    let scale = crate::theme::current_text_scale(ui);
     let v = ui.visuals();
     let (gray, hover, ink, quiet) = match crate::interface_tokens::theme_colors(ui) {
         Some(c) => (c.chip_hover, c.row_hover, c.text_strong, c.text_muted),
@@ -756,23 +1121,34 @@ pub fn list_row(ui: &mut Ui, label: &str, trailing: &str, picked: bool) -> Respo
             v.weak_text_color(),
         ),
     };
+    let selection = v.selection.stroke;
+    // The pill sits over the row, so the row's own hover is lost to it: the
+    // pointer over the row's rectangle still counts.
+    let hovered = response.hovered() || ui.rect_contains_pointer(rect);
     let painter = ui.painter();
-    let radius = 5.0 * zoom;
+    let radius = 5.0 * scale;
     if picked {
         painter.rect_filled(rect, radius, gray);
-    } else if response.hovered() {
+    } else if hovered {
         painter.rect_filled(rect, radius, hover);
     }
-    let pad = 8.0 * zoom;
-    let mut right = rect.right() - pad;
+    let lead_room = Rect::from_min_max(
+        rect.left_top(),
+        Pos2::new(rect.left() + lead, rect.bottom()),
+    );
+    if lead > 0.0 {
+        paint(painter, lead_room);
+    }
+    let pad = 8.0 * scale;
+    let mut right = rect.right() - pad - reserve;
     if !trailing.is_empty() {
         let at = Pos2::new(right, rect.center().y);
-        let font = FontId::proportional(12.0 * zoom);
+        let font = FontId::proportional(12.0 * scale);
         let word = painter.text(at, Align2::RIGHT_CENTER, trailing, font, quiet);
         right = word.left() - pad;
     }
-    let left = rect.left() + pad;
-    let font = FontId::proportional(LIST_TEXT * zoom);
+    let left = rect.left() + pad + lead;
+    let font = FontId::proportional(LIST_TEXT * scale);
     let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
     let galley = painter.layout_job(job);
@@ -780,13 +1156,9 @@ pub fn list_row(ui: &mut Ui, label: &str, trailing: &str, picked: bool) -> Respo
     let at = Pos2::new(left, rect.center().y - galley.size().y / 2.0);
     painter.galley(at, galley, ink);
     if response.has_focus() {
-        painter.rect_stroke(rect, radius, v.selection.stroke, StrokeKind::Inside);
+        painter.rect_stroke(rect, radius, selection, StrokeKind::Inside);
     }
-    if cut {
-        response.hover_hint(label)
-    } else {
-        response
-    }
+    cut
 }
 
 #[cfg(test)]

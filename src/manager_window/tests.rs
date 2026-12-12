@@ -18,8 +18,11 @@ struct Window {
 
 impl Window {
     fn new() -> Self {
+        let ctx = egui::Context::default();
+        // Text Size 100: the live scale is then the window's zoom alone.
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
         let mut window = Self {
-            ctx: egui::Context::default(),
+            ctx,
             time: 0.0,
             saved_zoom: 1.0,
             state: BodyState::default(),
@@ -369,4 +372,553 @@ fn a_list_row_is_picked_from_the_keyboard() {
     w.frame(Vec::new());
     let second = w.ctx.memory(|m| m.focused());
     assert!(first.is_some() && second.is_some() && first != second);
+}
+
+/// Draws one manager window at `percent` Text Size and `zoom`, with `body`
+/// (a list, then its parts), and returns the painted shapes of the last frame.
+fn draw(
+    size: Vec2,
+    percent: u16,
+    zoom: f32,
+    mut body: impl FnMut(&mut Ui, &mut ManagerBody),
+) -> Vec<Shape> {
+    let ctx = egui::Context::default();
+    crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
+    let mut last = Vec::new();
+    for _ in 0..2 {
+        let out = crate::layout_output(ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |ui| {
+                ManagerWindow::new(Id::unique("draw_test"), zoom)
+                    .footer(Footer::default())
+                    .show(ui, |ui, b| {
+                        body(ui, b);
+                        BodyState::default()
+                    });
+            },
+        ));
+        last = out.shapes.into_iter().map(|s| s.shape).collect();
+    }
+    last
+}
+
+/// The standard list of Default and Interiors, with one row button.
+fn plain_body(ui: &mut Ui, b: &mut ManagerBody) {
+    let column = ListColumn {
+        heading: "Dimension Styles",
+        search: None,
+        view: None,
+        button_rows: 1,
+    };
+    b.list(
+        ui,
+        column,
+        |ui| {
+            list_row(ui, "Default", "Current", true);
+        },
+        |ui| {
+            crate::row_button::row_button(ui, "New");
+        },
+    );
+    b.name(ui, "Default");
+}
+
+#[test]
+fn text_size_150_scales_the_measures_and_keeps_the_zoom_text() {
+    let size = SIZE;
+    let shapes = draw(size, 150, 1.0, plain_body);
+    let window = Rect::from_min_size(Pos2::ZERO, size);
+    let l = layout(window, 1.5);
+    let frames = outlines(&shapes, 1.0);
+    assert!(frames.iter().any(|r| near(r.top(), 63.0)), "{frames:?}");
+    assert!(near(l.footer.height(), 84.0));
+    let buttons = outlines(&shapes, 2.0);
+    assert_eq!(buttons.len(), 2);
+    for b in &buttons {
+        assert!(near(b.width(), 180.0) && near(b.height(), 51.0), "{b:?}");
+    }
+    assert!(text(&shapes, &zoom_text(1.0)).is_some());
+    let name = text(&shapes, "Default").expect("name");
+    assert!(name.height() > 0.0);
+}
+
+#[test]
+fn scale_is_text_size_times_zoom() {
+    let ctx = egui::Context::default();
+    crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(150));
+    let mut seen = 0.0;
+    let mut zoom_seen = 0.0;
+    for _ in 0..2 {
+        let _ = crate::layout_output(ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                ..Default::default()
+            },
+            |ui| {
+                ManagerWindow::new(Id::unique("scale"), 1.2)
+                    .footer(Footer::default())
+                    .show(ui, |_ui, b| {
+                        seen = b.scale();
+                        zoom_seen = b.zoom();
+                        BodyState::default()
+                    });
+            },
+        ));
+    }
+    assert!(near(seen, 1.8) || (seen - 1.8).abs() < 0.01, "{seen}");
+    assert!((zoom_seen - 1.2).abs() < 0.01);
+}
+
+/// The list with New, Copy and Delete (and a long fourth button when `long`),
+/// drawn once in a fresh context. Returns the shapes and the buttons' rects.
+fn buttons_frame(size: Vec2, percent: u16, long: bool) -> (Vec<Shape>, Vec<Rect>) {
+    let mut rects: Vec<Rect> = Vec::new();
+    let shapes = draw(size, percent, 1.0, |ui, b| {
+        rects.clear();
+        let column = ListColumn {
+            heading: "Dimension Styles",
+            search: None,
+            view: None,
+            button_rows: 1,
+        };
+        b.list(
+            ui,
+            column,
+            |ui| {
+                list_row(ui, "Default", "Current", true);
+            },
+            |ui| {
+                let mut names = vec!["New", "Copy", "Delete"];
+                if long {
+                    names.push("Delete Every Dimension Style");
+                }
+                for name in names {
+                    let r = crate::row_button::row_button(ui, name);
+                    rects.push(r.rect);
+                }
+            },
+        );
+        b.name(ui, "Default");
+    });
+    (shapes, rects)
+}
+
+#[test]
+fn buttons_under_the_list_never_cover_the_footer_at_150() {
+    let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
+    // A fourth, long button makes the row wrap at 150% (New, Copy and Delete
+    // alone fit on one row in this font).
+    for long in [false, true] {
+        let (shapes, rects) = buttons_frame(window.size(), 150, long);
+        let l = layout(window, 1.5);
+        let frame = outlines(&shapes, 1.0)
+            .into_iter()
+            .find(|r| near(r.left(), l.list.left()) && near(r.top(), l.list.top()))
+            .expect("list frame");
+        assert!(rects.len() >= 3);
+        for r in &rects {
+            assert!(r.bottom() <= l.footer.top(), "{r:?} over the footer");
+            assert!(
+                r.top() >= frame.bottom() || r.bottom() <= frame.top(),
+                "{r:?}"
+            );
+        }
+        let last = rects[rects.len() - 1];
+        assert!(
+            near(last.bottom(), l.side.bottom()),
+            "{last:?} vs {:?}",
+            l.side
+        );
+    }
+}
+
+#[test]
+fn the_list_buttons_wrap_at_150_and_go_back_to_one_row_at_100() {
+    let size = Vec2::new(900.0, 700.0);
+    let ctx = egui::Context::default();
+    let run = |percent: u16, long: bool| -> Vec<Rect> {
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
+        let mut found = Vec::new();
+        // Two frames: the first learns the buttons' height.
+        for _ in 0..3 {
+            found.clear();
+            let _ = crate::layout_output(ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| {
+                    ManagerWindow::new(Id::unique("back"), 1.0)
+                        .footer(Footer::default())
+                        .show(ui, |ui, b| {
+                            let column = ListColumn {
+                                heading: "Dimension Styles",
+                                search: None,
+                                view: None,
+                                button_rows: 1,
+                            };
+                            b.list(
+                                ui,
+                                column,
+                                |_| {},
+                                |ui| {
+                                    let mut names = vec!["New", "Copy", "Delete"];
+                                    if long {
+                                        names.push("Delete Every Dimension Style");
+                                    }
+                                    for name in names {
+                                        let r = crate::row_button::row_button(ui, name);
+                                        found.push(r.rect);
+                                    }
+                                },
+                            );
+                            BodyState::default()
+                        });
+                },
+            ));
+        }
+        found
+    };
+    let wrapped = run(150, true);
+    assert!(
+        wrapped[0].top() < wrapped[3].top() - 1.0,
+        "two rows at 150%: {wrapped:?}"
+    );
+    let one = run(100, false);
+    let top = one[0].top();
+    assert!(
+        one.iter().all(|r| near(r.top(), top)),
+        "one row again: {one:?}"
+    );
+}
+
+#[test]
+fn the_aside_cuts_the_side_and_narrows_when_the_side_would_be_under_240() {
+    // 1200 wide: the side has room for the 480 aside.
+    let mut room = Rect::NOTHING;
+    let mut side_right = 0.0;
+    let shapes = draw(Vec2::new(1200.0, 800.0), 100, 1.0, |ui, b| {
+        room = b.aside(ui, "Preview", 480.0);
+        side_right = b.parts().side.right();
+        plain_body(ui, b);
+    });
+    let aside_frame = outlines(&shapes, 1.0)
+        .into_iter()
+        .find(|r| near(r.right(), 1176.0))
+        .expect("aside frame");
+    assert!(near(aside_frame.width(), 480.0), "{aside_frame:?}");
+    assert!(near(room.left(), aside_frame.left() + 14.0));
+    assert!(text(&shapes, "Preview").is_some());
+    assert!(side_right < aside_frame.left());
+    // 900 wide: the side would fall under 240, so the aside is 336 wide (590 - 14 - 240).
+    let mut w = 0.0;
+    draw(SIZE, 100, 1.0, |ui, b| {
+        let r = b.aside(ui, "Preview", 480.0);
+        w = r.width() + 28.0;
+        plain_body(ui, b);
+    });
+    assert!(near(w, 336.0), "{w}");
+}
+
+#[test]
+fn previews_share_the_side_and_the_side_starts_10_under_them() {
+    let mut rooms = Vec::new();
+    let mut side_top = 0.0;
+    let shapes = draw(SIZE, 100, 1.0, |ui, b| {
+        rooms = b.previews(ui, 120.0, &[("Dimension", 1.9), ("Moved text", 1.0)]);
+        b.side(ui, |_| {});
+        side_top = b.parts().side.top();
+    });
+    let _ = side_top;
+    assert_eq!(rooms.len(), 2);
+    let frames: Vec<Rect> = outlines(&shapes, 1.0)
+        .into_iter()
+        .filter(|r| near(r.height(), 120.0))
+        .collect();
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    let side = layout(Rect::from_min_size(Pos2::ZERO, SIZE), 1.0).side;
+    let first = frames
+        .iter()
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .unwrap();
+    let second = frames
+        .iter()
+        .max_by(|a, b| a.left().total_cmp(&b.left()))
+        .unwrap();
+    assert!(near(first.left(), side.left()));
+    assert!(near(second.right(), side.right()));
+    assert!(near(second.left() - first.right(), 14.0));
+    assert!(near(first.width() / second.width(), 1.9));
+    let label = text(&shapes, "Dimension").expect("label");
+    assert!(near(label.left(), first.left() + 14.0));
+    assert!(near(label.top(), first.top() + 8.0));
+    // The side's frame starts 10 under the previews.
+    let under = outlines(&shapes, 1.0)
+        .into_iter()
+        .any(|r| near(r.top(), 42.0 + 120.0 + 10.0));
+    assert!(under);
+}
+
+#[test]
+fn the_side_with_search_puts_the_field_first_and_the_contents_under_it() {
+    let mut query = String::new();
+    let mut top = 0.0;
+    let shapes = draw(SIZE, 100, 1.0, |ui, b| {
+        let side = b.parts().side;
+        b.side_with_search(ui, &mut query, "Search", |ui| {
+            top = ui.max_rect().top();
+        });
+        let _ = side;
+    });
+    let side = layout(Rect::from_min_size(Pos2::ZERO, SIZE), 1.0).side;
+    assert!(near(top, side.top() + 8.0 + 22.0 + 8.0), "{top}");
+    assert!(outlines(&shapes, 1.0)
+        .iter()
+        .any(|r| near(r.top(), side.top())));
+}
+
+#[test]
+fn list_heading_and_list_row_with_land_at_their_sizes() {
+    let mut height = 0.0;
+    let shapes = draw(SIZE, 100, 1.0, |ui, b| {
+        let column = ListColumn {
+            heading: "Themes",
+            search: None,
+            view: None,
+            button_rows: 0,
+        };
+        b.list(
+            ui,
+            column,
+            |ui| {
+                list_heading(ui, "Built in");
+                let r = list_row_with(ui, "Dark", "", false, 40.0, |p, lead| {
+                    p.rect_filled(lead.shrink(4.0), 2.0, Color32::WHITE);
+                });
+                height = r.rect.height();
+            },
+            |_| {},
+        );
+    });
+    assert!(near(height, 26.0), "{height}");
+    assert!(text(&shapes, "Built in").is_some());
+}
+
+/// Drives `list_row_current` for two rows: "Default" (current) and "Interiors",
+/// and reports the pill pressed flag and the row rects of the last frame.
+struct Pills {
+    ctx: egui::Context,
+    time: f64,
+    rows: Vec<Rect>,
+    ids: Vec<Id>,
+    pressed: bool,
+    clicked_row: bool,
+}
+
+impl Pills {
+    fn new(light: bool) -> Self {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        if light {
+            ctx.set_visuals(egui::Visuals::light());
+        }
+        let mut p = Self {
+            ctx,
+            time: 0.0,
+            rows: Vec::new(),
+            ids: Vec::new(),
+            pressed: false,
+            clicked_row: false,
+        };
+        p.frame(Vec::new());
+        p.frame(Vec::new());
+        p
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> Vec<Shape> {
+        self.time += 0.05;
+        self.pressed = false;
+        self.clicked_row = false;
+        let mut rows = Vec::new();
+        let mut ids = Vec::new();
+        let mut pressed = false;
+        let mut clicked_row = false;
+        let ctx = self.ctx.clone();
+        let out = crate::layout_output(ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ManagerWindow::new(Id::unique("pills"), 1.0)
+                    .footer(Footer::default())
+                    .show(ui, |ui, b| {
+                        let column = ListColumn {
+                            heading: "Styles",
+                            search: None,
+                            view: None,
+                            button_rows: 0,
+                        };
+                        b.list(
+                            ui,
+                            column,
+                            |ui| {
+                                let (r, _) = list_row_current(ui, "Default", true, true);
+                                rows.push(r.rect);
+                                ids.push(r.id);
+                                let (r, p) = list_row_current(ui, "Interiors", false, false);
+                                pressed |= p;
+                                clicked_row |= r.clicked();
+                                rows.push(r.rect);
+                                ids.push(r.id);
+                            },
+                            |_| {},
+                        );
+                        BodyState::default()
+                    });
+            },
+        ));
+        self.rows = rows;
+        self.ids = ids;
+        self.pressed = pressed;
+        self.clicked_row = clicked_row;
+        out.shapes.into_iter().map(|s| s.shape).collect()
+    }
+}
+
+fn pointer(at: Pos2) -> Vec<Event> {
+    vec![Event::PointerMoved(at)]
+}
+
+#[test]
+fn the_pill_shows_on_hover_and_a_click_on_it_does_not_pick_the_row() {
+    let mut p = Pills::new(false);
+    p.frame(Vec::new());
+    let interiors = p.rows[1];
+    let shapes = p.frame(pointer(interiors.center()));
+    assert!(text(&shapes, "Set Current").is_some(), "pill on hover");
+    let at = text(&shapes, "Set Current").unwrap().center();
+    let press = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    p.frame(vec![Event::PointerMoved(at)]);
+    p.frame(vec![press(true)]);
+    p.frame(vec![press(false)]);
+    assert!(p.pressed, "the pill reports the press");
+    assert!(!p.clicked_row, "the row is not clicked");
+}
+
+#[test]
+fn the_pill_shows_on_keyboard_focus_and_enter_presses_it() {
+    let mut p = Pills::new(false);
+    p.frame(Vec::new());
+    let pill = p.ids[1].with("set_current");
+    let focused = |p: &Pills, id: Id| p.ctx.memory(|m| m.has_focus(id));
+    // Tab reaches the current row (no pill), then Interiors.
+    p.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+    assert!(focused(&p, p.ids[0]), "Tab reaches the first row");
+    let shapes = p.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+    assert!(focused(&p, p.ids[1]), "Tab reaches the Interiors row");
+    assert!(
+        text(&shapes, "Set Current").is_some(),
+        "the pill shows on row focus"
+    );
+    // Tab from the row lands on its pill, drawn on the very frame the row gives up the focus.
+    let shapes = p.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+    assert!(focused(&p, pill), "Tab reaches the pill");
+    assert!(
+        text(&shapes, "Set Current").is_some(),
+        "the focused pill shows"
+    );
+    // Enter presses the pill, not the row.
+    p.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(p.pressed, "Enter presses the pill");
+    assert!(!p.clicked_row, "and not the row");
+    // A further Tab leaves the pill.
+    p.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+    assert!(!focused(&p, pill), "a further Tab leaves the pill");
+}
+
+/// The sheet's blue, the footer's main button's, in the built-in Light theme
+/// too (it was black there, 2026-12-12).
+#[test]
+fn the_pill_is_the_same_blue_in_dark_and_light() {
+    let blue = crate::interface_tokens::InterfaceColors::DARK.primary;
+    for light in [false, true] {
+        let mut p = Pills::new(light);
+        let over = pointer(p.rows[1].center());
+        let shapes = p.frame(over);
+        let word = text(&shapes, "Set Current")
+            .expect("the pill shows")
+            .center();
+        let painted = shapes
+            .iter()
+            .any(|s| matches!(s, Shape::Rect(r) if r.fill == blue && r.rect.contains(word)));
+        assert!(painted, "light {light}");
+    }
+}
+
+#[test]
+fn a_current_row_shows_the_word_and_no_pill() {
+    let mut p = Pills::new(false);
+    let shapes = p.frame(pointer(p.rows[0].center()));
+    assert!(text(&shapes, "Current").is_some());
+    assert!(text(&shapes, "Set Current").is_none());
+}
+
+#[test]
+fn an_empty_list_frame_ends_level_with_the_side() {
+    let shapes = draw(SIZE, 100, 1.0, |ui, b| {
+        let column = ListColumn {
+            heading: "Styles",
+            search: None,
+            view: None,
+            button_rows: 0,
+        };
+        let _ = b.list_frame(ui, column);
+        b.side(ui, |_| {});
+    });
+    let l = layout(Rect::from_min_size(Pos2::ZERO, SIZE), 1.0);
+    let frames = outlines(&shapes, 1.0);
+    let level = frames
+        .iter()
+        .filter(|r| near(r.bottom(), l.side.bottom()))
+        .count();
+    assert!(
+        level >= 2,
+        "list and side both end at the bottom: {frames:?}"
+    );
+}
+
+#[test]
+fn both_search_fields_share_the_control_height_and_centre() {
+    let frame = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(300.0, 200.0));
+    let control = 30.0;
+    let list = search_rect(frame, 1.5, control, 200.0);
+    let side = search_rect(frame, 1.5, control, frame.right() - SEARCH_INSET * 1.5);
+    assert!(near(list.height(), control) && near(side.height(), control));
+    assert!(near(list.center().y, side.center().y));
+}
+
+#[test]
+fn the_pill_caption_keeps_4_5_to_1_on_its_fill() {
+    let dark = crate::interface_tokens::InterfaceColors::DARK;
+    let light = egui::Visuals::light();
+    let cases = [
+        (dark.primary, dark.text_strong, dark.popup_background),
+        (dark.primary, light.strong_text_color(), light.window_fill),
+    ];
+    for (fill, strong, window) in cases {
+        let ink = pill_ink(fill, strong, window);
+        let ratio = crate::os_style::contrast_ratio(ink, fill);
+        assert!(ratio >= 4.5, "{ratio} for {ink:?} on {fill:?}");
+    }
 }

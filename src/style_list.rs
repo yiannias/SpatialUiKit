@@ -189,6 +189,19 @@ pub fn view_mode_switch_at(
     changed
 }
 
+/// The List / Thumbnails switch as one control in a row of controls: as tall
+/// as a row control ([`crate::spacing::row_control_height`]) at its own shape
+/// (width over height as the 2 segment icon toggle). Allocates its own place
+/// in the current layout. Returns whether the mode changed.
+pub fn view_mode_switch_in_row(ui: &mut egui::Ui, id: egui::Id, mode: &mut StyleListMode) -> bool {
+    let font = crate::spacing::row_text_font(ui);
+    let height = crate::spacing::row_control_height(ui, &font);
+    let natural = crate::choice_toggle::icon_choice_toggle_size(2, 1.0);
+    let size = natural * (height / natural.y);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    view_mode_switch_at(ui, rect, id, mode)
+}
+
 // ---------------------------------------------------------------------------
 // Row data and events
 // ---------------------------------------------------------------------------
