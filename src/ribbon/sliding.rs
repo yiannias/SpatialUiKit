@@ -154,6 +154,8 @@ struct SlidingState {
     press_at_rest: bool,
     /// Whether the pods were moving at the last frame.
     moving: bool,
+    /// Whether the last press held the open pod. Its commands and name strip then ignore it.
+    press_taken: bool,
     /// Clicks, opens and closes found last frame, applied at the start of this one.
     next: Next,
     /// The pod whose name strip had keyboard focus at the last frame.
@@ -199,6 +201,8 @@ struct Cx<'c> {
     moving: bool,
     press_mid_slide: bool,
     press_at_rest: bool,
+    /// The press held the open pod: no command, name or arrow takes it.
+    press_taken: bool,
     held: bool,
     open: Option<usize>,
     frozen: bool,
@@ -378,8 +382,17 @@ pub fn ribbon_panel_sliding<A: Clone>(
         close: !frozen && (next.close || esc_closes || (outside_press && held)),
         quiet: options.quiet,
         clicked: next.clicked,
+        pressed: pressed && over && !frozen,
     };
     let row: Row = st.slide.step(&model, &m, room, &input).clone();
+    if pressed {
+        st.press_taken = st.slide.took_press();
+    }
+    // Only while the button is down or let go this frame, so hover looks normal after.
+    let press_taken = st.press_taken && (primary_down || primary_released);
+    // egui gives a press to a widget of the frame before, so the cover has to be there
+    // ahead of a press that would hold the pod.
+    let late_press = st.slide.may_take_press(now);
 
     let tuning = crate::motion::family_tuning(&ctx, MotionFamily::Pods);
     let spring = Spring::PODS_REBALANCE.tuned(tuning.bounce, tuning.speed);
@@ -404,7 +417,7 @@ pub fn ribbon_panel_sliding<A: Clone>(
     let _ = ui.allocate_exact_size(egui::vec2(width.max(1.0), row_h), Sense::hover());
 
     // A command already held keeps its own pod's outline, so it is not aimed.
-    let aimed = if frame.moving {
+    let aimed = if frame.moving || late_press {
         aimed_command(&row, &model, &pods, &m, pointer, row_h).filter(|&(p, b)| {
             !matches!(
                 pods.get(p).and_then(|pod| pod.items.get(b)),
@@ -432,6 +445,7 @@ pub fn ribbon_panel_sliding<A: Clone>(
         moving: frame.moving,
         press_mid_slide,
         press_at_rest: st.press_at_rest,
+        press_taken,
         held,
         open: st.slide.open_pod(),
         frozen: frozen,
@@ -464,7 +478,7 @@ pub fn ribbon_panel_sliding<A: Clone>(
             paint_pod_outline(ui, outline);
         }
     }
-    if frame.moving {
+    if frame.moving || press_taken || late_press {
         let right = origin
             + frame
                 .pods
@@ -598,10 +612,10 @@ fn draw_pod<A: Clone>(
     } else {
         HandleResponse::default()
     };
-    if response.clicked && !cx.frozen {
+    if response.clicked && !cx.frozen && !cx.press_taken {
         if cx.held && cx.open == Some(i) {
             found.next.close = true;
-        } else if hides {
+        } else if hides || cx.open == Some(i) {
             found.next.open = Some(cx.model[i].id);
         }
     }
@@ -697,13 +711,13 @@ fn draw_command<A: Clone>(
                 Join::Flare
             };
             let acts = draw_button(&mut child, cx, &button, left, right);
-            if cx.moving || cx.press_at_rest {
+            if (cx.moving || cx.press_at_rest) && !cx.press_taken {
                 count(found, cx, pod, acts);
             }
         }
         SlidingItem::Control { render, .. } => {
             let acts = render(&mut child);
-            if !cx.moving {
+            if !cx.moving && !cx.press_taken {
                 count(found, cx, pod, acts);
             }
         }
@@ -723,7 +737,7 @@ fn draw_button<A: Clone>(
     if fly {
         cx.host.set_has_flyout(true);
     }
-    if (cx.moving || cx.press_mid_slide) && !is_holding(cx.ctx, button.key) {
+    if (cx.moving || cx.press_mid_slide || cx.press_taken) && !is_holding(cx.ctx, button.key) {
         let _ = cx.host.icon_button(
             child,
             button.key,

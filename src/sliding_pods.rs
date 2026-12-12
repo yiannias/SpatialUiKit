@@ -17,6 +17,8 @@ pub const REST_SECONDS: f64 = 0.15;
 pub const LEAVE_SECONDS: f64 = 0.3;
 /// Points the pointer may drift during a rest before the rest starts over.
 const REST_MOVE: f64 = 4.0;
+/// Seconds after a rest opens a pod in which a press on its name or arrow holds it open.
+pub const LATE_CLICK_SECONDS: f64 = 0.6;
 
 /// One pod: its buttons' widths, and how it gives up room.
 #[derive(Clone, Debug, PartialEq)]
@@ -542,6 +544,8 @@ pub struct Input {
     pub quiet: bool,
     /// A command on the ribbon was clicked this frame.
     pub clicked: bool,
+    /// The primary button went down this frame, on the ribbon.
+    pub pressed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -573,6 +577,15 @@ struct Click {
     needs_move: bool,
 }
 
+/// A pod that a rest opened with the pointer on its name or arrow. A press there
+/// soon after holds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Late {
+    pod: usize,
+    anchor: (f64, f64),
+    since: f64,
+}
+
 /// Open or closed state of the ribbon, with its timers.
 #[derive(Clone, Debug, Default)]
 pub struct Slide {
@@ -580,6 +593,10 @@ pub struct Slide {
     /// Opened by a click, tap or keyboard focus. Holds until `close`, another open,
     /// or a change of pod ids. The pointer is ignored while it holds.
     held: bool,
+    /// A rest-opened pod that a press may still hold.
+    late: Option<Late>,
+    /// Whether the last step's press held the pod open.
+    took: bool,
     /// Where the pointer was at Esc, while it is still on the ribbon. Ignored until
     /// the pointer moves `REST_MOVE` points or leaves.
     ignore: Option<(f64, f64)>,
@@ -612,6 +629,7 @@ fn row_fits(row: &Row, pods: &[Pod]) -> bool {
 impl Slide {
     /// Applies one step of input and returns the target layout.
     pub fn step(&mut self, pods: &[Pod], m: &Measures, room: f64, input: &Input) -> &Row {
+        self.took = false;
         let rest_row = rest(pods, m, room);
         let all_fit = !rest_row
             .pods
@@ -625,6 +643,7 @@ impl Slide {
             self.ids = ids;
             self.open = None;
             self.held = false;
+            self.late = None;
             self.rest = None;
             self.left_at = None;
             self.ignore = None;
@@ -636,6 +655,15 @@ impl Slide {
             self.open = None;
             self.held = false;
             self.left_at = None;
+        }
+        // The pod a press may hold ends when the pointer moves on or the pod changes.
+        if let Some(l) = self.late {
+            let moved = input
+                .pointer
+                .is_some_and(|q| dist(q, l.anchor) >= REST_MOVE);
+            if moved || self.open != Some(l.pod) {
+                self.late = None;
+            }
         }
         let from = self
             .row
@@ -684,6 +712,7 @@ impl Slide {
         if input.close {
             self.open = None;
             self.held = false;
+            self.late = None;
             self.left_at = None;
             self.rest = None;
             self.ignore = input.pointer;
@@ -693,6 +722,7 @@ impl Slide {
                 let x = from.pods.get(p).map_or(0.0, |pl| pl.x) + m.lead;
                 self.open = Some(p);
                 self.held = true;
+                self.late = None;
                 self.ignore = None;
                 self.left_at = None;
                 self.rest = None;
@@ -755,10 +785,31 @@ impl Slide {
                     && self.open != Some(r.pod)
                     && from.hides(pods, r.pod)
                 {
+                    // A rest on a name or arrow (not a command) leaves a press a way to hold it.
+                    let bare = matches!(from.under(pods, m, x), Some((_, None, _)));
                     self.open = Some(r.pod);
                     self.held = false;
                     self.left_at = None;
+                    self.late = bare.then_some(Late {
+                        pod: r.pod,
+                        anchor: q,
+                        since: input.now,
+                    });
                     open_x = Some(x);
+                }
+            }
+        }
+        if input.pressed && !self.held {
+            if let (Some(l), Some(q)) = (self.late, input.pointer) {
+                if self.open == Some(l.pod)
+                    && input.now - l.since < LATE_CLICK_SECONDS
+                    && dist(q, l.anchor) < REST_MOVE
+                {
+                    self.held = true;
+                    self.took = true;
+                    self.late = None;
+                    self.rest = None;
+                    self.left_at = None;
                 }
             }
         }
@@ -817,6 +868,18 @@ impl Slide {
         self.held
     }
 
+    /// True for the one step in which a press held the open pod (see `LATE_CLICK_SECONDS`).
+    pub fn took_press(&self) -> bool {
+        self.took
+    }
+
+    /// True while a press where the pointer stands would hold the open pod
+    /// (see `LATE_CLICK_SECONDS`), so nothing under the pointer should take it.
+    pub fn may_take_press(&self, now: f64) -> bool {
+        self.late
+            .is_some_and(|l| now - l.since < LATE_CLICK_SECONDS)
+    }
+
     /// Seconds from `now` until a timer could change the layout, for a repaint.
     /// `None` when no timer is running (or one is held by a button or a slide).
     pub fn wake_after(&self, now: f64) -> Option<f64> {
@@ -835,6 +898,9 @@ impl Slide {
         }
         if let Some(t) = self.left_at {
             due.push(t + LEAVE_SECONDS);
+        }
+        if let Some(l) = self.late {
+            due.push(l.since + LATE_CLICK_SECONDS);
         }
         due.into_iter()
             .filter(|&t| t > now)
@@ -1674,6 +1740,110 @@ mod tests {
         r.at(0.15, Some(x0));
         assert_eq!(r.open_pod(), Some(0));
         assert_eq!(r.s.wake_after(0.2), None);
+    }
+
+    /// A pod that hides something at rest, and a pointer x on its name strip.
+    fn name_point(pods: &[Pod], room: f64) -> (usize, f64) {
+        let r0 = rest(pods, &M, room);
+        let p = (0..pods.len())
+            .find(|&p| r0.hides(pods, p))
+            .expect("a pod hides something");
+        let x = r0.pods[p].x + 2.0;
+        assert!(matches!(r0.under(pods, &M, x), Some((q, None, _)) if q == p));
+        (p, x)
+    }
+
+    /// One step with the primary button just pressed at `x`. Returns `took_press`.
+    fn press_at(r: &mut Rig, now: f64, x: f64) -> bool {
+        r.step(&Input {
+            now,
+            pointer: Some((x, RIBBON_Y)),
+            button_down: true,
+            pressed: true,
+            ..Input::default()
+        });
+        r.s.took_press()
+    }
+
+    /// One step with the button released at `x`.
+    fn release_at(r: &mut Rig, now: f64, x: f64) {
+        r.at(now, Some(x));
+    }
+
+    #[test]
+    fn a_press_soon_after_a_rest_on_the_arrow_holds_the_pod() {
+        for dt in [0.1, 0.5] {
+            let pods = model(false, false);
+            let (p, x) = name_point(&pods, 494.0);
+            let mut r = Rig::new(pods, 494.0);
+            r.at(0.0, Some(x));
+            r.at(0.15, Some(x));
+            assert_eq!(r.open_pod(), Some(p), "the rest opens the pod");
+            assert!(press_at(&mut r, 0.15 + dt, x), "dt {dt}: press taken");
+            assert!(r.s.is_held(), "dt {dt}: held");
+            release_at(&mut r, 0.15 + dt + 0.05, x);
+            r.at(3.0, Some(x));
+            assert_eq!(r.open_pod(), Some(p), "dt {dt}: still open after release");
+        }
+    }
+
+    #[test]
+    fn a_press_later_than_0_6_seconds_after_the_open_does_not_hold() {
+        let pods = model(false, false);
+        let (p, x) = name_point(&pods, 494.0);
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x));
+        r.at(0.15, Some(x));
+        assert!(!press_at(&mut r, 0.85, x));
+        assert!(!r.s.is_held());
+        assert_eq!(r.open_pod(), Some(p));
+    }
+
+    #[test]
+    fn a_press_after_the_pointer_moved_5_points_does_not_hold() {
+        let pods = model(false, false);
+        let (_, x) = name_point(&pods, 494.0);
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x));
+        r.at(0.15, Some(x));
+        assert!(!press_at(&mut r, 0.25, x + 5.0));
+        assert!(!r.s.is_held());
+    }
+
+    #[test]
+    fn a_press_after_a_rest_on_a_command_does_not_hold() {
+        let pods = model(false, false);
+        let r0 = rest(&pods, &M, 494.0);
+        let p = (0..pods.len())
+            .find(|&p| r0.hides(&pods, p) && !r0.pods[p].shown.is_empty())
+            .expect("a pod hides and shows a command");
+        let x = r0.command_x(&pods, &M, p, 0) + 2.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x));
+        r.at(0.15, Some(x));
+        assert_eq!(r.open_pod(), Some(p), "the rest opens the pod");
+        assert!(!press_at(&mut r, 0.25, x));
+        assert!(!r.s.is_held());
+        assert_eq!(r.open_pod(), Some(p));
+    }
+
+    #[test]
+    fn took_press_is_true_for_the_one_step_of_the_press() {
+        let pods = model(false, false);
+        let (_, x) = name_point(&pods, 494.0);
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x));
+        r.at(0.15, Some(x));
+        assert!(press_at(&mut r, 0.2, x));
+        r.at(0.22, Some(x));
+        assert!(!r.s.took_press(), "the step after the press");
+        r.step(&Input {
+            now: 0.24,
+            pointer: Some((x, RIBBON_Y)),
+            button_down: true,
+            ..Input::default()
+        });
+        assert!(!r.s.took_press(), "a held button without a new press");
     }
 
     #[test]

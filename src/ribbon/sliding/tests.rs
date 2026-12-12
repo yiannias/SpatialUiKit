@@ -933,3 +933,180 @@ fn every_width_from_660_to_1400_fits_and_each_opened_pod_fits() {
         width += 20.0;
     }
 }
+
+/// The arrow of the second pod (Edit, compressed at 400), as the other tests aim at it.
+fn edit_arrow(run: &Run) -> Pos2 {
+    let rect = run.pod_rects()[1];
+    Pos2::new(rect.right() - 13.0, rect.center().y)
+}
+
+#[test]
+fn a_press_on_the_arrow_mid_slide_holds_the_pod_and_runs_nothing() {
+    let mut run = Run::new(400.0);
+    run.idle(4.0, three_pods);
+    let arrow = edit_arrow(&run);
+    run.frame(three_pods(), vec![moved(arrow)]);
+    run.idle(0.2, three_pods);
+    assert_eq!(run.frame(three_pods(), Vec::new()).open, Some("Edit"));
+    assert!(pods_moving(&run), "the slide should still be on");
+    let mut actions = run.frame(three_pods(), vec![press(arrow)]).actions;
+    actions.extend(run.frame(three_pods(), vec![release(arrow)]).actions);
+    run.frame(three_pods(), vec![moved(Pos2::new(900.0, 300.0))]);
+    run.idle(1.0, three_pods);
+    assert_eq!(run.frame(three_pods(), Vec::new()).open, Some("Edit"));
+    assert!(actions.is_empty(), "ran {actions:?}");
+}
+
+#[test]
+fn a_press_on_a_settled_pod_over_a_command_holds_it_and_runs_nothing() {
+    let mut run = Run::new(400.0);
+    run.idle(4.0, three_pods);
+    let arrow = edit_arrow(&run);
+    run.frame(three_pods(), vec![moved(arrow)]);
+    let mut out = run.frame(three_pods(), Vec::new());
+    let mut frames = 0;
+    while out.open != Some("Edit") && frames < 50 {
+        out = run.frame(three_pods(), Vec::new());
+        frames += 1;
+    }
+    let opened = run.t;
+    while run.t - opened < 0.5 {
+        run.frame(three_pods(), Vec::new());
+    }
+    assert!(!pods_moving(&run), "the slide should settle within 0.5 s");
+    let over_command = run
+        .host
+        .rects
+        .borrow()
+        .iter()
+        .any(|(_, r)| r.contains(arrow));
+    assert!(over_command, "a command should lie under the pointer");
+    let mut actions = run.frame(three_pods(), vec![press(arrow)]).actions;
+    actions.extend(run.frame(three_pods(), vec![release(arrow)]).actions);
+    assert!(actions.is_empty(), "ran {actions:?}");
+    run.frame(three_pods(), vec![moved(Pos2::new(900.0, 300.0))]);
+    run.idle(1.0, three_pods);
+    assert_eq!(run.frame(three_pods(), Vec::new()).open, Some("Edit"));
+}
+
+#[test]
+fn a_click_on_the_name_of_the_held_pod_closes_it() {
+    let mut run = Run::new(400.0);
+    run.quiet = true;
+    run.idle(4.0, three_pods);
+    let arrow = edit_arrow(&run);
+    run.frame(three_pods(), vec![moved(arrow)]);
+    run.frame(three_pods(), vec![press(arrow)]);
+    run.frame(three_pods(), vec![release(arrow)]);
+    run.idle(0.5, three_pods);
+    assert_eq!(run.frame(three_pods(), Vec::new()).open, Some("Edit"));
+    let rect = run.pod_rects()[1];
+    let name = Pos2::new(rect.left() + 8.0, rect.center().y);
+    run.frame(three_pods(), vec![moved(name)]);
+    run.frame(three_pods(), vec![press(name)]);
+    run.frame(three_pods(), vec![release(name)]);
+    run.idle(0.5, three_pods);
+    assert_eq!(run.frame(three_pods(), Vec::new()).open, None);
+}
+
+#[test]
+fn a_command_paused_on_then_clicked_still_runs() {
+    let mut run = Run::new(400.0);
+    run.idle(4.0, three_pods);
+    let (key, at) = first_icon(&run);
+    run.frame(three_pods(), vec![moved(at)]);
+    run.idle(0.5, three_pods);
+    let mut actions = run.frame(three_pods(), vec![press(at)]).actions;
+    actions.extend(run.frame(three_pods(), vec![release(at)]).actions);
+    assert_eq!(actions, vec![key]);
+}
+
+#[test]
+fn a_click_on_the_name_of_a_pod_that_opened_by_itself_holds_it() {
+    let mut run = Run::new(400.0);
+    run.idle(4.0, three_pods);
+    let arrow = edit_arrow(&run);
+    run.frame(three_pods(), vec![moved(arrow)]);
+    run.idle(0.5, three_pods);
+    assert_eq!(run.frame(three_pods(), Vec::new()).open, Some("Edit"));
+    let rect = run.pod_rects()[1];
+    let name = Pos2::new(rect.left() + 8.0, rect.center().y);
+    run.frame(three_pods(), vec![moved(name)]);
+    run.frame(three_pods(), vec![press(name)]);
+    run.frame(three_pods(), vec![release(name)]);
+    run.frame(three_pods(), vec![moved(Pos2::new(900.0, 300.0))]);
+    run.idle(1.0, three_pods);
+    assert_eq!(
+        run.frame(three_pods(), Vec::new()).open,
+        Some("Edit"),
+        "held"
+    );
+}
+
+#[test]
+fn a_late_press_holds_the_pod_and_never_reaches_a_control_under_the_pointer() {
+    let clicks = Rc::new(Cell::new(0u32));
+    let spot: Rc<Cell<Rect>> = Rc::new(Cell::new(Rect::NOTHING));
+    let make = {
+        let (clicks, spot) = (clicks.clone(), spot.clone());
+        move || {
+            let (clicks, spot) = (clicks.clone(), spot.clone());
+            let mut edit = pod("Edit", &["e1", "e2"]);
+            edit.keep = 1;
+            edit.items.push(SlidingItem::Control {
+                width: 130.0,
+                render: Box::new(move |ui: &mut egui::Ui| {
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(130.0, 40.0), Sense::click());
+                    spot.set(rect);
+                    // As a dropdown does: it acts on the click itself and returns nothing.
+                    if response.clicked() || response.is_pointer_button_down_on() {
+                        clicks.set(clicks.get() + 1);
+                    }
+                    Vec::new()
+                }),
+            });
+            vec![pod("File", &["f1", "f2", "f3"]), edit]
+        }
+    };
+    for wait in [0.04, 0.5] {
+        clicks.set(0);
+        let mut run = Run::new(350.0);
+        run.idle(4.0, &make);
+        let arrow = edit_arrow(&run);
+        run.frame(make(), vec![moved(arrow)]);
+        let mut frames = 0;
+        while run.frame(make(), Vec::new()).open != Some("Edit") && frames < 50 {
+            frames += 1;
+        }
+        run.idle(wait, &make);
+        if wait > 0.3 {
+            assert!(!pods_moving(&run), "settled");
+            assert!(
+                spot.get().contains(arrow),
+                "the control is under the pointer"
+            );
+        }
+        run.frame(make(), vec![press(arrow)]);
+        run.frame(make(), Vec::new());
+        run.frame(make(), vec![release(arrow)]);
+        run.frame(make(), vec![moved(Pos2::new(900.0, 300.0))]);
+        run.idle(1.0, &make);
+        assert_eq!(run.frame(make(), Vec::new()).open, Some("Edit"), "held");
+        assert_eq!(
+            clicks.get(),
+            0,
+            "the control never saw the press, after {wait} s"
+        );
+    }
+
+    // Once the moment has passed, the control takes its clicks again.
+    let mut run = Run::new(350.0);
+    run.idle(4.0, &make);
+    let arrow = edit_arrow(&run);
+    run.frame(make(), vec![moved(arrow)]);
+    run.idle(1.2, &make);
+    run.frame(make(), vec![press(arrow)]);
+    run.frame(make(), vec![release(arrow)]);
+    assert!(clicks.get() > 0, "a later click reaches the control");
+}

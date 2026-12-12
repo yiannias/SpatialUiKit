@@ -59,6 +59,8 @@ struct SlidingState {
     press_at_rest: bool,
     /// Whether the pods were moving at the last frame.
     moving: bool,
+    /// Whether the last press held the open pod. Its commands and name strip then ignore it.
+    press_taken: bool,
     /// Clicks, taps and presses found last frame, applied at the start of this one.
     next: Next,
     /// The pod whose name strip had the keyboard focus at the last frame.
@@ -243,8 +245,13 @@ fn show_sliding_inner<A: Clone>(
         .input(|i| i.pointer.hover_pos())
         .filter(|_| over)
         .map(|p| (f64::from(p.x - origin), f64::from(p.y - rect.top())));
-    let (pressed, primary_down) =
-        ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
+    let (pressed, primary_down, primary_released) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.primary_released(),
+        )
+    });
 
     let next = std::mem::take(&mut st.next);
     if pressed {
@@ -318,8 +325,14 @@ fn show_sliding_inner<A: Clone>(
         close: !options.frozen && (close_req || (outside_press && held)),
         quiet: options.quiet,
         clicked: next.clicked,
+        pressed: pressed && over && !options.frozen,
     };
     let row: Row = st.slide.step(&pods, &m, room, &input).clone();
+    if pressed {
+        st.press_taken = st.slide.took_press();
+    }
+    // Only while the button is down or let go this frame, so hover looks normal after.
+    let ignore_press = st.press_taken && (primary_down || primary_released);
     st.extent = Some(edge_of(&row));
     #[cfg(test)]
     {
@@ -519,20 +532,21 @@ fn show_sliding_inner<A: Clone>(
             // published to a screen reader; one leaving the row is not.
             let cmd_host = MiniHost {
                 listed: row.pods[i].shown.contains(&cmd.button),
-                moving: frame.moving,
+                moving: frame.moving || ignore_press,
                 aimed: aimed == Some((i, cmd.button)),
                 ..host
             };
             // A command the pointer will not reach while the pods move has no
-            // flyout, so it neither holds open nor shows the hold hint.
+            // flyout, so it neither holds open nor shows the hold hint. A press that
+            // held the pod opens no flyout at all.
             let mut button = kit_button(item);
-            if frame.moving && aimed != Some((i, cmd.button)) {
+            if ignore_press || (frame.moving && aimed != Some((i, cmd.button))) {
                 button.flyout = None;
             }
             let acts = crate::ribbon::button_with_flyout_joined(
                 &mut child, &cmd_host, &button, left, right,
             );
-            if !acts.is_empty() && st.press_at_rest && !frame.moving {
+            if !acts.is_empty() && st.press_at_rest && !frame.moving && !ignore_press {
                 actions.extend(acts);
                 found.clicked = true;
                 if held && open != Some(i) {
@@ -578,10 +592,10 @@ fn show_sliding_inner<A: Clone>(
                 egui::StrokeKind::Inside,
             );
         }
-        if clicked && !options.frozen {
+        if clicked && !options.frozen && !ignore_press {
             if held && open == Some(i) {
                 found.close = true;
-            } else if hides {
+            } else if hides || open == Some(i) {
                 found.open = Some(i);
             }
         }
@@ -2421,5 +2435,249 @@ mod tests {
         ran.extend(out.actions);
         assert!(ran.is_empty(), "ran {ran:?} after the slide");
         assert!(!flashed, "a press begun mid-slide flashed");
+    }
+
+    /// Frames every 0.02 s from `now` until `done` holds for the state; returns that time.
+    fn step_until(
+        ctx: &egui::Context,
+        mut now: f64,
+        width: f32,
+        groups: &[MiniRibbonGroup<&'static str>],
+        options: &SlidingOptions<'_>,
+        done: impl Fn(&SlidingState) -> bool,
+    ) -> f64 {
+        for _ in 0..500 {
+            now += 0.02;
+            run(ctx, now, Vec::new(), width, groups, options);
+            if done(&state(ctx)) {
+                return now;
+            }
+        }
+        panic!("the state never settled");
+    }
+
+    /// Opens Create by a rest on its arrow at 510 (the pointer stays there). Returns the ribbon's
+    /// time when the pod opened, and the arrow.
+    fn open_create_by_rest(
+        ctx: &egui::Context,
+        groups: &[MiniRibbonGroup<&'static str>],
+    ) -> (f64, Pos2) {
+        let opts = SlidingOptions::default();
+        let r = run(ctx, 0.0, Vec::new(), 510.0, groups, &opts);
+        let create = pod_rects(&r.shapes, ROW_H)[0];
+        let at = Pos2::new(create.right() - 13.0, 28.0);
+        run(ctx, 0.01, vec![move_to(at)], 510.0, groups, &opts);
+        let opened = step_until(ctx, 0.01, 510.0, groups, &opts, |s| {
+            s.slide.open_pod() == Some(0)
+        });
+        (opened, at)
+    }
+
+    #[test]
+    fn a_press_on_the_arrow_mid_slide_holds_the_pod_and_runs_nothing() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let (opened, at) = open_create_by_rest(&ctx, &groups);
+        let mut now = opened;
+        assert!(state(&ctx).moving, "the slide should still be on");
+        let mut ran = Vec::new();
+        now += 0.02;
+        ran.extend(
+            run(&ctx, now, vec![press(at, true)], 510.0, &groups, &opts)
+                .out
+                .actions,
+        );
+        now += 0.02;
+        ran.extend(
+            run(&ctx, now, vec![press(at, false)], 510.0, &groups, &opts)
+                .out
+                .actions,
+        );
+        now += 0.02;
+        run(
+            &ctx,
+            now,
+            vec![move_to(Pos2::new(900.0, 300.0))],
+            510.0,
+            &groups,
+            &opts,
+        );
+        let (_, _) = settle(&ctx, now, 1.0, 510.0, &groups, &opts);
+        assert_eq!(
+            state(&ctx).slide.open_pod(),
+            Some(0),
+            "held after the pointer left"
+        );
+        assert!(ran.is_empty(), "ran {ran:?}");
+    }
+
+    #[test]
+    fn a_press_on_a_settled_pod_over_a_command_holds_it_and_runs_nothing() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let (opened, at) = open_create_by_rest(&ctx, &groups);
+        let settled = step_until(&ctx, opened, 510.0, &groups, &opts, |s| !s.moving);
+        assert!(
+            settled - opened < 0.55,
+            "the slide took {}",
+            settled - opened
+        );
+        let centres: Vec<(&'static str, Pos2)> = ctx
+            .data(|d| d.get_temp(egui::Id::unique("sliding_test").with("centres")))
+            .unwrap_or_default();
+        assert!(
+            centres.iter().any(|(_, c)| (c.x - at.x).abs() < 20.0),
+            "a command should lie under the pointer"
+        );
+        let mut now = settled;
+        let mut ran = Vec::new();
+        now += 0.02;
+        ran.extend(
+            run(&ctx, now, vec![press(at, true)], 510.0, &groups, &opts)
+                .out
+                .actions,
+        );
+        now += 0.02;
+        ran.extend(
+            run(&ctx, now, vec![press(at, false)], 510.0, &groups, &opts)
+                .out
+                .actions,
+        );
+        now += 0.02;
+        run(
+            &ctx,
+            now,
+            vec![move_to(Pos2::new(900.0, 300.0))],
+            510.0,
+            &groups,
+            &opts,
+        );
+        let (_, _) = settle(&ctx, now, 1.0, 510.0, &groups, &opts);
+        assert_eq!(state(&ctx).slide.open_pod(), Some(0), "held");
+        assert!(ran.is_empty(), "ran {ran:?}");
+    }
+
+    #[test]
+    fn a_click_on_the_name_of_the_held_pod_closes_it() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let (opened, at) = open_create_by_rest(&ctx, &groups);
+        // Hold Create by a click on its arrow, then click its name.
+        let mut now = opened + 0.02;
+        run(&ctx, now, vec![press(at, true)], 510.0, &groups, &opts);
+        now += 0.02;
+        run(&ctx, now, vec![press(at, false)], 510.0, &groups, &opts);
+        let (t, _) = settle(&ctx, now, 0.5, 510.0, &groups, &opts);
+        assert_eq!(state(&ctx).slide.open_pod(), Some(0));
+        let name = Pos2::new(
+            pod_rects(
+                &run(&ctx, t + 0.02, Vec::new(), 510.0, &groups, &opts).shapes,
+                ROW_H,
+            )[0]
+            .left()
+                + 8.0,
+            28.0,
+        );
+        run(&ctx, t + 0.04, vec![move_to(name)], 510.0, &groups, &opts);
+        run(
+            &ctx,
+            t + 0.06,
+            vec![press(name, true)],
+            510.0,
+            &groups,
+            &opts,
+        );
+        run(
+            &ctx,
+            t + 0.08,
+            vec![press(name, false)],
+            510.0,
+            &groups,
+            &opts,
+        );
+        let (_, _) = settle(&ctx, t + 0.08, 0.5, 510.0, &groups, &opts);
+        assert_eq!(
+            state(&ctx).slide.open_pod(),
+            None,
+            "the name click closes it"
+        );
+    }
+
+    #[test]
+    fn a_command_paused_on_then_clicked_still_runs() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let r = run(&ctx, 0.0, Vec::new(), 510.0, &groups, &opts);
+        let at = caption_centre(&r.shapes, "line");
+        run(&ctx, 0.01, vec![move_to(at)], 510.0, &groups, &opts);
+        // The rest opens Create under the pointer; the press comes once the slide has settled.
+        let t = step_until(&ctx, 0.01, 510.0, &groups, &opts, |s| {
+            s.slide.open_pod() == Some(0) && !s.moving
+        });
+        let mut ran = Vec::new();
+        ran.extend(
+            run(&ctx, t + 0.02, vec![press(at, true)], 510.0, &groups, &opts)
+                .out
+                .actions,
+        );
+        ran.extend(
+            run(
+                &ctx,
+                t + 0.04,
+                vec![press(at, false)],
+                510.0,
+                &groups,
+                &opts,
+            )
+            .out
+            .actions,
+        );
+        assert_eq!(ran, vec!["c.line"]);
+    }
+
+    #[test]
+    fn a_click_on_the_name_of_a_pod_that_opened_by_itself_holds_it() {
+        let groups = symbol_groups("");
+        let opts = SlidingOptions::default();
+        let ctx = new_ctx();
+        let (opened, _) = open_create_by_rest(&ctx, &groups);
+        let (t, shown) = settle(&ctx, opened, 0.5, 510.0, &groups, &opts);
+        assert_eq!(state(&ctx).slide.open_pod(), Some(0), "opened by the rest");
+        let name = Pos2::new(pod_rects(&shown.shapes, ROW_H)[0].left() + 8.0, 28.0);
+        run(&ctx, t + 0.02, vec![move_to(name)], 510.0, &groups, &opts);
+        run(
+            &ctx,
+            t + 0.04,
+            vec![press(name, true)],
+            510.0,
+            &groups,
+            &opts,
+        );
+        run(
+            &ctx,
+            t + 0.06,
+            vec![press(name, false)],
+            510.0,
+            &groups,
+            &opts,
+        );
+        run(
+            &ctx,
+            t + 0.08,
+            vec![move_to(Pos2::new(900.0, 300.0))],
+            510.0,
+            &groups,
+            &opts,
+        );
+        let (_, _) = settle(&ctx, t + 0.08, 1.0, 510.0, &groups, &opts);
+        assert_eq!(
+            state(&ctx).slide.open_pod(),
+            Some(0),
+            "held after the pointer left"
+        );
     }
 }
