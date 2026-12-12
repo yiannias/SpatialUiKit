@@ -1,7 +1,6 @@
 == dark true
 rect [[0.0 0.0] - [196.1 56.0]] CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 } fill #00_00_00_00 stroke 0 #00_00_00_00
 rect [[8.0 0.0] - [96.0 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #1E_1E_23_FF stroke 0 #00_00_00_00
-rect [[8.0 0.0] - [96.0 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #00_00_00_00 stroke 1 #2B_2C_31_FF
 rect [[8.0 0.0] - [24.0 56.0]] CornerRadius { nw: 8, ne: 0, sw: 8, se: 0 } fill #2B_2C_31_FF stroke 0 #00_00_00_00
 text "CREATE" at [11.0 43.0] #7F_80_88_FF
 rect [[32.0 8.0] - [56.0 48.0]] CornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #11_24_19_29 stroke 0 #00_00_00_00
@@ -11,18 +10,18 @@ text "line" at [36.2 35.0] #68_DE_9E_FF
 rect [[64.0 8.0] - [88.0 48.0]] CornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #40_40_40_FF stroke 0 #00_00_00_00
 rect [[70.0 16.0] - [82.0 28.0]] CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 } fill #FF_FF_FF_FF stroke 0 #00_00_00_00
 text "arc" at [69.5 35.0] #FF_FF_FF_FF
+rect [[8.0 0.0] - [96.0 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #00_00_00_00 stroke 1 #2B_2C_31_FF
 rect [[104.0 0.0] - [196.1 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #1E_1E_23_FF stroke 0 #00_00_00_00
-rect [[104.0 0.0] - [196.1 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #00_00_00_00 stroke 1 #2B_2C_31_FF
 rect [[104.0 0.0] - [120.0 56.0]] CornerRadius { nw: 8, ne: 0, sw: 8, se: 0 } fill #2B_2C_31_FF stroke 0 #00_00_00_00
 text "MODIFY" at [107.0 43.9] #7F_80_88_FF
 rect [[136.1 16.0] - [148.1 28.0]] CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 } fill #B4_B5_BC_FF stroke 0 #00_00_00_00
 text "move" at [130.0 35.0] #B4_B5_BC_FF
 rect [[170.1 16.0] - [182.1 28.0]] CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 } fill #32_32_32_5C stroke 0 #00_00_00_00
 text "off" at [169.6 35.0] #32_32_32_5C
+rect [[104.0 0.0] - [196.1 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #00_00_00_00 stroke 1 #2B_2C_31_FF
 == dark false
 rect [[0.0 0.0] - [196.1 56.0]] CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 } fill #00_00_00_00 stroke 0 #00_00_00_00
 rect [[8.0 0.0] - [96.0 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #1E_1E_23_FF stroke 0 #00_00_00_00
-rect [[8.0 0.0] - [96.0 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #00_00_00_00 stroke 1 #2B_2C_31_FF
 rect [[8.0 0.0] - [24.0 56.0]] CornerRadius { nw: 8, ne: 0, sw: 8, se: 0 } fill #2B_2C_31_FF stroke 0 #00_00_00_00
 text "CREATE" at [11.0 43.0] #7F_80_88_FF
 rect [[32.0 8.0] - [56.0 48.0]] CornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #11_24_19_29 stroke 0 #00_00_00_00
@@ -32,11 +31,12 @@ text "line" at [36.2 35.0] #68_DE_9E_FF
 rect [[64.0 8.0] - [88.0 48.0]] CornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #DC_DC_DC_FF stroke 0 #00_00_00_00
 rect [[70.0 16.0] - [82.0 28.0]] CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 } fill #00_00_00_FF stroke 0 #00_00_00_00
 text "arc" at [69.5 35.0] #00_00_00_FF
+rect [[8.0 0.0] - [96.0 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #00_00_00_00 stroke 1 #2B_2C_31_FF
 rect [[104.0 0.0] - [196.1 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #1E_1E_23_FF stroke 0 #00_00_00_00
-rect [[104.0 0.0] - [196.1 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #00_00_00_00 stroke 1 #2B_2C_31_FF
 rect [[104.0 0.0] - [120.0 56.0]] CornerRadius { nw: 8, ne: 0, sw: 8, se: 0 } fill #2B_2C_31_FF stroke 0 #00_00_00_00
 text "MODIFY" at [107.0 43.9] #7F_80_88_FF
 rect [[136.1 16.0] - [148.1 28.0]] CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 } fill #3C_3C_3C_FF stroke 0 #00_00_00_00
 text "move" at [130.0 35.0] #3C_3C_3C_FF
 rect [[170.1 16.0] - [182.1 28.0]] CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 } fill #1D_1D_1D_5C stroke 0 #00_00_00_00
 text "off" at [169.6 35.0] #1D_1D_1D_5C
+rect [[104.0 0.0] - [196.1 56.0]] CornerRadius { nw: 8, ne: 8, sw: 8, se: 8 } fill #00_00_00_00 stroke 1 #2B_2C_31_FF

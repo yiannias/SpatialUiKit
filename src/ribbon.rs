@@ -518,7 +518,7 @@ fn module_frame(
     content_w: f32,
     row_h: f32,
     style: ModuleFrameStyle,
-) -> egui::Ui {
+) -> (egui::Ui, PodOutline) {
     let outer_size = egui::vec2(LABEL_STRIP_W + GAP + content_w + GAP, row_h);
     let (outer_rect, _) = ui.allocate_exact_size(outer_size, egui::Sense::hover());
     module_frame_at(
@@ -556,7 +556,7 @@ fn module_frame_at(
     style: ModuleFrameStyle,
     pod: PodStyle,
     content_opacity: f32,
-) -> egui::Ui {
+) -> (egui::Ui, PodOutline) {
     let pod_h = outer_rect.height().max(row_h);
     // Clamp the label strip to the pod's own current width so a pod mid-
     // shrink (or a brand-new one still growing from near-zero) never draws
@@ -607,21 +607,9 @@ fn module_frame_at(
                 .add(shadow.as_shape(outer_rect, frame_radius));
         }
         ui.painter().rect_filled(outer_rect, frame_radius, pod_fill);
-        let paint_frame = |ui: &egui::Ui| {
-            crate::theme::paint_edge(
-                ui.painter(),
-                outer_rect,
-                frame_radius,
-                (style.border_width, pod.border.unwrap_or(style.border)),
-                style.rim.unwrap_or((0.0, egui::Color32::TRANSPARENT)),
-            );
-        };
-        // The ordinary frame is painted under the tag, as it always was. A
-        // pod with its own frame colour paints it after the tag instead, so
-        // the colour runs round the whole pod, tag included.
-        if pod.border.is_none() {
-            paint_frame(ui);
-        }
+        // The outline is not painted here: the caller paints it after the
+        // contents (see `paint_pod_outline`), so it is the last thing the
+        // pod draws, over the tag and the contents' backgrounds.
         if label_w > 4.0 {
             let radius = frame_radius.round().clamp(0.0, u8::MAX as f32) as u8;
             let pill_radius = egui::CornerRadius {
@@ -638,9 +626,6 @@ fn module_frame_at(
                 pod.label_background.unwrap_or(style.label_background),
                 pill_radius,
             );
-        }
-        if pod.border.is_some() {
-            paint_frame(ui);
         }
     }
     let content_left = (outer_rect.min.x + label_w + GAP).min(outer_rect.max.x);
@@ -660,7 +645,39 @@ fn module_frame_at(
     );
     child.set_clip_rect(content_rect.intersect(ui.clip_rect()));
     child.set_opacity(content_opacity.clamp(0.0, 1.0));
-    child
+    let outline = PodOutline {
+        rect: outer_rect,
+        radius: frame_radius,
+        border: (style.border_width, pod.border.unwrap_or(style.border)),
+        rim: style.rim.unwrap_or((0.0, egui::Color32::TRANSPARENT)),
+        visible: ui.is_rect_visible(outer_rect) && outer_rect.width() > 0.5,
+    };
+    (child, outline)
+}
+
+/// A pod's outline, handed back by [`module_frame_at`] so the caller can paint
+/// it after the pod's contents (see [`paint_pod_outline`]).
+#[must_use]
+pub(crate) struct PodOutline {
+    rect: egui::Rect,
+    radius: f32,
+    border: (f32, egui::Color32),
+    rim: (f32, egui::Color32),
+    visible: bool,
+}
+
+/// Paints a pod's outline. Call it after the pod's tag and contents, so the
+/// one colour and width runs all the way round and nothing covers it.
+pub(crate) fn paint_pod_outline(ui: &egui::Ui, outline: PodOutline) {
+    if outline.visible {
+        crate::theme::paint_edge(
+            ui.painter(),
+            outline.rect,
+            outline.radius,
+            outline.border,
+            outline.rim,
+        );
+    }
 }
 
 /// Paints the activation flash: a brief amber pulse over a just-clicked
@@ -1679,8 +1696,10 @@ pub fn ribbon_panel<A: Clone>(
                 }
                 let content_w =
                     group_content_width_var(ui, &group.buttons, host, ui.spacing().item_spacing.x);
-                let mut child = module_frame(ui, group.label, content_w, row_h, frame_style);
+                let (mut child, outline) =
+                    module_frame(ui, group.label, content_w, row_h, frame_style);
                 draw_button_row(&mut child, group, host, &mut actions);
+                paint_pod_outline(ui, outline);
             }
         });
     });
@@ -1953,7 +1972,7 @@ pub fn ribbon_panel_modules_styled<A: Clone>(
             egui::vec2(w, pod.style.outer_height(row_h)),
         );
         let content_w = (w - LABEL_STRIP_W - 2.0 * GAP).max(0.0);
-        module_frame_at(
+        let (_, outline) = module_frame_at(
             ui,
             outer,
             label,
@@ -1963,6 +1982,7 @@ pub fn ribbon_panel_modules_styled<A: Clone>(
             pod.style,
             1.0,
         );
+        paint_pod_outline(ui, outline);
     }
 
     for (p, (tx, tw)) in placed.into_iter().zip(targets.iter()) {
@@ -1993,7 +2013,7 @@ pub fn ribbon_panel_modules_styled<A: Clone>(
             animating_any = true;
         }
 
-        let mut child = module_frame_at(
+        let (mut child, outline) = module_frame_at(
             ui,
             outer,
             p.label,
@@ -2007,6 +2027,7 @@ pub fn ribbon_panel_modules_styled<A: Clone>(
             RibbonModule::Buttons(group) => draw_button_row(&mut child, &group, host, &mut actions),
             RibbonModule::Custom { render, .. } => actions.extend(render(&mut child)),
         }
+        paint_pod_outline(ui, outline);
         let _ = tx;
         let _ = tw;
     }
@@ -2215,8 +2236,8 @@ mod tests {
         assert_eq!(pods.len(), 2);
         assert!(pods[0].1 > pods[0].0, "a styled frame wraps its tag");
         assert!(
-            pods[1].1 < pods[1].0,
-            "an unstyled pod is painted as before"
+            pods[1].1 > pods[1].0,
+            "an unstyled pod's frame is painted after its tag too (2026-12-12)"
         );
     }
 
@@ -2470,10 +2491,11 @@ mod tests {
                         &host,
                         ui.spacing().item_spacing.x,
                     );
-                    let mut child =
+                    let (mut child, outline) =
                         module_frame(ui, group.label, content_w, row_h, host.module_frame_style());
                     measured_h = child.max_rect().height();
                     draw_button_row(&mut child, &group, &host, &mut Vec::new());
+                    paint_pod_outline(ui, outline);
                 });
             ctx.end_pass().drop_without_applying_deltas();
             measured_h
@@ -2923,5 +2945,125 @@ mod tests {
     #[test]
     fn morph_overlap_does_not_panic_old_label_first() {
         morph_source_present_same_frame_does_not_panic(&["CREATE", "FILL_TOOL"]);
+    }
+}
+
+#[cfg(test)]
+mod pod_outline_tests {
+    //! The outline is the last thing a pod paints (Chris, 2026-12-12): after
+    //! the fill, the tag and the contents, so one colour and width runs all the
+    //! way round and nothing covers it.
+    use super::*;
+
+    /// Draws one pod in a headless frame, with a content background that
+    /// reaches the pod's edges, and returns the pod's outer rect and the last
+    /// shape the frame painted.
+    fn last_shape_of_pod(
+        style: PodStyle,
+        content_opacity: f32,
+        pixels_per_point: f32,
+    ) -> (egui::Rect, egui::epaint::Shape) {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(pixels_per_point);
+        let row_h = 40.0;
+        let outer = egui::Rect::from_min_size(
+            egui::pos2(10.0, 10.0),
+            egui::vec2(200.0, style.outer_height(row_h)),
+        );
+        let frame = |ctx: &egui::Context| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let (child, outline) = module_frame_at(
+                        ui,
+                        outer,
+                        "Tall",
+                        outer.width() - LABEL_STRIP_W - 2.0 * GAP,
+                        row_h,
+                        ModuleFrameStyle::default(),
+                        style,
+                        content_opacity,
+                    );
+                    // A content background running to the pod's edges, as a
+                    // button's hover fill does.
+                    child
+                        .painter()
+                        .rect_filled(child.max_rect(), 0.0, egui::Color32::RED);
+                    paint_pod_outline(ui, outline);
+                },
+            )
+        };
+        // The first frames of a context fade in and request repaints; draw
+        // one settled frame and keep its shapes.
+        frame(&ctx).textures_delta.clear();
+        let mut out = frame(&ctx);
+        out.textures_delta.clear();
+        let last = out
+            .shapes
+            .last()
+            .expect("the pod paints something")
+            .shape
+            .clone();
+        (outer, last)
+    }
+
+    /// The outline is a stroked rect over the pod's whole outer rect, with
+    /// nothing filled, in the frame colour.
+    fn is_outline_of(shape: &egui::epaint::Shape, rect: egui::Rect, color: egui::Color32) -> bool {
+        match shape {
+            egui::epaint::Shape::Rect(r) => {
+                r.rect == rect && r.fill == egui::Color32::TRANSPARENT && r.stroke.color == color
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn a_normal_pod_paints_its_outline_last_in_dark_and_light_at_100_and_125_percent() {
+        for ppp in [1.0, 1.25] {
+            let (rect, last) = last_shape_of_pod(PodStyle::default(), 1.0, ppp);
+            assert!(
+                is_outline_of(&last, rect, FRAME_STROKE),
+                "at {ppp}x the outline must be the last shape, got {last:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_highlighted_pod_paints_its_own_outline_last() {
+        let style = PodStyle {
+            border: Some(egui::Color32::from_rgb(1, 200, 3)),
+            label_background: Some(egui::Color32::from_rgb(4, 60, 5)),
+            ..PodStyle::default()
+        };
+        let (rect, last) = last_shape_of_pod(style, 1.0, 1.0);
+        assert!(is_outline_of(
+            &last,
+            rect,
+            egui::Color32::from_rgb(1, 200, 3)
+        ));
+    }
+
+    #[test]
+    fn a_tall_pod_paints_its_outline_last_over_its_full_height() {
+        let style = PodStyle {
+            height: Some(80.0),
+            ..PodStyle::default()
+        };
+        let (rect, last) = last_shape_of_pod(style, 1.0, 1.25);
+        assert_eq!(rect.height(), 80.0);
+        assert!(is_outline_of(&last, rect, FRAME_STROKE));
+    }
+
+    #[test]
+    fn an_animating_pod_paints_its_outline_last_while_its_content_fades_in() {
+        let (rect, last) = last_shape_of_pod(PodStyle::default(), 0.4, 1.0);
+        assert!(is_outline_of(&last, rect, FRAME_STROKE));
     }
 }
