@@ -9,6 +9,8 @@
 //! Python model `2026-12-12_ribbon-slide-sim.py` and the written rules in
 //! `2026-12-12_second-look.md` ("The Sliding Ribbon").
 
+use crate::motion::{Spring, SpringTween};
+
 /// Seconds the pointer must rest on a pod before it opens.
 pub const REST_SECONDS: f64 = 0.15;
 /// Seconds after the pointer leaves the ribbon before an open pod closes.
@@ -777,6 +779,11 @@ impl Slide {
         self.open
     }
 
+    /// True while a click, tap or keyboard focus holds the open pod open.
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
     /// Seconds from `now` until a timer could change the layout, for a repaint.
     /// `None` when no timer is running (or one is held by a button or a slide).
     pub fn wake_after(&self, now: f64) -> Option<f64> {
@@ -803,6 +810,272 @@ impl Slide {
                 Some(best.map_or(w, |b| b.min(w)))
             })
     }
+}
+
+/// Seconds a command or the cue takes to fade in or out.
+pub const FADE_SECS: f64 = 0.12;
+/// Points an edge or a staying command may be from its target and still count as settled.
+const SETTLED: f64 = 0.5;
+
+/// One frame of the moving row, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// One per pod, in the order the pods were passed to [`Motion::follow`].
+    pub pods: Vec<FramePod>,
+    /// True while any pod edge or staying command is more than `SETTLED` from its target.
+    pub moving: bool,
+}
+
+/// One pod's place in a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FramePod {
+    /// Left edge, in the row's own units (the row starts at 0).
+    pub x: f64,
+    pub width: f64,
+    /// Opacity of the side arrow, 0..1.
+    pub cue: f32,
+    /// Commands drawn now, staying, appearing, or leaving.
+    pub commands: Vec<FrameCommand>,
+}
+
+/// One command's place in a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameCommand {
+    /// Button index within its pod.
+    pub button: usize,
+    /// Left edge, from the pod's left edge (the name strip's lead included, as `Row::command_x`).
+    pub x: f64,
+    /// Opacity, 0..1.
+    pub opacity: f32,
+}
+
+/// A value that moves from `from` to `to` over `FADE_SECS` from `start`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fade {
+    from: f32,
+    to: f32,
+    start: f64,
+}
+
+impl Fade {
+    fn steady(value: f32, now: f64) -> Fade {
+        Fade {
+            from: value,
+            to: value,
+            start: now,
+        }
+    }
+
+    fn value(&self, now: f64) -> f32 {
+        let t = ((now - self.start) / FADE_SECS).clamp(0.0, 1.0) as f32;
+        self.from + (self.to - self.from) * t
+    }
+
+    /// Heads for `to` from wherever the fade is now (no-op when already heading there).
+    fn aim(&mut self, now: f64, to: f32) {
+        if self.to != to {
+            *self = Fade {
+                from: self.value(now),
+                to,
+                start: now,
+            };
+        }
+    }
+
+    fn done(&self, now: f64) -> bool {
+        now - self.start >= FADE_SECS
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TrackedCommand {
+    button: usize,
+    x: SpringTween,
+    opacity: Fade,
+    leaving: bool,
+}
+
+#[derive(Clone, Debug)]
+struct TrackedPod {
+    id: &'static str,
+    x: SpringTween,
+    width: SpringTween,
+    cue: Fade,
+    commands: Vec<TrackedCommand>,
+}
+
+/// Carries each pod and command from frame to frame, following the target
+/// row with springs. Pods match by `id`, commands by button index.
+#[derive(Clone, Debug, Default)]
+pub struct Motion {
+    pods: Vec<TrackedPod>,
+    started: bool,
+    moving: bool,
+}
+
+fn cue_for(pod: &Pod, placed: &Placed) -> f32 {
+    if placed.shown.len() < pod.buttons.len() {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// A command's left edge in its pod, from the target row.
+fn offset_in(target: &Row, pods: &[Pod], m: &Measures, pod: usize, slot: usize) -> f64 {
+    target.command_x(pods, m, pod, slot) - target.pods[pod].x
+}
+
+/// A pod placed at its target with nothing moving, all commands shown at full opacity.
+fn settled_pod(now: f64, pods: &[Pod], m: &Measures, target: &Row, i: usize) -> TrackedPod {
+    let placed = &target.pods[i];
+    TrackedPod {
+        id: pods[i].id,
+        x: SpringTween::new(placed.x as f32),
+        width: SpringTween::new(placed.width as f32),
+        cue: Fade::steady(cue_for(&pods[i], placed), now),
+        commands: placed
+            .shown
+            .iter()
+            .enumerate()
+            .map(|(slot, &b)| TrackedCommand {
+                button: b,
+                x: SpringTween::new(offset_in(target, pods, m, i, slot) as f32),
+                opacity: Fade::steady(1.0, now),
+                leaving: false,
+            })
+            .collect(),
+    }
+}
+
+impl Motion {
+    /// Moves toward `target` and returns this frame's places. `spring` drives
+    /// every pod edge and staying command. The first call, a change of ids with
+    /// no pod in common, and `reduce` all jump to `target`.
+    pub fn follow(
+        &mut self,
+        now: f64,
+        pods: &[Pod],
+        m: &Measures,
+        target: &Row,
+        spring: Spring,
+        reduce: bool,
+    ) -> Frame {
+        let shares = pods.iter().any(|p| self.pods.iter().any(|t| t.id == p.id));
+        if reduce || !self.started || !shares {
+            self.pods = (0..pods.len())
+                .map(|i| settled_pod(now, pods, m, target, i))
+                .collect();
+            self.started = true;
+            self.moving = false;
+        } else {
+            let mut old = std::mem::take(&mut self.pods);
+            let mut next = Vec::with_capacity(pods.len());
+            for (i, pod) in pods.iter().enumerate() {
+                let matched = old.iter().position(|t| t.id == pod.id);
+                let tracked = match matched {
+                    Some(k) => {
+                        let t = old.swap_remove(k);
+                        follow_pod(t, now, pods, m, target, i, spring)
+                    }
+                    None => settled_pod(now, pods, m, target, i),
+                };
+                next.push(tracked);
+            }
+            self.pods = next;
+            self.moving = self.pods.iter().any(|t| {
+                let edge_off = (t.x.value(now) - t.x.target()).abs() > SETTLED as f32
+                    || ((t.x.value(now) + t.width.value(now)) - (t.x.target() + t.width.target()))
+                        .abs()
+                        > SETTLED as f32;
+                edge_off
+                    || t.commands.iter().any(|c| {
+                        !c.leaving && (c.x.value(now) - c.x.target()).abs() > SETTLED as f32
+                    })
+            });
+        }
+        Frame {
+            pods: self
+                .pods
+                .iter()
+                .map(|t| FramePod {
+                    x: t.x.value(now) as f64,
+                    width: t.width.value(now) as f64,
+                    cue: t.cue.value(now),
+                    commands: t
+                        .commands
+                        .iter()
+                        .map(|c| FrameCommand {
+                            button: c.button,
+                            x: c.x.value(now) as f64,
+                            opacity: c.opacity.value(now),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            moving: self.moving,
+        }
+    }
+
+    /// True while a command or the cue is still fading (fades do not count as moving).
+    pub fn fading(&self, now: f64) -> bool {
+        self.pods
+            .iter()
+            .any(|t| !t.cue.done(now) || t.commands.iter().any(|c| !c.opacity.done(now)))
+    }
+}
+
+/// Retargets a pod that stays, and fades its commands. A command that leaves
+/// stops where it is, fades to nothing, and is dropped once faded.
+fn follow_pod(
+    mut t: TrackedPod,
+    now: f64,
+    pods: &[Pod],
+    m: &Measures,
+    target: &Row,
+    i: usize,
+    spring: Spring,
+) -> TrackedPod {
+    let placed = &target.pods[i];
+    t.x.retarget(now, placed.x as f32, spring);
+    t.width.retarget(now, placed.width as f32, spring);
+    t.cue.aim(now, cue_for(&pods[i], placed));
+    let mut commands = Vec::with_capacity(placed.shown.len());
+    for (slot, &b) in placed.shown.iter().enumerate() {
+        let x = offset_in(target, pods, m, i, slot) as f32;
+        match t.commands.iter().position(|c| c.button == b) {
+            Some(k) => {
+                let mut c = t.commands.swap_remove(k);
+                c.x.retarget(now, x, spring);
+                c.opacity.aim(now, 1.0);
+                c.leaving = false;
+                commands.push(c);
+            }
+            None => commands.push(TrackedCommand {
+                button: b,
+                x: SpringTween::new(x),
+                opacity: Fade {
+                    from: 0.0,
+                    to: 1.0,
+                    start: now,
+                },
+                leaving: false,
+            }),
+        }
+    }
+    for mut c in t.commands.drain(..) {
+        if !c.leaving {
+            let here = c.x.value(now);
+            c.x.snap(here);
+            c.leaving = true;
+        }
+        c.opacity.aim(now, 0.0);
+        if !(c.opacity.to == 0.0 && c.opacity.done(now)) {
+            commands.push(c);
+        }
+    }
+    t.commands = commands;
+    t
 }
 
 #[cfg(test)]
@@ -1996,6 +2269,11 @@ mod tests {
                         let x = dx * (1.0 - s) + room / 2.0;
                         let y = dy + (16.0 - dy) * s;
                         let pointer = (top <= y && y <= bottom).then_some((x, y));
+                        // Far from the ribbon with nothing open, a step changes nothing: skip it.
+                        if pointer.is_none() && r.open_pod().is_none() {
+                            t += dt;
+                            continue;
+                        }
                         r.step(&Input {
                             now: t,
                             pointer,
@@ -2190,5 +2468,232 @@ mod tests {
                 "window {window} pods {names:?}"
             );
         }
+    }
+
+    /// Steps `motion` every 8 ms from `from` to `to` (inclusive) against `target`.
+    fn steps(
+        motion: &mut Motion,
+        pods: &[Pod],
+        target: &Row,
+        from: f64,
+        to: f64,
+        reduce: bool,
+    ) -> Vec<Frame> {
+        let spring = Spring::PODS_REBALANCE;
+        let mut out = Vec::new();
+        let mut t = from;
+        while t <= to + 1e-9 {
+            out.push(motion.follow(t, pods, &M, target, spring, reduce));
+            t += 0.008;
+        }
+        out
+    }
+
+    /// Holds the pointer at `x` on the Symbol Editor's Create pod until it opens. Returns the time.
+    fn open_create_at(rig: &mut Rig, x: f64) -> f64 {
+        let mut now = 0.0;
+        rig.at(now, Some(x));
+        while rig.open_pod() != Some(0) && now < 2.0 {
+            now += 0.008;
+            rig.at(now, Some(x));
+        }
+        assert_eq!(rig.open_pod(), Some(0), "Create should open");
+        now
+    }
+
+    #[test]
+    fn the_command_under_the_pointer_keeps_its_place_through_an_opening() {
+        let pods = model(false, false);
+        let x = rest(&pods, &M, 494.0).command_x(&pods, &M, 0, 1) + 5.0;
+        let mut rig = Rig::new(pods, 494.0);
+        let mut motion = Motion::default();
+        let spring = Spring::PODS_REBALANCE;
+        let first = rig.at(0.0, Some(x)).clone();
+        let f0 = motion.follow(0.0, &rig.pods, &M, &first, spring, false);
+        let place = |f: &Frame| {
+            f.pods[0]
+                .commands
+                .iter()
+                .find(|c| c.button == 1)
+                .map(|c| f.pods[0].x + c.x)
+        };
+        let want = place(&f0).expect("command 1 shows at rest");
+        let width_at_rest = f0.pods[0].width;
+        let mut now = 0.0;
+        let mut width_open = width_at_rest;
+        while now < 0.8 {
+            now += 0.008;
+            let target = rig.at(now, Some(x)).clone();
+            let f = motion.follow(now, &rig.pods, &M, &target, spring, false);
+            if let Some(p) = place(&f) {
+                assert!((p - want).abs() <= 0.6, "at {now}: {p} vs {want}");
+            }
+            width_open = width_open.max(f.pods[0].width);
+        }
+        assert!(
+            width_open > width_at_rest + 10.0,
+            "Create should have opened"
+        );
+    }
+
+    #[test]
+    fn a_slide_settles_within_half_a_second() {
+        let pods = model(false, false);
+        let rest_row = rest(&pods, &M, 494.0);
+        let x = rest_row.command_x(&pods, &M, 0, 1) + 5.0;
+        let mut rig = Rig::new(pods.clone(), 494.0);
+        let mut motion = Motion::default();
+        motion.follow(0.0, &pods, &M, &rest_row, Spring::PODS_REBALANCE, false);
+        let t_open = open_create_at(&mut rig, x);
+        let open_row = rig.at(t_open, Some(x)).clone();
+        let frames = steps(&mut motion, &pods, &open_row, t_open, t_open + 0.5, false);
+        assert!(frames.iter().any(|f| f.moving), "the slide should move");
+        let last = frames.last().unwrap();
+        assert!(!last.moving, "still moving at 0.5 s");
+        assert!((last.pods[0].x - open_row.pods[0].x).abs() < 0.5);
+    }
+
+    #[test]
+    fn interrupting_a_slide_halfway_does_not_jump() {
+        let pods = model(false, false);
+        let rest_row = rest(&pods, &M, 494.0);
+        let x = rest_row.command_x(&pods, &M, 0, 1) + 5.0;
+        let mut rig = Rig::new(pods.clone(), 494.0);
+        let mut motion = Motion::default();
+        motion.follow(0.0, &pods, &M, &rest_row, Spring::PODS_REBALANCE, false);
+        let t_open = open_create_at(&mut rig, x);
+        let mut frames = Vec::new();
+        for k in 0..80 {
+            let now = t_open + k as f64 * 0.008;
+            // Halfway into a 0.3 s slide, the ribbon closes under the pointer.
+            let close = k == 12;
+            let target = rig
+                .step(&Input {
+                    now,
+                    pointer: Some((x, RIBBON_Y)),
+                    close,
+                    ..Input::default()
+                })
+                .clone();
+            frames.push(motion.follow(now, &rig.pods, &M, &target, Spring::PODS_REBALANCE, false));
+        }
+        for pair in frames.windows(2) {
+            for (a, b) in pair[0].pods.iter().zip(&pair[1].pods) {
+                assert!(
+                    (a.x - b.x).abs() <= 25.0,
+                    "left edge jumped {} to {}",
+                    a.x,
+                    b.x
+                );
+                assert!(
+                    ((a.x + a.width) - (b.x + b.width)).abs() <= 25.0,
+                    "right edge jumped"
+                );
+            }
+        }
+        assert!(
+            frames[11].pods[0].width != frames[0].pods[0].width,
+            "the slide had started"
+        );
+    }
+
+    #[test]
+    fn reduce_motion_jumps_to_the_target() {
+        let pods = model(false, false);
+        let rest_row = rest(&pods, &M, 494.0);
+        let x = rest_row.command_x(&pods, &M, 0, 1) + 5.0;
+        let mut rig = Rig::new(pods.clone(), 494.0);
+        let mut motion = Motion::default();
+        motion.follow(0.0, &pods, &M, &rest_row, Spring::PODS_REBALANCE, false);
+        let t_open = open_create_at(&mut rig, x);
+        let open_row = rig.at(t_open, Some(x)).clone();
+        let f = motion.follow(t_open, &pods, &M, &open_row, Spring::PODS_REBALANCE, true);
+        assert!(!f.moving);
+        for (fp, placed) in f.pods.iter().zip(&open_row.pods) {
+            assert!((fp.x - placed.x).abs() < 1e-3);
+            assert!((fp.width - placed.width).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_command_that_appears_fades_in_over_0_12_seconds() {
+        let pods = model(false, false);
+        let rest_row = rest(&pods, &M, 494.0);
+        let x = rest_row.command_x(&pods, &M, 0, 1) + 5.0;
+        let mut rig = Rig::new(pods.clone(), 494.0);
+        let mut motion = Motion::default();
+        motion.follow(0.0, &pods, &M, &rest_row, Spring::PODS_REBALANCE, false);
+        let t_open = open_create_at(&mut rig, x);
+        let open_row = rig.at(t_open, Some(x)).clone();
+        let new_button = *open_row.pods[0]
+            .shown
+            .iter()
+            .find(|b| !rest_row.pods[0].shown.contains(b))
+            .expect("opening shows a new command");
+        let frames = steps(&mut motion, &pods, &open_row, t_open, t_open + 0.2, false);
+        let opacity = |f: &Frame| {
+            f.pods[0]
+                .commands
+                .iter()
+                .find(|c| c.button == new_button)
+                .map(|c| c.opacity)
+        };
+        assert_eq!(opacity(&frames[0]), Some(0.0));
+        let mid = opacity(&frames[7]).expect("still fading");
+        assert!(mid > 0.0 && mid < 1.0, "mid fade {mid}");
+        assert_eq!(opacity(&frames[16]), Some(1.0));
+    }
+
+    #[test]
+    fn a_command_that_leaves_stays_put_fades_out_and_is_dropped() {
+        let pods = model(false, false);
+        let rest_row = rest(&pods, &M, 494.0);
+        let x = rest_row.command_x(&pods, &M, 0, 1) + 5.0;
+        let mut rig = Rig::new(pods.clone(), 494.0);
+        let mut motion = Motion::default();
+        motion.follow(0.0, &pods, &M, &rest_row, Spring::PODS_REBALANCE, false);
+        let t_open = open_create_at(&mut rig, x);
+        let open_row = rig.at(t_open, Some(x)).clone();
+        let leaving = *open_row.pods[0]
+            .shown
+            .iter()
+            .find(|b| !rest_row.pods[0].shown.contains(b))
+            .expect("opening shows a new command");
+        steps(&mut motion, &pods, &open_row, t_open, t_open + 1.0, false);
+        let t_close = t_open + 1.0;
+        let closed = rig
+            .step(&Input {
+                now: t_close,
+                pointer: Some((x, RIBBON_Y)),
+                close: true,
+                ..Input::default()
+            })
+            .clone();
+        let frames = steps(&mut motion, &pods, &closed, t_close, t_close + 0.2, false);
+        let find = |f: &Frame| {
+            f.pods[0]
+                .commands
+                .iter()
+                .find(|c| c.button == leaving)
+                .map(|c| (c.x, c.opacity))
+        };
+        let (x0, o0) = find(&frames[0]).expect("leaving command is still drawn");
+        assert_eq!(o0, 1.0);
+        for f in &frames[1..10] {
+            let (xi, oi) = find(f).expect("still fading");
+            assert!((xi - x0).abs() < 0.01, "leaving command moved");
+            assert!(oi < 1.0);
+        }
+        assert!(find(&frames[16]).is_none(), "dropped once faded");
+    }
+
+    #[test]
+    fn a_settled_row_is_not_moving() {
+        let pods = model(false, false);
+        let rest_row = rest(&pods, &M, 494.0);
+        let mut motion = Motion::default();
+        let frames = steps(&mut motion, &pods, &rest_row, 0.0, 0.3, false);
+        assert!(frames.iter().all(|f| !f.moving));
+        assert!(!motion.fading(0.3));
     }
 }

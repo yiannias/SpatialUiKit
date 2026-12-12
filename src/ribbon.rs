@@ -332,8 +332,9 @@ pub const FLYOUT_HOLD_SECS: f64 = 0.35;
 /// number instead of each guessing its own -- same motivation as the doc
 /// comment above, extended past just the ribbon's own modules.
 pub const GAP: f32 = 8.0;
-/// Width of a module frame's vertical-label pill.
-const LABEL_STRIP_W: f32 = 16.0;
+/// Width of a module frame's vertical-label pill. `pub(crate)` so the mini ribbon's
+/// sliding mode draws its name strips at the same width.
+pub(crate) const LABEL_STRIP_W: f32 = 16.0;
 /// `pub` since 2026-09-05: Chris asked for the docked side panels' own
 /// corner radius (`sdb_app::frame::docked_side_area`) and the Command &
 /// Status Panel's corner radius
@@ -360,13 +361,14 @@ const MODULE_LABEL_BG: egui::Color32 = egui::Color32::from_rgb(43, 44, 49);
 /// already-uppercased/abbreviated `text`; this only handles layout and
 /// drawing, not wording -- see `module_frame`'s own doc comment for why
 /// abbreviation lives with the caller.
-fn vertical_label_pill(
+pub(crate) fn vertical_label_pill(
     ui: &egui::Ui,
     rect: egui::Rect,
     text: &str,
     fg: egui::Color32,
     bg: egui::Color32,
     corner_radius: egui::CornerRadius,
+    font_size: f32,
 ) {
     if !ui.is_rect_visible(rect) {
         return;
@@ -377,7 +379,8 @@ fn vertical_label_pill(
     // 2026-09-24_ribbon-pods-spec.md`'s proportion table specs "Inter
     // Regular... ALL CAPS", and monospace read visibly wider/blockier than
     // the sketch's label pill text once compared side by side.
-    let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(8.6), fg);
+    let galley =
+        painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(font_size), fg);
     // Rotated 90 CCW: reads bottom-to-top. The layout origin lands at the
     // bottom-left of the rotated text run.
     let pos = egui::pos2(
@@ -625,6 +628,7 @@ fn module_frame_at(
                 pod.label_foreground.unwrap_or(style.label_foreground),
                 pod.label_background.unwrap_or(style.label_background),
                 pill_radius,
+                8.6,
             );
         }
     }

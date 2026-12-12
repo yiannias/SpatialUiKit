@@ -20,6 +20,9 @@
 
 use crate::ribbon::{ModuleFrameStyle, RibbonButton, RibbonGroup, RibbonHost};
 
+mod sliding;
+pub use sliding::*;
+
 /// Colors for a mini-ribbon. The host fills these from its own palette, so the
 /// kit carries no palette of its own and the ribbon follows the host's theme.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -229,6 +232,8 @@ fn fold_to_fit<A: Clone>(
         style: *style,
         theme: *theme,
         glyphs,
+        sliding: false,
+        listed: false,
     };
     let available = ui.available_width();
     let mut shown: Vec<MiniRibbonGroup<A>> = groups.to_vec();
@@ -317,37 +322,14 @@ fn show_inner<A: Clone>(
         style: *style,
         theme: *theme,
         glyphs,
+        sliding: false,
+        listed: false,
     };
     let kit_groups: Vec<RibbonGroup<A>> = groups
         .iter()
         .map(|group| RibbonGroup {
             label: group.label,
-            buttons: group
-                .items
-                .iter()
-                .map(|item| RibbonButton {
-                    key: item.id,
-                    label: item.label,
-                    action: item.action.clone(),
-                    selected: item.selected,
-                    enabled: item.enabled,
-                    disabled_hint: "",
-                    flyout: (!item.flyout.is_empty()).then(|| crate::ribbon::RibbonFlyout {
-                        kind: crate::ribbon::FlyoutKind::Alternatives,
-                        items: item
-                            .flyout
-                            .iter()
-                            .map(|row| crate::ribbon::FlyoutItem {
-                                key: row.key,
-                                label: row.label,
-                                actions: row.actions.clone(),
-                                enabled: true,
-                                disabled_hint: "",
-                            })
-                            .collect(),
-                    }),
-                })
-                .collect(),
+            buttons: group.items.iter().map(kit_button).collect(),
         })
         .collect();
     // Tighten the button spacing before resorting to the kit's horizontal
@@ -403,6 +385,10 @@ struct MiniHost<'a> {
     style: MiniRibbonStyle,
     theme: MiniRibbonTheme,
     glyphs: GlyphPainter<'a>,
+    /// The sliding mode: commands are clicks, not Tab stops (the name strip is).
+    sliding: bool,
+    /// The command is listed to a screen reader: its state is published.
+    listed: bool,
 }
 
 impl MiniHost<'_> {
@@ -412,6 +398,32 @@ impl MiniHost<'_> {
 
     fn entry(&self, id: &str) -> Option<&Entry> {
         self.entries.iter().find(|entry| entry.id == id)
+    }
+}
+
+/// The kit's button for `item`, shared by the fixed and the sliding modes.
+fn kit_button<A: Clone>(item: &MiniRibbonItem<A>) -> RibbonButton<A> {
+    RibbonButton {
+        key: item.id,
+        label: item.label,
+        action: item.action.clone(),
+        selected: item.selected,
+        enabled: item.enabled,
+        disabled_hint: "",
+        flyout: (!item.flyout.is_empty()).then(|| crate::ribbon::RibbonFlyout {
+            kind: crate::ribbon::FlyoutKind::Alternatives,
+            items: item
+                .flyout
+                .iter()
+                .map(|row| crate::ribbon::FlyoutItem {
+                    key: row.key,
+                    label: row.label,
+                    actions: row.actions.clone(),
+                    enabled: true,
+                    disabled_hint: "",
+                })
+                .collect(),
+        }),
     }
 }
 
@@ -478,13 +490,18 @@ impl RibbonHost for MiniHost<'_> {
         enabled: bool,
         _disabled_hint: &str,
     ) -> egui::Response {
-        let sense = if enabled {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
+        let sense = match (enabled, self.sliding) {
+            (false, _) => egui::Sense::hover(),
+            (true, true) => egui::Sense::CLICK,
+            (true, false) => egui::Sense::click(),
         };
         let size = egui::vec2(self.button_width(ui, key, label), self.style.button_height);
         let (rect, response) = ui.allocate_exact_size(size, sense);
+        if self.listed {
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label)
+            });
+        }
         let entry = self.entry(key);
         if ui.is_rect_visible(rect) {
             // The kit's one icon-button look (Chris 2026-12-05: "Yes, move
