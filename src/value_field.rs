@@ -103,7 +103,13 @@ impl<'t> ValueField<'t> {
         let radius = field_radius(ui);
         let colours = crate::sketch::colors(ui);
         let fill_at = ui.painter().add(egui::Shape::Noop);
-        let edit = self.edit.min_size(egui::vec2(0.0, FIELD_HEIGHT)).frame(
+        let font = ui
+            .style()
+            .override_font_id
+            .clone()
+            .unwrap_or_else(|| crate::spacing::row_text_font(ui));
+        let height = crate::spacing::row_control_height(ui, &font);
+        let edit = self.edit.min_size(egui::vec2(0.0, height)).frame(
             egui::Frame::new()
                 .inner_margin(field_margin(ui))
                 .corner_radius(egui::CornerRadius::same(radius)),
@@ -171,7 +177,7 @@ fn field_margin(ui: &Ui) -> Margin {
         .style()
         .override_font_id
         .clone()
-        .unwrap_or_else(|| egui::FontId::proportional(crate::spacing::ROW_CONTROL_TEXT_SIZE));
+        .unwrap_or_else(|| crate::spacing::row_text_font(ui));
     let shift = crate::text_centre::lowercase_shift(ui, &font).round() as i8;
     let padding = Margin::from(ui.spacing().button_padding);
     Margin {

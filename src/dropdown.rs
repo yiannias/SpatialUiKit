@@ -761,7 +761,7 @@ impl<'a> Dropdown<'a> {
         let font = self
             .font
             .clone()
-            .unwrap_or_else(|| egui::FontId::proportional(crate::spacing::ROW_CONTROL_TEXT_SIZE));
+            .unwrap_or_else(|| crate::spacing::row_text_font(ui));
         let n = self.options.len();
         let selected = self.selected.filter(|&s| s < n);
         let list_mode = self.layout == DropdownLayout::List;
@@ -771,7 +771,7 @@ impl<'a> Dropdown<'a> {
         let ctrl_h = self
             .rect
             .map(|r| r.height())
-            .unwrap_or_else(|| crate::spacing::ROW_CONTROL_HEIGHT.max(font.size + 4.0));
+            .unwrap_or_else(|| crate::spacing::row_control_height(ui, &font));
         let thumb_side = self.thumb_side.unwrap_or(ctrl_h - 6.0).min(row_h - 2.0);
         let pad = 8.0;
         let arrow_w = 22.0;

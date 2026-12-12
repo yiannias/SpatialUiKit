@@ -49,9 +49,23 @@ pub const ROW_HEIGHT_REGULAR: f32 = 40.0;
 /// taller size.
 pub const ROW_CONTROL_HEIGHT: f32 = 22.0;
 
-/// The one text size of a row control's text: a field's, a dropdown's, a row
-/// button's. Footer buttons use the same size.
-pub const ROW_CONTROL_TEXT_SIZE: f32 = 14.0;
+/// The font of a row control's text: the theme's Body style, so it follows the
+/// Text Size setting (Chris set Body and Button to 12 on 2026-11-09).
+pub fn row_text_font(ui: &egui::Ui) -> egui::FontId {
+    ui.style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(12.0))
+}
+
+/// A row control's height for `font`: `ROW_CONTROL_HEIGHT`, or the font's text
+/// height plus 4 points when text is larger, so text is never cut off (the
+/// Scale dropdown's rule, SDB `drafting_scale_picker::scale_expander`).
+pub fn row_control_height(ui: &egui::Ui, font: &egui::FontId) -> f32 {
+    let text = ui.ctx().fonts_mut(|fonts| fonts.row_height(font));
+    ROW_CONTROL_HEIGHT.max(text + 4.0)
+}
 
 /// Helper text: the size of a hint under a control.
 pub const HELPER_TEXT_SIZE: f32 = 12.0;
@@ -115,7 +129,6 @@ mod tests {
         // Properties' Scale dropdown (SDB `drafting_scale_picker::scale_expander`,
         // HEIGHT 22 pt) is the height every row control takes (Chris, 2026-12-12).
         assert_eq!(ROW_CONTROL_HEIGHT, 22.0);
-        assert_eq!(ROW_CONTROL_TEXT_SIZE, 14.0);
         assert!(ROW_CONTROL_HEIGHT < ROW_HEIGHT_COMPACT);
     }
 

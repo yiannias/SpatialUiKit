@@ -4,7 +4,7 @@
 //! middle (see `text_centre`), and keeps real padding at each side. Footer
 //! buttons are a separate, taller control.
 
-use egui::{Color32, FontId, Response, Sense, Ui, Vec2};
+use egui::{Color32, Response, Sense, Ui, Vec2};
 
 /// Padding between the button's edge and its label, per side, in points.
 pub const ROW_BUTTON_SIDE_PAD: f32 = 10.0;
@@ -12,21 +12,16 @@ pub const ROW_BUTTON_SIDE_PAD: f32 = 10.0;
 /// The button's size for `label`: the shared row height, and the label's width
 /// plus the padding on both sides (never narrower than that).
 pub fn row_button_size(ui: &Ui, label: &str) -> Vec2 {
-    let font = row_button_font();
+    let font = crate::spacing::row_text_font(ui);
     let text_w = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font, Color32::WHITE)
+        .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
         .size()
         .x;
     Vec2::new(
         text_w + 2.0 * ROW_BUTTON_SIDE_PAD,
-        crate::spacing::ROW_CONTROL_HEIGHT,
+        crate::spacing::row_control_height(ui, &font),
     )
-}
-
-/// The label font: the shared row text size.
-pub fn row_button_font() -> FontId {
-    FontId::proportional(crate::spacing::ROW_CONTROL_TEXT_SIZE)
 }
 
 /// A row button labelled `label`. Its response is `clicked()` on a click, and
@@ -63,7 +58,7 @@ pub fn row_button(ui: &mut Ui, label: &str) -> Response {
         } else {
             visuals.weak_text_color()
         };
-        let font = row_button_font();
+        let font = crate::spacing::row_text_font(ui);
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_owned(), font.clone(), ink);
@@ -116,7 +111,11 @@ mod tests {
             let mut out = ctx.run_ui(RawInput::default(), |ui| {
                 w = ui
                     .painter()
-                    .layout_no_wrap("Apply".to_owned(), row_button_font(), Color32::WHITE)
+                    .layout_no_wrap(
+                        "Apply".to_owned(),
+                        crate::spacing::row_text_font(ui),
+                        Color32::WHITE,
+                    )
                     .size()
                     .x;
             });
@@ -145,7 +144,8 @@ mod tests {
             ctx.set_pixels_per_point(ppp);
             let mut middle = 0.0;
             let mut out = ctx.run_ui(RawInput::default(), |ui| {
-                middle = crate::text_centre::lowercase_middle(ui, &row_button_font());
+                middle =
+                    crate::text_centre::lowercase_middle(ui, &crate::spacing::row_text_font(ui));
             });
             out.textures_delta.clear();
             assert!(
@@ -166,5 +166,115 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(!sensed);
+    }
+}
+
+#[cfg(test)]
+mod text_scale_tests {
+    //! At 150% text, a field, a dropdown, a row button and a choice switch grow
+    //! together, stay the same height, and clip none of their text (Chris,
+    //! 2026-12-12: the row controls share one height and one text style).
+    use super::*;
+    use egui::{Pos2, RawInput, Rect};
+
+    /// Body and Button text at `scale`, as the Text Size setting applies it.
+    fn scale_text(ctx: &egui::Context, scale: f32) {
+        ctx.all_styles_mut(|style| {
+            for text_style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                if let Some(font) = style.text_styles.get_mut(&text_style) {
+                    font.size *= scale;
+                }
+            }
+        });
+    }
+
+    /// Lays out the four controls in one row, each in its own scope so its rect
+    /// is its own, and returns the four rects in order: field, text field,
+    /// dropdown, row button, choice switch.
+    fn row(scale: f32) -> Vec<Rect> {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        scale_text(&ctx, scale);
+        let mut found = Vec::new();
+        for frame in 0..3 {
+            found.clear();
+            let mut out = ctx.run_ui(
+                RawInput {
+                    time: Some(frame as f64 * 0.05),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.horizontal(|ui| {
+                        let mut number = 0.4;
+                        let mut text = "continuous".to_owned();
+                        let mut choice = 0usize;
+                        let number_rect =
+                            crate::value_field::NumberField::new(&mut number, 0.0..=1.0)
+                                .id(egui::Id::unique("scale_number"))
+                                .width(80.0)
+                                .show_edit(ui)
+                                .response
+                                .rect;
+                        let text_rect = crate::value_field::ValueField::singleline(&mut text)
+                            .with(|e| e.id(egui::Id::unique("scale_text")).desired_width(80.0))
+                            .show(ui)
+                            .response
+                            .response
+                            .rect;
+                        let dropdown_rect =
+                            crate::dropdown::Dropdown::new(egui::Id::unique("scale_dropdown"))
+                                .option("Grey")
+                                .option("Near-black")
+                                .selected(Some(0))
+                                .show(ui)
+                                .response
+                                .rect;
+                        let button_rect = row_button(ui, "Apply").rect;
+                        let options = [(0usize, "Grey"), (1usize, "Near-black")];
+                        let choice_rect = ui
+                            .scope(|ui| {
+                                crate::choice_toggle::choice_toggle(ui, &mut choice, &options).rect
+                            })
+                            .response
+                            .rect;
+                        found.extend([
+                            number_rect,
+                            text_rect,
+                            dropdown_rect,
+                            button_rect,
+                            choice_rect,
+                        ]);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+        }
+        found
+    }
+
+    #[test]
+    fn the_row_controls_grow_together_at_150_percent_and_stay_equal() {
+        let base = row(1.0);
+        let big = row(1.5);
+        let base_h = base[0].height();
+        let big_h = big[0].height();
+        assert!(
+            big_h > base_h,
+            "the row grows with the text: {base_h} to {big_h}"
+        );
+        for (name, rect) in ["field", "text field", "dropdown", "row button", "choice"]
+            .iter()
+            .zip(&big)
+        {
+            assert_eq!(rect.height(), big_h, "{name} matches the field at 150%");
+        }
+    }
+
+    #[test]
+    fn the_row_controls_clip_nothing_at_150_percent() {
+        for rect in row(1.5) {
+            assert!(rect.width() > 0.0 && rect.height() > 0.0, "{rect:?}");
+        }
     }
 }

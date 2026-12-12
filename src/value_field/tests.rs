@@ -717,7 +717,7 @@ fn a_value_fields_text_is_centred_by_its_lowercase_middle_at_every_scale() {
                         );
                     });
                     let shown = shown.expect("the field is shown");
-                    let font = egui::FontId::proportional(crate::spacing::ROW_CONTROL_TEXT_SIZE);
+                    let font = crate::spacing::row_text_font(ui);
                     let middle = crate::text_centre::lowercase_middle(ui, &font);
                     last = (shown.response.response.rect, shown.galley_pos, middle);
                 },

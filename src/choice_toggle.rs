@@ -213,8 +213,8 @@ fn show<T: PartialEq + Clone>(
     let enabled = ui.is_enabled();
     // One row is the shared row-control height, inner padding included (Chris,
     // 2026-12-12): the segments are that less the padding on each side.
-    let height = crate::spacing::ROW_CONTROL_HEIGHT - 2.0 * INNER_PAD;
-    let font = egui::FontId::proportional(crate::spacing::ROW_CONTROL_TEXT_SIZE);
+    let font = crate::spacing::row_text_font(ui);
+    let height = crate::spacing::row_control_height(ui, &font) - 2.0 * INNER_PAD;
 
     let ChoiceColors {
         track: track_fill,
