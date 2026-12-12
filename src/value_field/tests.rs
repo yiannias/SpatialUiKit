@@ -735,3 +735,125 @@ fn a_value_fields_text_is_centred_by_its_lowercase_middle_at_every_scale() {
         );
     }
 }
+
+/// Fill Style Manager's Scale, Rotation, Opacity and Relative Scale fields
+/// (Chris, 2026-12-12, "strokes!"): right-aligned percent and degree numbers
+/// must keep a whole outline, in every state.
+#[cfg(test)]
+mod percent_and_degree_outline_tests {
+    use super::*;
+    use egui::epaint::Shape;
+    use egui::{Event, Pos2, RawInput, Rect, Vec2};
+
+    fn frame(
+        ctx: &egui::Context,
+        id: Id,
+        suffix: &'static str,
+        disabled: bool,
+        value: &mut f64,
+        events: Vec<Event>,
+        time: f64,
+    ) -> (Rect, Vec<egui::epaint::ClippedShape>) {
+        let mut rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(
+            RawInput {
+                time: Some(time),
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.add_enabled_ui(!disabled, |ui| {
+                    ui.add_space(20.0);
+                    let out = NumberField::new(value, 0.0..=360.0)
+                        .id(id)
+                        .suffix(suffix)
+                        .align(Align::RIGHT)
+                        .width(88.0)
+                        .show_edit(ui);
+                    rect = out.response.rect;
+                });
+            },
+        );
+        out.textures_delta.clear();
+        (rect, out.shapes)
+    }
+
+    /// True when something filled is painted over the field's own frame: the
+    /// last frame-sized shape (its fill or stroke) must come after everything
+    /// else that touches the field.
+    fn covered(shapes: &[egui::epaint::ClippedShape], field: Rect) -> bool {
+        let Some(frame) = shapes.iter().rposition(|c| match &c.shape {
+            Shape::Rect(r) => {
+                (r.rect.min - field.min).length() < 0.6
+                    && (r.rect.max - field.max).length() < 0.6
+                    && (r.stroke.width > 0.0 || r.fill.a() > 0)
+            }
+            _ => false,
+        }) else {
+            return true;
+        };
+        shapes[frame + 1..].iter().any(|c| match &c.shape {
+            Shape::Rect(r) => r.fill.a() > 0 && r.rect.intersects(field.expand(0.5)),
+            _ => false,
+        })
+    }
+
+    fn check(suffix: &'static str, state: &str) {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        // The outline is the widget's own stroke, as Fill Style Manager draws
+        // it; the default dark widgets have none, so give them one.
+        ctx.global_style_mut(|style| {
+            let weak = style.visuals.weak_text_color();
+            for w in [
+                &mut style.visuals.widgets.inactive,
+                &mut style.visuals.widgets.hovered,
+                &mut style.visuals.widgets.active,
+            ] {
+                w.bg_stroke = egui::Stroke::new(1.0, weak);
+            }
+        });
+        let id = Id::unique("percent_degree_field");
+        let mut value = 42.0;
+        for t in 0..2 {
+            frame(
+                &ctx,
+                id,
+                suffix,
+                false,
+                &mut value,
+                Vec::new(),
+                t as f64 * 0.05,
+            );
+        }
+        let (rect, _) = frame(&ctx, id, suffix, false, &mut value, Vec::new(), 0.1);
+        let events = match state {
+            "hovered" => vec![Event::PointerMoved(rect.center())],
+            _ => Vec::new(),
+        };
+        if state == "focused" {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        let disabled = state == "disabled";
+        let (rect, shapes) = frame(&ctx, id, suffix, disabled, &mut value, events, 0.15);
+        assert!(
+            !covered(&shapes, rect),
+            "{state}, suffix {suffix:?}: a fill is painted over the outline"
+        );
+    }
+
+    #[test]
+    fn a_right_aligned_percent_keeps_its_whole_outline_in_every_state() {
+        for state in ["normal", "hovered", "focused", "disabled"] {
+            check("%", state);
+        }
+    }
+
+    #[test]
+    fn a_right_aligned_degree_keeps_its_whole_outline_in_every_state() {
+        for state in ["normal", "hovered", "focused", "disabled"] {
+            check("\u{b0}", state);
+        }
+    }
+}
