@@ -38,6 +38,7 @@ pub mod settings;
 pub mod sketch;
 pub mod spacing;
 pub mod style_list;
+pub mod text_centre;
 pub mod theme;
 pub mod tooltips;
 pub mod tree_branches;

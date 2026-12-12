@@ -43,7 +43,9 @@ impl<'t> ValueField<'t> {
     /// A one-line field.
     pub fn singleline(text: &'t mut dyn TextBuffer) -> Self {
         Self {
-            edit: TextEdit::singleline(text),
+            // Centred across the field, as a button's text is: egui's default is
+            // the top of the field (Chris, 2026-12-12).
+            edit: TextEdit::singleline(text).align(Align2::LEFT_CENTER),
             singleline: true,
         }
     }
@@ -103,10 +105,22 @@ fn field_margin(ui: &Ui) -> Margin {
     let side = (f32::from(radius) + FIELD_EDGE_POINTS)
         .ceil()
         .min(f32::from(i8::MAX)) as i8;
+    // The text sits by its lowercase middle (see `text_centre`): the top
+    // margin grows and the bottom one shrinks by the same whole-point shift,
+    // so the frame keeps its height and only the text moves.
+    let font = ui
+        .style()
+        .override_font_id
+        .clone()
+        .or_else(|| ui.style().text_styles.get(&egui::TextStyle::Body).cloned())
+        .unwrap_or_else(|| egui::FontId::proportional(14.0));
+    let shift = crate::text_centre::lowercase_shift(ui, &font).round() as i8;
+    let padding = Margin::from(ui.spacing().button_padding);
     Margin {
         left: side,
         right: side,
-        ..Margin::from(ui.spacing().button_padding)
+        top: padding.top.saturating_add(shift),
+        bottom: padding.bottom.saturating_sub(shift),
     }
 }
 

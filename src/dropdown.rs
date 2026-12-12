@@ -1596,11 +1596,9 @@ pub(crate) fn paint_text(
             .x
     });
     let galley = layout(ui, &shown, italic, font, color);
-    ui.painter().galley(
-        Pos2::new(pos.x, pos.y - galley.size().y / 2.0),
-        galley,
-        color,
-    );
+    // Centred by the lowercase middle, not the line box (Chris, 2026-12-12).
+    let top = crate::text_centre::line_top_for_lowercase_middle(ui, font, pos.y);
+    ui.painter().galley(Pos2::new(pos.x, top), galley, color);
     shown
 }
 

@@ -482,3 +482,256 @@ fn a_left_aligned_value_clears_the_capsule_on_its_left_end_too() {
         );
     }
 }
+
+/// The field's outline must be the last thing painted over its edges, in every
+/// state, with and without a suffix (Chris, 2026-12-12: the top and bottom
+/// lines went missing in the middle where a suffix sits beside the field).
+#[cfg(test)]
+mod outline_order_tests {
+    use super::*;
+    use egui::epaint::Shape;
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect, Vec2};
+
+    /// One frame of a number box, with or without a suffix, in the given
+    /// state. Returns the box's rect and the frame's shapes.
+    fn frame(
+        ctx: &egui::Context,
+        id: Id,
+        suffix: bool,
+        disabled: bool,
+        value: &mut f64,
+        text: &mut String,
+        events: Vec<Event>,
+        time: f64,
+    ) -> (Rect, Vec<egui::epaint::ClippedShape>) {
+        let mut rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(
+            RawInput {
+                time: Some(time),
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.add_enabled_ui(!disabled, |ui| {
+                    ui.add_space(20.0);
+                    if suffix {
+                        let out = NumberField::new(value, 0.0..=100.0)
+                            .id(id)
+                            .suffix(" x text")
+                            .drag(0.5)
+                            .show_edit(ui);
+                        rect = out.response.rect;
+                    } else {
+                        let out = ValueField::singleline(text)
+                            .with(|e| e.id(id).desired_width(88.0))
+                            .show(ui);
+                        rect = out.response.response.rect;
+                    }
+                });
+            },
+        );
+        out.textures_delta.clear();
+        (rect, out.shapes)
+    }
+
+    /// Index of the field's own frame, the last rect painted at its rect with
+    /// a stroke, and the first later shape that is a filled rect touching it.
+    fn cover(shapes: &[egui::epaint::ClippedShape], field: Rect) -> Option<usize> {
+        let frame = shapes.iter().rposition(|c| match &c.shape {
+            Shape::Rect(r) => {
+                (r.rect.min - field.min).length() < 0.6
+                    && (r.rect.max - field.max).length() < 0.6
+                    && r.stroke.width > 0.0
+            }
+            _ => false,
+        })?;
+        shapes[frame + 1..]
+            .iter()
+            .position(|c| match &c.shape {
+                Shape::Rect(r) => r.fill.a() > 0 && r.rect.intersects(field.expand(0.5)),
+                _ => false,
+            })
+            .map(|i| frame + 1 + i)
+    }
+
+    fn check(suffix: bool, state: &str, setup: impl Fn(&egui::Context, Id, Rect)) {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let id = Id::unique("outline_order_field");
+        let mut value = 42.0;
+        let mut text = "120 mm".to_owned();
+        // Two settling frames, then the state under test.
+        for t in 0..2 {
+            frame(
+                &ctx,
+                id,
+                suffix,
+                false,
+                &mut value,
+                &mut text,
+                Vec::new(),
+                t as f64 * 0.05,
+            );
+        }
+        let (rect, _) = frame(
+            &ctx,
+            id,
+            suffix,
+            false,
+            &mut value,
+            &mut text,
+            Vec::new(),
+            0.1,
+        );
+        setup(&ctx, id, rect);
+        let disabled = state == "disabled";
+        let (rect, shapes) = frame(
+            &ctx,
+            id,
+            suffix,
+            disabled,
+            &mut value,
+            &mut text,
+            Vec::new(),
+            0.15,
+        );
+        assert!(
+            cover(&shapes, rect).is_none(),
+            "{state}, suffix {suffix}: something is painted over the outline"
+        );
+    }
+
+    #[test]
+    fn the_outline_is_last_when_normal_and_disabled_with_and_without_a_suffix() {
+        for suffix in [false, true] {
+            check(suffix, "normal", |_, _, _| {});
+            check(suffix, "disabled", |_, _, _| {});
+        }
+    }
+
+    #[test]
+    fn the_outline_is_last_when_hovered_and_focused() {
+        for suffix in [false, true] {
+            check(suffix, "hovered", |ctx, _, rect| {
+                ctx.input_mut(|i| {
+                    i.events.push(Event::PointerMoved(rect.center()));
+                });
+            });
+            check(suffix, "focused", |ctx, id, _| {
+                ctx.memory_mut(|m| m.request_focus(id));
+            });
+        }
+    }
+
+    #[test]
+    fn the_outline_is_last_during_a_drag_hover_on_a_suffixed_number() {
+        // The drag overlay sits over the box and paints its own hover frame.
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let id = Id::unique("outline_order_drag");
+        let mut value = 42.0;
+        let mut text = String::new();
+        for t in 0..2 {
+            frame(
+                &ctx,
+                id,
+                true,
+                false,
+                &mut value,
+                &mut text,
+                Vec::new(),
+                t as f64 * 0.05,
+            );
+        }
+        let (rect, _) = frame(
+            &ctx,
+            id,
+            true,
+            false,
+            &mut value,
+            &mut text,
+            Vec::new(),
+            0.1,
+        );
+        let at = rect.center();
+        let (rect, shapes) = frame(
+            &ctx,
+            id,
+            true,
+            false,
+            &mut value,
+            &mut text,
+            vec![
+                Event::PointerMoved(at),
+                Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+                Event::PointerMoved(at + Vec2::new(4.0, 0.0)),
+            ],
+            0.15,
+        );
+        assert!(
+            cover(&shapes, rect).is_none(),
+            "a drag hover: something is painted over the outline"
+        );
+    }
+}
+
+/// Text in a field sits by its lowercase middle, not the line box: the middle
+/// of the lowercase letters is on the field's middle, at every scale (Chris,
+/// 2026-12-12, "center by eye"). Three quarters of a point is allowed: a
+/// field's margins are whole points, and at 150% the text also snaps to the
+/// pixel grid.
+#[test]
+fn a_value_fields_text_is_centred_by_its_lowercase_middle_at_every_scale() {
+    for ppp in [1.0, 1.25, 1.5] {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        let id = Id::unique("centred_field");
+        let mut text = "continuous".to_owned();
+        let mut last = (Rect::NOTHING, Pos2::ZERO, 0.0_f32);
+        for frame in 0..3 {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    time: Some(frame as f64 * 0.05),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let at = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(160.0, 28.0));
+                    let mut shown = None;
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                        shown = Some(
+                            ValueField::singleline(&mut text)
+                                .with(|e| {
+                                    e.id(id).desired_width(160.0).min_size(Vec2::new(0.0, 28.0))
+                                })
+                                .show(ui),
+                        );
+                    });
+                    let shown = shown.expect("the field is shown");
+                    let font = ui
+                        .style()
+                        .text_styles
+                        .get(&egui::TextStyle::Body)
+                        .cloned()
+                        .unwrap_or_else(|| egui::FontId::proportional(14.0));
+                    let middle = crate::text_centre::lowercase_middle(ui, &font);
+                    last = (shown.response.response.rect, shown.galley_pos, middle);
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let (rect, galley_pos, middle) = last;
+        let lowercase_centre = galley_pos.y + middle;
+        assert!(
+            (lowercase_centre - rect.center().y).abs() <= 0.75,
+            "at {ppp}x the lowercase middle is at {lowercase_centre}, the field's centre is {}",
+            rect.center().y
+        );
+    }
+}

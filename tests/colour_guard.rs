@@ -25,6 +25,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("interface_tokens.rs", 55), // InterfaceColors::DARK + ERROR_ROSE, ERROR_ROSE_ON_LIGHT, the help bubble's five (TASK-832)
     ("theme.rs", 35), // Dark/Light palettes, ok/warning colours, section_label light grey
     ("tokens.rs", 1), // hex parsing builds the colour
+    ("text_centre.rs", 2), // measures the x-height with placeholder colours; no pixels are drawn
     // Light-theme values. Light is the platform look and has no interface
     // tokens yet (TASK-384 leaves that to the theming workshop).
     ("choice_toggle.rs", 8), // 7 light, 1 measuring
