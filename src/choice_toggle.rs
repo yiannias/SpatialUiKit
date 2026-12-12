@@ -211,8 +211,10 @@ fn show<T: PartialEq + Clone>(
     hints: &[&str],
 ) -> Response {
     let enabled = ui.is_enabled();
-    let height = ui.spacing().interact_size.y;
-    let font = egui::TextStyle::Button.resolve(ui.style());
+    // One row is the shared row-control height, inner padding included (Chris,
+    // 2026-12-12): the segments are that less the padding on each side.
+    let height = crate::spacing::ROW_CONTROL_HEIGHT - 2.0 * INNER_PAD;
+    let font = egui::FontId::proportional(crate::spacing::ROW_CONTROL_TEXT_SIZE);
 
     let ChoiceColors {
         track: track_fill,
@@ -669,7 +671,7 @@ mod tests {
                         let toggle = ChoiceToggle::new(&mut value, &options);
                         let toggle = if fit { toggle.fit_labels() } else { toggle };
                         predicted = toggle.one_row_width(ui);
-                        row_h = ui.spacing().interact_size.y + 2.0 * INNER_PAD;
+                        row_h = crate::spacing::ROW_CONTROL_HEIGHT;
                         painted = toggle.show(ui).rect;
                     },
                 ));
