@@ -20,11 +20,11 @@
 //! global Escape handler that runs before the panels paint to leave the key to
 //! the open editor, and F2 belongs to the one list the user is working in.
 
+use crate::sketch::{colors, ButtonKind, SketchFrame};
 use crate::sketch::{
     palette, style_list_thumbnail_cell, style_list_thumbnail_layout, truncate_middle,
     StyleListMode, StyleListResponse, StyleListRow, ThumbnailPaint,
 };
-use crate::sketch::{colors, ButtonKind, SketchFrame};
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 // ---------------------------------------------------------------------------

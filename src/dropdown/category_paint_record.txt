@@ -24,7 +24,7 @@ text "Walls" at [48.0 42.5] #DCDCE0FF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#8A_8B_93_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #24242424
 clip [[38.0 38.0] - [243.5 170.0]]
 rect [[40.0 40.0] - [241.5 168.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #0A0A0AFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 170.0]]
@@ -59,7 +59,7 @@ text "Walls" at [48.0 42.5] #DCDCE0FF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#8A_8B_93_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #24242424
 clip [[38.0 38.0] - [243.5 170.0]]
 rect [[40.0 40.0] - [241.5 168.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #0A0A0AFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 170.0]]
@@ -96,7 +96,7 @@ text "Walls" at [48.0 42.5] #DCDCE0FF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#8A_8B_93_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #24242424
 clip [[38.0 38.0] - [243.5 170.0]]
 rect [[40.0 40.0] - [241.5 168.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #0A0A0AFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 170.0]]
@@ -164,7 +164,7 @@ text "Multiple" at [48.0 42.5] #DCDCE0FF true
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#8A_8B_93_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #24242424
 clip [[38.0 38.0] - [243.5 191.0]]
 rect [[40.0 40.0] - [241.5 189.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #0A0A0AFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 191.0]]
@@ -201,7 +201,7 @@ text "Multiple" at [48.0 42.5] #DCDCE0FF true
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#8A_8B_93_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #24242424
 clip [[38.0 38.0] - [243.5 191.0]]
 rect [[40.0 40.0] - [241.5 189.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #0A0A0AFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 191.0]]
@@ -238,7 +238,7 @@ text "Multiple" at [48.0 42.5] #DCDCE0FF true
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#8A_8B_93_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #24242424
 clip [[38.0 38.0] - [243.5 191.0]]
 rect [[40.0 40.0] - [241.5 189.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #0A0A0AFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 191.0]]
@@ -306,7 +306,7 @@ text "Walls" at [48.0 642.5] #DCDCE0FF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 649.5], [119.5 652.5], [122.5 649.5]] closed false fill #00000000 stroke 1 Solid(#8A_8B_93_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #24242424
 clip [[38.0 532.0] - [243.5 664.0]]
 rect [[40.0 534.0] - [241.5 662.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #0A0A0AFF stroke 0 #00000000
 clip [[38.0 532.0] - [243.5 664.0]]
@@ -341,7 +341,7 @@ text "Walls" at [48.0 642.5] #DCDCE0FF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 649.5], [119.5 652.5], [122.5 649.5]] closed false fill #00000000 stroke 1 Solid(#8A_8B_93_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #24242424
 clip [[38.0 532.0] - [243.5 664.0]]
 rect [[40.0 534.0] - [241.5 662.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #0A0A0AFF stroke 0 #00000000
 clip [[38.0 532.0] - [243.5 664.0]]
@@ -378,7 +378,7 @@ text "Walls" at [48.0 642.5] #DCDCE0FF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 649.5], [119.5 652.5], [122.5 649.5]] closed false fill #00000000 stroke 1 Solid(#8A_8B_93_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #00000000 stroke 1 #24242424
 clip [[38.0 532.0] - [243.5 664.0]]
 rect [[40.0 534.0] - [241.5 662.0]] rCornerRadius { nw: 5, ne: 5, sw: 5, se: 5 } fill #0A0A0AFF stroke 0 #00000000
 clip [[38.0 532.0] - [243.5 664.0]]
@@ -435,7 +435,7 @@ text "Walls" at [48.0 42.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 == dark false mixed false y 40 open
 clip [[0.0 0.0] - [900.0 700.0]]
 rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #E6E6E6FF stroke 0 #00000000
@@ -444,7 +444,7 @@ text "Walls" at [48.0 42.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 clip [[38.0 38.0] - [243.5 170.0]]
 rect [[40.0 40.0] - [241.5 168.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #FFFFFFFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 170.0]]
@@ -479,7 +479,7 @@ text "Walls" at [48.0 42.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 clip [[38.0 38.0] - [243.5 170.0]]
 rect [[40.0 40.0] - [241.5 168.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #FFFFFFFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 170.0]]
@@ -516,7 +516,7 @@ text "Walls" at [48.0 42.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 clip [[38.0 38.0] - [243.5 170.0]]
 rect [[40.0 40.0] - [241.5 168.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #FFFFFFFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 170.0]]
@@ -575,7 +575,7 @@ text "Multiple" at [48.0 42.5] #3C3C3CFF true
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 == dark false mixed true y 40 open
 clip [[0.0 0.0] - [900.0 700.0]]
 rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #E6E6E6FF stroke 0 #00000000
@@ -584,7 +584,7 @@ text "Multiple" at [48.0 42.5] #3C3C3CFF true
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 clip [[38.0 38.0] - [243.5 191.0]]
 rect [[40.0 40.0] - [241.5 189.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #FFFFFFFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 191.0]]
@@ -621,7 +621,7 @@ text "Multiple" at [48.0 42.5] #3C3C3CFF true
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 clip [[38.0 38.0] - [243.5 191.0]]
 rect [[40.0 40.0] - [241.5 189.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #FFFFFFFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 191.0]]
@@ -658,7 +658,7 @@ text "Multiple" at [48.0 42.5] #3C3C3CFF true
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 49.5], [119.5 52.5], [122.5 49.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 40.0] - [130.0 62.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 clip [[38.0 38.0] - [243.5 191.0]]
 rect [[40.0 40.0] - [241.5 189.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #FFFFFFFF stroke 0 #00000000
 clip [[38.0 38.0] - [243.5 191.0]]
@@ -717,7 +717,7 @@ text "Walls" at [48.0 642.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 649.5], [119.5 652.5], [122.5 649.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 == dark false mixed false y 640 open
 clip [[0.0 0.0] - [900.0 700.0]]
 rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #E6E6E6FF stroke 0 #00000000
@@ -726,7 +726,7 @@ text "Walls" at [48.0 642.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 649.5], [119.5 652.5], [122.5 649.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 clip [[38.0 532.0] - [243.5 664.0]]
 rect [[40.0 534.0] - [241.5 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #FFFFFFFF stroke 0 #00000000
 clip [[38.0 532.0] - [243.5 664.0]]
@@ -761,7 +761,7 @@ text "Walls" at [48.0 642.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 649.5], [119.5 652.5], [122.5 649.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 clip [[38.0 532.0] - [243.5 664.0]]
 rect [[40.0 534.0] - [241.5 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #FFFFFFFF stroke 0 #00000000
 clip [[38.0 532.0] - [243.5 664.0]]
@@ -798,7 +798,7 @@ text "Walls" at [48.0 642.5] #3C3C3CFF false
 clip [[0.0 0.0] - [900.0 700.0]]
 path [[115.5 649.5], [119.5 652.5], [122.5 649.5]] closed false fill #00000000 stroke 1 Solid(#3C_3C_3C_FF)
 clip [[0.0 0.0] - [900.0 700.0]]
-rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #4A4B52FF
+rect [[40.0 640.0] - [130.0 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #00000000 stroke 1 #696969FF
 clip [[38.0 532.0] - [243.5 664.0]]
 rect [[40.0 534.0] - [241.5 662.0]] rCornerRadius { nw: 6, ne: 6, sw: 6, se: 6 } fill #FFFFFFFF stroke 0 #00000000
 clip [[38.0 532.0] - [243.5 664.0]]

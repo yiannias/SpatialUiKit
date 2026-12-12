@@ -1156,8 +1156,16 @@ impl<'a> Dropdown<'a> {
                 None => paint_face(ui, control, &face),
             }
             // The one control outline (Chris, 2026-12-12): the number field's
-            // 1 point line, drawn last so the face never covers it.
-            let stroke = crate::sketch::colors(ui).field_border;
+            // 1 point line, drawn last so the face never covers it. Open and
+            // hovered keep their own stronger outline where the style has one.
+            let rest = crate::sketch::colors(ui).field_border;
+            let stroke = if st.open {
+                style.border_strong
+            } else if response.hovered() && enabled && style.border_hover != Color32::TRANSPARENT {
+                style.border_hover
+            } else {
+                rest
+            };
             ui.painter()
                 .rect_stroke(control, r, Stroke::new(1.0, stroke), StrokeKind::Inside);
             if focus && !st.open {

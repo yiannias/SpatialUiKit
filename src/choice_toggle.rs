@@ -484,6 +484,13 @@ pub fn icon_choice_toggle<T: PartialEq + Clone>(
             );
         }
     }
+    // The same frame as the word form, drawn last.
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same((5.0 * scale).round() as u8),
+        Stroke::new(1.0, crate::sketch::colors(ui).field_border),
+        StrokeKind::Inside,
+    );
     if let Some(value) = chosen {
         if *current != value {
             *current = value;
@@ -496,6 +503,42 @@ pub fn icon_choice_toggle<T: PartialEq + Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Words or icons, the control wears the number field's 1 point line, and
+    /// nothing is painted over it (Chris, 2026-12-12).
+    #[test]
+    fn both_forms_paint_one_frame_around_the_whole_control_last() {
+        let ctx = egui::Context::default();
+        let blank = |_: &egui::Painter, _: Rect, _: Color32| {};
+        for icons in [false, true] {
+            let mut rect = Rect::NOTHING;
+            let mut line = Color32::TRANSPARENT;
+            let mut draw = |ui: &mut Ui| {
+                line = crate::sketch::colors(ui).field_border;
+                let mut current = 1;
+                rect = if icons {
+                    let at = Rect::from_min_size(Pos2::ZERO, icon_choice_toggle_size(2, 1.0));
+                    let option = |value| IconChoice {
+                        value,
+                        hint: "View",
+                        icon: &blank,
+                    };
+                    let id = egui::Id::unique("icons");
+                    icon_choice_toggle(ui, at, id, &mut current, &[option(0), option(1)]).rect
+                } else {
+                    show(ui, &mut current, &[(0, "Off"), (1, "On")], false, &[]).rect
+                };
+            };
+            ctx.run_ui(Default::default(), |ui| draw(ui))
+                .drop_without_applying_deltas();
+            let out = crate::layout_output(ctx.run_ui(Default::default(), |ui| draw(ui)));
+            let Some(egui::Shape::Rect(last)) = out.shapes.last().map(|s| &s.shape) else {
+                panic!("icons {icons}: the last shape is not a rectangle");
+            };
+            assert_eq!(last.rect, rect, "icons {icons}");
+            assert_eq!(last.stroke, Stroke::new(1.0, line), "icons {icons}");
+        }
+    }
 
     #[test]
     fn selected_segment_uses_the_theme_accent_fill() {
