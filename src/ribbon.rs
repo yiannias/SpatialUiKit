@@ -229,7 +229,14 @@ pub trait RibbonHost {
         let _ = (ui, key, label);
         self.button_size().x
     }
+
+    /// The sliding ribbon calls this with true just before it draws a button
+    /// with a fly-out, and with false after, so a host can paint its own cue.
+    fn set_has_flyout(&self, _has_flyout: bool) {}
 }
+
+mod sliding;
+pub use sliding::*;
 
 /// Optional per-theme colors and effects for [`module_frame`]'s capsule.
 /// Plain resolved `Color32`s, not `ColorToken`s: this crate's drawing code

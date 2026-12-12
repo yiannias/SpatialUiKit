@@ -253,10 +253,6 @@ fn show_sliding_inner<A: Clone>(
         st.ring = false;
         st.cursor = None;
     }
-    let holding = groups
-        .iter()
-        .flat_map(|group| group.items.iter())
-        .any(|item| crate::ribbon::is_holding(&ctx, item.id));
     let held = st.slide.is_held();
     let outside_press = pressed && !over;
 
@@ -316,7 +312,7 @@ fn show_sliding_inner<A: Clone>(
     let input = Input {
         now,
         pointer,
-        button_down: primary_down || holding || options.frozen,
+        button_down: primary_down || options.frozen,
         moving: st.moving,
         open: if options.frozen { None } else { open_req },
         close: !options.frozen && (close_req || (outside_press && held)),
@@ -503,7 +499,7 @@ fn show_sliding_inner<A: Clone>(
             );
             let mut child = ui.new_child(
                 UiBuilder::new()
-                    .id_salt(item.id)
+                    .scope_id(id.with(("command", group.label, cmd.button)))
                     .max_rect(slot)
                     .layout(Layout::left_to_right(Align::Center)),
             );

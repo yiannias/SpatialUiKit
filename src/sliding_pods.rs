@@ -343,6 +343,30 @@ pub fn narrowest(pods: &[Pod], m: &Measures) -> f64 {
     plan_total(pods, m, &shown, m.tight_gap())
 }
 
+/// The narrowest row the sliding ribbon can open at: the widest row over every
+/// choice of one non-whole pod fully shown, the others bare, whole pods whole, at
+/// the tight gap. With no non-whole pod this is [`narrowest`].
+pub fn narrowest_to_open(pods: &[Pod], m: &Measures) -> f64 {
+    let base: Vec<Vec<usize>> = pods
+        .iter()
+        .map(|p| {
+            if p.whole {
+                (0..p.buttons.len()).collect()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let gap = m.tight_gap();
+    let mut widest = plan_total(pods, m, &base, gap);
+    for (k, pod) in pods.iter().enumerate().filter(|(_, p)| !p.whole) {
+        let mut shown = base.clone();
+        shown[k] = (0..pod.buttons.len()).collect();
+        widest = widest.max(plan_total(pods, m, &shown, gap));
+    }
+    widest
+}
+
 /// State while one pod is open: neighbours and the open pod's widths.
 struct Open<'a> {
     pods: &'a [Pod],
@@ -595,7 +619,8 @@ impl Slide {
             .zip(pods)
             .any(|(placed, pod)| placed.shown.len() < pod.buttons.len());
         let ids: Vec<&'static str> = pods.iter().map(|p| p.id).collect();
-        if ids != self.ids {
+        let ids_changed = ids != self.ids;
+        if ids_changed {
             // Different pods now: nothing carries over.
             self.ids = ids;
             self.open = None;
@@ -638,7 +663,15 @@ impl Slide {
         }
         if input.clicked {
             if let Some(q) = input.pointer {
-                if let Some((p, Some(_), _)) = from.under(pods, m, q.0) {
+                let under = from.under(pods, m, q.0);
+                if ids_changed {
+                    // The pods swap under the pointer: hold until it moves.
+                    self.click = Some(Click {
+                        pod: under.map_or(usize::MAX, |h| h.0),
+                        anchor: q,
+                        needs_move: true,
+                    });
+                } else if let Some((p, Some(_), _)) = under {
                     self.click = Some(Click {
                         pod: p,
                         anchor: q,
@@ -1592,6 +1625,41 @@ mod tests {
         r.at(0.1, None);
         r.at(0.5, None);
         assert_eq!(r.open_pod(), None);
+    }
+
+    #[test]
+    fn a_click_that_swaps_the_pods_holds_off_rests_until_the_pointer_moves() {
+        let pods = model(false, false);
+        let r0 = rest(&pods, &M, 494.0);
+        let p = (0..pods.len())
+            .find(|&p| r0.hides(&pods, p))
+            .expect("a pod hides something");
+        let x = r0.pods[p].x + 2.0;
+        let names = ["a", "b", "c", "d"];
+        let swapped: Vec<Pod> = pods
+            .iter()
+            .enumerate()
+            .map(|(i, pod)| Pod {
+                id: names[i],
+                ..pod.clone()
+            })
+            .collect();
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x));
+        r.pods = swapped;
+        r.step(&Input {
+            now: 0.05,
+            pointer: Some((x, RIBBON_Y)),
+            clicked: true,
+            ..Input::default()
+        });
+        for k in 1..=50 {
+            r.at(0.05 + f64::from(k) * 0.02, Some(x));
+        }
+        assert_eq!(r.open_pod(), None, "a rest after a click opens nothing");
+        r.at(1.1, Some(x + 5.0));
+        r.at(1.3, Some(x + 5.0));
+        assert_eq!(r.open_pod(), Some(p), "moving 5 points and resting opens");
     }
 
     #[test]
@@ -2588,6 +2656,28 @@ mod tests {
         let pods = model(false, false);
         let row_end_at_none = row_end(&rest(&pods, &M, 0.0));
         assert!((narrowest(&pods, &M) - row_end_at_none).abs() < 1e-9);
+    }
+
+    #[test]
+    fn narrowest_to_open_is_the_widest_single_open_row() {
+        let pod = |id: &'static str, buttons: Vec<f64>, whole: bool| Pod {
+            buttons,
+            armed: None,
+            keep: usize::MAX,
+            fill: 1,
+            whole,
+            id,
+        };
+        let pods = [
+            pod("a", vec![40.0, 40.0, 40.0], false),
+            pod("b", vec![40.0, 40.0], false),
+            pod("c", vec![100.0], true),
+        ];
+        // Gap 3. Open a: 24+8+120+6 = 158, b bare 28, c 132, two gaps of 3 = 324.
+        // Open b: a bare 28, b 24+8+80+3 = 115, c 132, gaps 6 = 281.
+        assert!((narrowest_to_open(&pods, &M) - 324.0).abs() < 1e-9);
+        let whole_only = [pod("c", vec![100.0], true)];
+        assert!((narrowest_to_open(&whole_only, &M) - narrowest(&whole_only, &M)).abs() < 1e-9);
     }
 
     #[derive(Debug, PartialEq)]
