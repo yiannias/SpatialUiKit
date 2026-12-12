@@ -45,6 +45,7 @@ pub mod settings;
 pub mod sketch;
 pub mod slide_choice;
 pub mod slider;
+pub mod sliding_pods;
 pub mod spacing;
 pub mod style_list;
 pub mod swatch;

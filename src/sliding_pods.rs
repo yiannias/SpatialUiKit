@@ -1,0 +1,2194 @@
+//! Layout and timing for a row of pods. Each pod is a vertical name strip
+//! and a row of command buttons. With room, every command shows. Without it,
+//! pods give up commands (and then whole commands, never names). Resting the
+//! pointer on a compressed pod opens it around the pointer while the others
+//! shrink.
+//!
+//! This module is pure logic: it takes widths and times and returns positions
+//! and counts. It draws nothing and holds no `egui::Ui`. The rules come from the
+//! Python model `2026-12-12_ribbon-slide-sim.py` and the written rules in
+//! `2026-12-12_second-look.md` ("The Sliding Ribbon").
+
+/// Seconds the pointer must rest on a pod before it opens.
+pub const REST_SECONDS: f64 = 0.15;
+/// Seconds after the pointer leaves the ribbon before an open pod closes.
+pub const LEAVE_SECONDS: f64 = 0.3;
+/// Points the pointer may drift during a rest before the rest starts over.
+const REST_MOVE: f64 = 4.0;
+
+/// One pod: its buttons' widths, and how it gives up room.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pod {
+    /// Width of each button, already scaled by the caller.
+    pub buttons: Vec<f64>,
+    /// Index of the armed (active) button. A hidden armed button takes the last shown place.
+    pub armed: Option<usize>,
+    /// Commands this pod keeps before others get spare room (usize::MAX: all of them).
+    pub keep: usize,
+    /// Who gets spare room: lower first. Pods with the same number share it evenly, the one showing fewest first.
+    pub fill: u32,
+    /// Holds controls of its own: never compresses, never opens.
+    pub whole: bool,
+    /// Stable name. When the ids change between steps, the ribbon starts over.
+    pub id: &'static str,
+}
+
+/// Widths at the current size, already scaled by the caller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Measures {
+    /// Name strip plus its margin, at the pod's left edge.
+    pub lead: f64,
+    /// Space after the last shown command.
+    pub tail: f64,
+    /// Width of the small arrow on a compressed pod.
+    pub cue: f64,
+    /// Width of a pod showing only its name and arrow (used when it shows 0 commands).
+    pub bare: f64,
+    /// Gaps to try, widest first. The last one is the tight gap used once pods compress.
+    pub gaps: [f64; 3],
+}
+
+impl Measures {
+    /// The sizes at 100 percent: lead 24, tail 8, cue 10, bare 28, gaps 8, 5, 3.
+    pub const BASE: Measures = Measures {
+        lead: 24.0,
+        tail: 8.0,
+        cue: 10.0,
+        bare: 28.0,
+        gaps: [8.0, 5.0, 3.0],
+    };
+
+    /// Every width and gap multiplied by `by`.
+    pub fn scaled(self, by: f64) -> Measures {
+        Measures {
+            lead: self.lead * by,
+            tail: self.tail * by,
+            cue: self.cue * by,
+            bare: self.bare * by,
+            gaps: self.gaps.map(|g| g * by),
+        }
+    }
+
+    fn tight_gap(&self) -> f64 {
+        self.gaps[2]
+    }
+}
+
+/// Where one pod goes: left edge, width, and the commands it shows, by button index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub x: f64,
+    pub width: f64,
+    /// Button indices in display order.
+    pub shown: Vec<usize>,
+}
+
+/// A laid-out row. `gap` is the space between pods and between commands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub pods: Vec<Placed>,
+    pub gap: f64,
+}
+
+impl Row {
+    /// The pod under `x`, the command under `x` (if any, by button index), and
+    /// the offset of `x` inside that command (or inside the pod when no command).
+    /// `None` when `x` is outside every pod.
+    pub fn under(&self, pods: &[Pod], m: &Measures, x: f64) -> Option<(usize, Option<usize>, f64)> {
+        for (i, placed) in self.pods.iter().enumerate() {
+            if x < placed.x || x >= placed.x + placed.width {
+                continue;
+            }
+            let Some(pod) = pods.get(i) else {
+                return Some((i, None, x - placed.x));
+            };
+            for (slot, &b) in placed.shown.iter().enumerate() {
+                let c = placed.x + slot_offset(pod, &placed.shown, slot, m.lead, self.gap);
+                let bw = pod.buttons.get(b).copied().unwrap_or(0.0);
+                if x >= c - self.gap / 2.0 && x < c + bw + self.gap / 2.0 {
+                    return Some((i, Some(b), x - c));
+                }
+            }
+            return Some((i, None, x - placed.x));
+        }
+        None
+    }
+
+    /// Left edge of the command in `slot` (its position in that pod's shown list) of `pod`.
+    pub fn command_x(&self, pods: &[Pod], m: &Measures, pod: usize, slot: usize) -> f64 {
+        match (self.pods.get(pod), pods.get(pod)) {
+            (Some(placed), Some(p)) => {
+                placed.x + slot_offset(p, &placed.shown, slot, m.lead, self.gap)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// True when `pod` shows fewer commands than it has.
+    pub fn hides(&self, pods: &[Pod], pod: usize) -> bool {
+        match (self.pods.get(pod), pods.get(pod)) {
+            (Some(placed), Some(p)) => placed.shown.len() < p.buttons.len(),
+            _ => false,
+        }
+    }
+}
+
+/// Sum of floats in the same order and with the same compensation as CPython's
+/// `sum()` (Neumaier), which the model uses. Plain addition rounds exact ties
+/// the other way, and a tie decides whether a command shows.
+fn fsum(values: impl Iterator<Item = f64>) -> f64 {
+    let mut f = 0.0_f64;
+    let mut c = 0.0_f64;
+    for x in values {
+        let t = f + x;
+        if f.abs() >= x.abs() {
+            c += (f - t) + x;
+        } else {
+            c += (x - t) + f;
+        }
+        f = t;
+    }
+    if c != 0.0 && c.is_finite() {
+        f + c
+    } else {
+        f
+    }
+}
+
+/// Commands shown by a pod: the first `n`, with each pin (a command the caller
+/// must keep in view) taking the last slot that is not itself a pin.
+fn shown_for(pod: &Pod, n: usize, pins: &[usize]) -> Vec<usize> {
+    let len = pod.buttons.len();
+    let mut s: Vec<usize> = (0..n.min(len)).collect();
+    for &p in pins {
+        if p >= len || s.contains(&p) {
+            continue;
+        }
+        if let Some(slot) = (0..s.len()).rev().find(|&k| !pins.contains(&s[k])) {
+            s[slot] = p;
+        }
+    }
+    s
+}
+
+fn armed_pins(pod: &Pod) -> Vec<usize> {
+    pod.armed.into_iter().collect()
+}
+
+/// Width of a pod showing `shown`: lead, tail, the buttons, the gaps between them,
+/// and the arrow when some command is hidden.
+fn width_of(pod: &Pod, m: &Measures, shown: &[usize], gap: f64) -> f64 {
+    if shown.is_empty() && !pod.buttons.is_empty() {
+        return m.bare;
+    }
+    let buttons = fsum(
+        shown
+            .iter()
+            .map(|&b| pod.buttons.get(b).copied().unwrap_or(0.0)),
+    );
+    let gaps = if shown.is_empty() {
+        0.0
+    } else {
+        gap * (shown.len() - 1) as f64
+    };
+    let cue = if shown.len() < pod.buttons.len() {
+        m.cue
+    } else {
+        0.0
+    };
+    m.lead + m.tail + buttons + gaps + cue
+}
+
+/// Offset of the command in `slot` from the pod's left edge.
+fn slot_offset(pod: &Pod, shown: &[usize], slot: usize, lead: f64, gap: f64) -> f64 {
+    // Same order as the model: lead + sum(width + gap), so ties round the same way.
+    let before = fsum(
+        shown
+            .iter()
+            .take(slot)
+            .map(|&b| pod.buttons.get(b).copied().unwrap_or(0.0) + gap),
+    );
+    lead + before
+}
+
+fn plan_of(pods: &[Pod], counts: &[usize]) -> Vec<Vec<usize>> {
+    pods.iter()
+        .zip(counts)
+        .map(|(pod, &n)| shown_for(pod, n, &armed_pins(pod)))
+        .collect()
+}
+
+fn plan_total(pods: &[Pod], m: &Measures, shown: &[Vec<usize>], gap: f64) -> f64 {
+    if pods.is_empty() {
+        return 0.0;
+    }
+    let widths = fsum(
+        pods.iter()
+            .zip(shown)
+            .map(|(pod, s)| width_of(pod, m, s, gap)),
+    );
+    widths + gap * (pods.len() - 1) as f64
+}
+
+fn plan_row(
+    pods: &[Pod],
+    m: &Measures,
+    shown: &[Vec<usize>],
+    gap: f64,
+    lead: Option<(usize, f64)>,
+) -> Row {
+    let mut x = 0.0_f64;
+    let mut out = Vec::with_capacity(pods.len());
+    for (i, (pod, s)) in pods.iter().zip(shown).enumerate() {
+        if let Some((p, l)) = lead {
+            if i == p {
+                x = x.max(l);
+            }
+        }
+        let width = width_of(pod, m, s, gap);
+        out.push(Placed {
+            x,
+            width,
+            shown: s.clone(),
+        });
+        x += width + gap;
+    }
+    Row { pods: out, gap }
+}
+
+/// The layout with nothing open. Everything shows if it fits (gaps 8, 5, 3).
+/// Otherwise the shrinking pods compress first, then all pods, then they go
+/// down to none. Spare room goes back one command at a time.
+pub fn rest(pods: &[Pod], m: &Measures, room: f64) -> Row {
+    let full: Vec<usize> = pods.iter().map(|p| p.buttons.len()).collect();
+    let full_shown = plan_of(pods, &full);
+    for &gap in &m.gaps {
+        if plan_total(pods, m, &full_shown, gap) <= room {
+            return plan_row(pods, m, &full_shown, gap, None);
+        }
+    }
+    let gap = m.tight_gap();
+    // Stages: each pod at its keep; each at most 2; the lowest fill at most 2
+    // and the rest at most 1; each at most 1; each none. Whole pods always show all.
+    let lowest = pods.iter().filter(|p| !p.whole).map(|p| p.fill).min();
+    let stage = |s: usize| -> Vec<usize> {
+        pods.iter()
+            .map(|pod| {
+                let len = pod.buttons.len();
+                if pod.whole {
+                    return len;
+                }
+                let cap = match s {
+                    0 => usize::MAX,
+                    1 => 2,
+                    2 => {
+                        if Some(pod.fill) == lowest {
+                            2
+                        } else {
+                            1
+                        }
+                    }
+                    3 => 1,
+                    _ => 0,
+                };
+                pod.keep.min(cap).min(len)
+            })
+            .collect()
+    };
+    let mut counts = stage(4);
+    for s in 0..4 {
+        let c = stage(s);
+        if plan_total(pods, m, &plan_of(pods, &c), gap) <= room {
+            counts = c;
+            break;
+        }
+    }
+    loop {
+        let mut order: Vec<usize> = (0..pods.len()).collect();
+        order.sort_by_key(|&i| (pods[i].fill, counts[i]));
+        let mut grew = false;
+        for i in order {
+            if counts[i] < full[i] {
+                let mut t = counts.clone();
+                t[i] += 1;
+                if plan_total(pods, m, &plan_of(pods, &t), gap) <= room {
+                    counts = t;
+                    grew = true;
+                    break;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    plan_row(pods, m, &plan_of(pods, &counts), gap, None)
+}
+
+/// The row's width with every pod at none (whole pods whole), at the tight gap.
+/// Callers use it to decide when pods must leave the row.
+pub fn narrowest(pods: &[Pod], m: &Measures) -> f64 {
+    let shown: Vec<Vec<usize>> = pods
+        .iter()
+        .map(|p| {
+            if p.whole {
+                (0..p.buttons.len()).collect()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    plan_total(pods, m, &shown, m.tight_gap())
+}
+
+/// State while one pod is open: neighbours and the open pod's widths.
+struct Open<'a> {
+    pods: &'a [Pod],
+    m: &'a Measures,
+    room: f64,
+    pod: usize,
+    pin: Option<usize>,
+    gap: f64,
+}
+
+impl Open<'_> {
+    fn shown(&self, i: usize, n: usize) -> Vec<usize> {
+        let mut pins = armed_pins(&self.pods[i]);
+        if i == self.pod {
+            if let Some(k) = self.pin {
+                pins.insert(0, k);
+            }
+        }
+        shown_for(&self.pods[i], n, &pins)
+    }
+
+    fn width(&self, i: usize, n: usize) -> f64 {
+        width_of(&self.pods[i], self.m, &self.shown(i, n), self.gap)
+    }
+
+    /// Width of the pods in `range` plus a gap after each.
+    fn side(&self, range: std::ops::Range<usize>, counts: &[usize]) -> f64 {
+        fsum(range.map(|i| self.width(i, counts[i]) + self.gap))
+    }
+
+    fn fits(&self, counts: &[usize]) -> bool {
+        let n = self.pods.len();
+        self.side(0..self.pod, counts)
+            + self.width(self.pod, counts[self.pod])
+            + self.side(self.pod + 1..n, counts)
+            <= self.room
+    }
+}
+
+fn regrow(plan: &Open, counts: &mut [usize], side: &[usize], budget: &mut f64) {
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for &i in side {
+            if counts[i] < plan.pods[i].buttons.len() {
+                let d = plan.width(i, counts[i] + 1) - plan.width(i, counts[i]);
+                if d <= *budget {
+                    counts[i] += 1;
+                    *budget -= d;
+                    grew = true;
+                }
+            }
+        }
+    }
+}
+
+/// Where the pointer is and which command it is over in `from`, if that
+/// command is in `pod`: (pointer x, offset inside the command, command index).
+fn anchor_for(
+    from: &Row,
+    pods: &[Pod],
+    m: &Measures,
+    pod: usize,
+    pointer: f64,
+) -> Option<(f64, f64, usize)> {
+    match from.under(pods, m, pointer) {
+        Some((q, Some(k), off)) if q == pod => Some((pointer, off, k)),
+        _ => None,
+    }
+}
+
+fn open_core(
+    pods: &[Pod],
+    m: &Measures,
+    room: f64,
+    pod: usize,
+    old_left: f64,
+    anchor: Option<(f64, f64, usize)>,
+) -> Row {
+    if pod >= pods.len() {
+        return rest(pods, m, room);
+    }
+    let gap = m.tight_gap();
+    let n = pods.len();
+    let plan = Open {
+        pods,
+        m,
+        room,
+        pod,
+        pin: anchor.map(|a| a.2),
+        gap,
+    };
+    let mut counts: Vec<usize> = (0..n)
+        .map(|i| {
+            if i == pod || pods[i].whole {
+                pods[i].buttons.len()
+            } else {
+                pods[i].buttons.len().min(1)
+            }
+        })
+        .collect();
+    // Stage 1: the other pods at one command each. If the open pod and that do
+    // not fit, every other pod (but the whole ones) goes to none at once.
+    if !plan.fits(&counts) {
+        for i in (0..n).filter(|&i| i != pod && !pods[i].whole) {
+            counts[i] = 0;
+        }
+    }
+    // Stage 2: still too narrow with every neighbour at none. The open pod
+    // shows as many commands as fit (its pinned command and armed command first).
+    if !plan.fits(&counts) {
+        let len = pods[pod].buttons.len();
+        let mut chosen = 0;
+        for c in (0..len).rev() {
+            counts[pod] = c;
+            if plan.fits(&counts) {
+                chosen = c;
+                break;
+            }
+        }
+        counts[pod] = chosen;
+    }
+    let shown_p = plan.shown(pod, counts[pod]);
+    let w = plan.width(pod, counts[pod]);
+    let left = plan.side(0..pod, &counts);
+    let right = plan.side(pod + 1..n, &counts);
+    let want = match anchor {
+        Some((px, off, k)) => match shown_p.iter().position(|&b| b == k) {
+            Some(slot) => px - off - slot_offset(&pods[pod], &shown_p, slot, m.lead, gap),
+            None => old_left,
+        },
+        None => old_left,
+    };
+    let hi = room - w - right;
+    let l = if hi < left {
+        left
+    } else {
+        want.clamp(left, hi)
+    };
+    let mut budget_left = l - left;
+    let mut budget_right = room - right - w - l;
+    let left_side: Vec<usize> = (0..pod).rev().collect();
+    let right_side: Vec<usize> = (pod + 1..n).collect();
+    regrow(&plan, &mut counts, &left_side, &mut budget_left);
+    regrow(&plan, &mut counts, &right_side, &mut budget_right);
+    let shown: Vec<Vec<usize>> = (0..n).map(|i| plan.shown(i, counts[i])).collect();
+    plan_row(pods, m, &shown, gap, Some((pod, l)))
+}
+
+/// Opens `pod` around `pointer`, keeping the command under the pointer under it
+/// when it can. `from` is the layout the pointer is over now.
+pub fn open(pods: &[Pod], m: &Measures, room: f64, pod: usize, pointer: f64, from: &Row) -> Row {
+    let old_left = from.pods.get(pod).map_or(0.0, |p| p.x);
+    let anchor = anchor_for(from, pods, m, pod, pointer);
+    open_core(pods, m, room, pod, old_left, anchor)
+}
+
+/// One step of input: the time in seconds, and what the pointer and buttons are doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Input {
+    pub now: f64,
+    /// Pointer (x in the row, y in the same units) while it is over the ribbon.
+    pub pointer: Option<(f64, f64)>,
+    /// Freezes opening and closing. The caller also passes true while a fly-out or menu that belongs to the ribbon is open.
+    pub button_down: bool,
+    /// Pods are still sliding. A rest may be counted, but no other pod opens until the slide ends.
+    pub moving: bool,
+    /// A tapped name or arrow, or keyboard focus entering this pod. Opens it at once.
+    pub open: Option<usize>,
+    /// Esc, a tap elsewhere, or focus leaving the ribbon.
+    pub close: bool,
+    /// Pods do not open on their own now (a command is under way, or the user chose to open only by clicking).
+    pub quiet: bool,
+    /// A command on the ribbon was clicked this frame.
+    pub clicked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rest {
+    pod: usize,
+    anchor: (f64, f64),
+    since: f64,
+}
+
+/// Straight-line distance between two pointer positions.
+fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    pods: Vec<Pod>,
+    m: Measures,
+    room: f64,
+}
+
+/// A command was clicked on `pod`, with the pointer at `anchor`. Until the pointer
+/// leaves that pod, no rest opens a pod. `needs_move` is set when the pods changed
+/// under the pointer: then the pointer must also move `REST_MOVE` points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Click {
+    pod: usize,
+    anchor: (f64, f64),
+    needs_move: bool,
+}
+
+/// Open or closed state of the ribbon, with its timers.
+#[derive(Clone, Debug, Default)]
+pub struct Slide {
+    open: Option<usize>,
+    /// Opened by a click, tap or keyboard focus. Holds until `close`, another open,
+    /// or a change of pod ids. The pointer is ignored while it holds.
+    held: bool,
+    /// Where the pointer was at Esc, while it is still on the ribbon. Ignored until
+    /// the pointer moves `REST_MOVE` points or leaves.
+    ignore: Option<(f64, f64)>,
+    click: Option<Click>,
+    rest: Option<Rest>,
+    /// When the pointer left the ribbon while a pod was open.
+    left_at: Option<f64>,
+    row: Option<Row>,
+    seen: Option<Seen>,
+    last_open: Option<usize>,
+    /// The pod ids seen at the last step.
+    ids: Vec<&'static str>,
+    /// Whether each pod hides something in the current row.
+    hidden: Vec<bool>,
+    /// Whether every command shows at rest (then no pod opens).
+    all_fit: bool,
+    button_down: bool,
+    moving: bool,
+}
+
+fn row_fits(row: &Row, pods: &[Pod]) -> bool {
+    row.pods.len() == pods.len()
+        && row
+            .pods
+            .iter()
+            .zip(pods)
+            .all(|(placed, pod)| placed.shown.iter().all(|&b| b < pod.buttons.len()))
+}
+
+impl Slide {
+    /// Applies one step of input and returns the target layout.
+    pub fn step(&mut self, pods: &[Pod], m: &Measures, room: f64, input: &Input) -> &Row {
+        let rest_row = rest(pods, m, room);
+        let all_fit = !rest_row
+            .pods
+            .iter()
+            .zip(pods)
+            .any(|(placed, pod)| placed.shown.len() < pod.buttons.len());
+        let ids: Vec<&'static str> = pods.iter().map(|p| p.id).collect();
+        if ids != self.ids {
+            // Different pods now: nothing carries over.
+            self.ids = ids;
+            self.open = None;
+            self.held = false;
+            self.rest = None;
+            self.left_at = None;
+            self.ignore = None;
+            if let Some(c) = self.click.as_mut() {
+                c.needs_move = true;
+            }
+        }
+        if self.open.is_some_and(|p| p >= pods.len()) {
+            self.open = None;
+            self.held = false;
+            self.left_at = None;
+        }
+        let from = self
+            .row
+            .clone()
+            .filter(|r| row_fits(r, pods))
+            .unwrap_or_else(|| rest_row.clone());
+        self.button_down = input.button_down;
+        self.moving = input.moving;
+        let mut open_x: Option<f64> = None;
+
+        // A click holds off rests on its pod until the pointer leaves it.
+        if let Some(c) = self.click {
+            // Once the pods changed, only a move of REST_MOVE points (or leaving) ends the hold,
+            // whichever pod is under the pointer. Before that, moving to another pod ends it.
+            let still = input.pointer.is_some_and(|q| {
+                if c.needs_move {
+                    dist(q, c.anchor) < REST_MOVE
+                } else {
+                    from.under(pods, m, q.0).map(|h| h.0) == Some(c.pod)
+                }
+            });
+            if !still {
+                self.click = None;
+            }
+        }
+        if input.clicked {
+            if let Some(q) = input.pointer {
+                if let Some((p, Some(_), _)) = from.under(pods, m, q.0) {
+                    self.click = Some(Click {
+                        pod: p,
+                        anchor: q,
+                        needs_move: false,
+                    });
+                }
+            }
+        }
+
+        if input.close {
+            self.open = None;
+            self.held = false;
+            self.left_at = None;
+            self.rest = None;
+            self.ignore = input.pointer;
+        }
+        if let Some(p) = input.open {
+            if p < pods.len() {
+                let x = from.pods.get(p).map_or(0.0, |pl| pl.x) + m.lead;
+                self.open = Some(p);
+                self.held = true;
+                self.ignore = None;
+                self.left_at = None;
+                self.rest = None;
+                open_x = Some(x);
+            }
+        }
+
+        let ignored = match (self.ignore, input.pointer) {
+            (Some(ig), Some(q)) => dist(ig, q) < REST_MOVE,
+            _ => false,
+        };
+        if !ignored {
+            self.ignore = None;
+        }
+        if self.held {
+            // A held pod ignores the pointer completely.
+            self.rest = None;
+        } else {
+            match input.pointer {
+                Some(_) if ignored => self.rest = None,
+                Some(q) => {
+                    let x = q.0;
+                    self.left_at = None;
+                    match from.under(pods, m, x).map(|h| h.0) {
+                        Some(p)
+                            if !input.button_down
+                                && !input.quiet
+                                && self.click.map(|c| c.pod) != Some(p) =>
+                        {
+                            let keep = self
+                                .rest
+                                .is_some_and(|r| r.pod == p && dist(q, r.anchor) < REST_MOVE);
+                            if !keep {
+                                self.rest = Some(Rest {
+                                    pod: p,
+                                    anchor: q,
+                                    since: input.now,
+                                });
+                            }
+                        }
+                        _ => self.rest = None,
+                    }
+                }
+                None => {
+                    self.rest = None;
+                    if self.open.is_some() && self.left_at.is_none() {
+                        self.left_at = Some(input.now);
+                    }
+                }
+            }
+        }
+        if input.quiet {
+            self.rest = None;
+        }
+
+        if !input.button_down && !input.moving && !all_fit && self.click.is_none() {
+            if let (Some(r), Some(q)) = (self.rest, input.pointer) {
+                let x = q.0;
+                if input.now - r.since >= REST_SECONDS
+                    && self.open != Some(r.pod)
+                    && from.hides(pods, r.pod)
+                {
+                    self.open = Some(r.pod);
+                    self.held = false;
+                    self.left_at = None;
+                    open_x = Some(x);
+                }
+            }
+        }
+
+        if let Some(t) = self.left_at {
+            if input.pointer.is_none() && !input.button_down && input.now - t >= LEAVE_SECONDS {
+                self.open = None;
+                self.left_at = None;
+            }
+        }
+
+        if all_fit {
+            self.open = None;
+            self.held = false;
+            self.left_at = None;
+        }
+
+        let seen = Seen {
+            pods: pods.to_vec(),
+            m: *m,
+            room,
+        };
+        let layout_changed = self.seen.as_ref() != Some(&seen);
+        let open_changed = self.open != self.last_open;
+        if layout_changed || open_changed || self.row.is_none() {
+            let target = match self.open {
+                None => rest_row.clone(),
+                Some(p) => {
+                    let old_left = from.pods.get(p).map_or(0.0, |pl| pl.x);
+                    let pointer = if open_changed {
+                        open_x
+                    } else {
+                        input.pointer.map(|q| q.0)
+                    };
+                    let anchor = pointer.and_then(|x| anchor_for(&from, pods, m, p, x));
+                    open_core(pods, m, room, p, old_left, anchor)
+                }
+            };
+            self.row = Some(target);
+        }
+        self.seen = Some(seen);
+        self.last_open = self.open;
+        self.all_fit = all_fit;
+        let row = self.row.get_or_insert(rest_row);
+        self.hidden = (0..pods.len()).map(|p| row.hides(pods, p)).collect();
+        row
+    }
+
+    /// The pod that is open now, if any.
+    pub fn open_pod(&self) -> Option<usize> {
+        self.open
+    }
+
+    /// Seconds from `now` until a timer could change the layout, for a repaint.
+    /// `None` when no timer is running (or one is held by a button or a slide).
+    pub fn wake_after(&self, now: f64) -> Option<f64> {
+        if self.button_down {
+            return None;
+        }
+        let mut due: Vec<f64> = Vec::new();
+        if let Some(r) = self.rest {
+            if !self.moving
+                && !self.all_fit
+                && self.open != Some(r.pod)
+                && self.hidden.get(r.pod) == Some(&true)
+            {
+                due.push(r.since + REST_SECONDS);
+            }
+        }
+        if let Some(t) = self.left_at {
+            due.push(t + LEAVE_SECONDS);
+        }
+        due.into_iter()
+            .filter(|&t| t > now)
+            .map(|t| t - now)
+            .fold(None, |best: Option<f64>, w| {
+                Some(best.map_or(w, |b| b.min(w)))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CREATE: [f64; 8] = [24.0, 24.0, 24.3625, 34.5625, 26.8625, 24.0, 24.0, 24.5625];
+    const MODIFY: [f64; 8] = [25.575, 24.0, 28.3125, 28.45, 24.0, 24.0, 31.35, 29.05];
+    const SYMBOL: [f64; 3] = [38.2875, 28.6, 24.0];
+    const EDIT: [f64; 4] = [24.0875, 24.0, 24.0, 25.425];
+    const M: Measures = Measures::BASE;
+
+    /// The four model pods. `spline` arms CREATE index 4; `scale` arms MODIFY index 4.
+    fn model(spline: bool, scale: bool) -> Vec<Pod> {
+        vec![
+            Pod {
+                buttons: CREATE.to_vec(),
+                armed: spline.then_some(4),
+                keep: 2,
+                fill: 0,
+                whole: false,
+                id: "create",
+            },
+            Pod {
+                buttons: MODIFY.to_vec(),
+                armed: scale.then_some(4),
+                keep: 2,
+                fill: 0,
+                whole: false,
+                id: "modify",
+            },
+            Pod {
+                buttons: SYMBOL.to_vec(),
+                armed: None,
+                keep: usize::MAX,
+                fill: 1,
+                whole: false,
+                id: "symbol",
+            },
+            Pod {
+                buttons: EDIT.to_vec(),
+                armed: None,
+                keep: usize::MAX,
+                fill: 1,
+                whole: false,
+                id: "edit",
+            },
+        ]
+    }
+
+    fn counts(row: &Row) -> Vec<usize> {
+        row.pods.iter().map(|p| p.shown.len()).collect()
+    }
+
+    /// Row end: where the last pod stops.
+    fn row_end(row: &Row) -> f64 {
+        row.pods.last().map_or(0.0, |p| p.x + p.width)
+    }
+
+    /// Every state the sweep visits: rest, then each pod opened from rest.
+    fn states(pods: &[Pod], m: &Measures, room: f64, r: &Row) -> Vec<(Row, Option<usize>)> {
+        let mut out = vec![(r.clone(), None)];
+        for p in 0..pods.len() {
+            let a = r.pods[p].x;
+            out.push((open(pods, m, room, p, a + m.lead + 5.0, r), Some(p)));
+        }
+        out
+    }
+
+    #[derive(Debug, Default, PartialEq)]
+    struct Tally {
+        rest: Vec<usize>,
+        tries: u32,
+        moved: u32,
+        lost: u32,
+        off: u32,
+        flips: u32,
+    }
+
+    /// Port of the model's `check`: from rest and from each open pod, with the
+    /// pointer at every fourth point starting at 0.5.
+    fn sweep(pods: &[Pod], m: &Measures, room: f64) -> Tally {
+        let r = rest(pods, m, room);
+        let mut t = Tally {
+            rest: counts(&r),
+            ..Tally::default()
+        };
+        if !r
+            .pods
+            .iter()
+            .zip(pods)
+            .any(|(p, pod)| p.shown.len() < pod.buttons.len())
+        {
+            return t;
+        }
+        for (state, was) in states(pods, m, room, &r) {
+            let mut x = 0.5_f64;
+            while x < room {
+                if let Some((p, cmd, _)) = state.under(pods, m, x) {
+                    let shown_less = state.pods[p].shown.len() < pods[p].buttons.len();
+                    if Some(p) != was && (was.is_none() || shown_less) {
+                        let n = open(pods, m, room, p, x, &state);
+                        t.tries += 1;
+                        let q = n.under(pods, m, x);
+                        if q.map(|h| h.0) != Some(p) {
+                            t.lost += 1;
+                        }
+                        let cmd2 = q.and_then(|h| h.1);
+                        if cmd.is_some() && cmd2 != cmd {
+                            t.moved += 1;
+                        }
+                        if row_end(&n) > room + 0.5 {
+                            t.off += 1;
+                        }
+                        if q.map(|h| h.0) == Some(p) {
+                            let n2 = open(pods, m, room, p, x, &n);
+                            if n.pods
+                                .iter()
+                                .zip(&n2.pods)
+                                .any(|(a, b)| (a.x - b.x).abs() > 0.6)
+                            {
+                                t.flips += 1;
+                            }
+                        }
+                    }
+                }
+                x += 4.0;
+            }
+        }
+        t
+    }
+
+    #[test]
+    fn conformance_with_python_model() {
+        // rest counts, tries, moved (from the model's own run; lost, off, flips are 0)
+        let cases: [(f64, bool, bool, [usize; 4], u32, u32); 18] = [
+            (494.0, false, false, [3, 2, 3, 4], 330, 80),
+            (510.0, false, false, [3, 2, 3, 4], 337, 78),
+            (560.0, false, false, [3, 4, 3, 4], 377, 35),
+            (600.0, false, false, [4, 4, 3, 4], 462, 48),
+            (700.0, false, false, [6, 5, 3, 4], 509, 13),
+            (800.0, false, false, [8, 7, 3, 4], 528, 3),
+            (494.0, true, false, [3, 2, 3, 4], 338, 114),
+            (510.0, true, false, [3, 2, 3, 4], 345, 120),
+            (560.0, true, false, [4, 3, 3, 4], 368, 78),
+            (600.0, true, false, [4, 4, 3, 4], 454, 78),
+            (700.0, true, false, [6, 5, 3, 4], 509, 13),
+            (800.0, true, false, [8, 7, 3, 4], 528, 3),
+            (494.0, false, true, [3, 2, 3, 4], 337, 88),
+            (510.0, false, true, [3, 2, 3, 4], 345, 81),
+            (560.0, false, true, [4, 3, 3, 4], 379, 47),
+            (600.0, false, true, [4, 4, 3, 4], 458, 46),
+            (700.0, false, true, [6, 5, 3, 4], 508, 13),
+            (800.0, false, true, [8, 7, 3, 4], 528, 3),
+        ];
+        for (room, spline, scale, rest_counts, tries, moved) in cases {
+            let pods = model(spline, scale);
+            let t = sweep(&pods, &M, room);
+            assert_eq!(
+                t.rest,
+                rest_counts.to_vec(),
+                "rest at {room} spline={spline} scale={scale}"
+            );
+            assert_eq!(
+                t.tries, tries,
+                "tries at {room} spline={spline} scale={scale}"
+            );
+            assert_eq!(
+                t.moved, moved,
+                "moved at {room} spline={spline} scale={scale}"
+            );
+            assert_eq!(
+                (t.lost, t.off, t.flips),
+                (0, 0, 0),
+                "at {room} spline={spline} scale={scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn move_between_pods_at_494_ends_on_the_pod_under_pointer() {
+        for (spline, scale) in [(false, false), (true, false), (false, true)] {
+            let t = sweep(&model(spline, scale), &M, 494.0);
+            assert_eq!((t.lost, t.off), (0, 0));
+        }
+    }
+
+    #[test]
+    fn names_stay_in_view_below_494_and_scaled() {
+        let names_fit =
+            |pods: &[Pod], m: &Measures, room: f64| row_end(&rest(pods, m, 0.0)) <= room;
+        let check = |pods: &[Pod], m: &Measures, room: f64| {
+            let r = rest(pods, m, room);
+            for (state, was) in states(pods, m, room, &r) {
+                let mut x = 0.5_f64;
+                while x < room {
+                    if let Some((p, cmd, _)) = state.under(pods, m, x) {
+                        if Some(p) != was {
+                            let n = open(pods, m, room, p, x, &state);
+                            assert!(row_end(&n) <= room + 0.5, "row ends past {room} at x {x}");
+                            for placed in &n.pods {
+                                assert!(placed.x >= -0.5 && placed.x <= room, "name off at {room}");
+                            }
+                            if let Some(k) = cmd {
+                                let bw = pods[p].buttons[k];
+                                let needs = row_end(&rest(pods, m, 0.0)) + bw;
+                                if needs <= room {
+                                    assert!(
+                                        n.pods[p].shown.contains(&k),
+                                        "command {k} not on open pod {p} at {room}, x {x}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    x += 4.0;
+                }
+            }
+        };
+        let pods = model(false, false);
+        let mut room = 180.0_f64;
+        while room <= 490.0 {
+            assert!(names_fit(&pods, &M, room), "names should fit at {room}");
+            check(&pods, &M, room);
+            room += 10.0;
+        }
+        let scaled = M.scaled(1.5);
+        let big: Vec<Pod> = model(false, false)
+            .into_iter()
+            .map(|p| Pod {
+                buttons: p.buttons.iter().map(|w| w * 1.5).collect(),
+                ..p
+            })
+            .collect();
+        let mut room = 494.0_f64;
+        while room <= 740.0 {
+            assert!(
+                names_fit(&big, &scaled, room),
+                "scaled names should fit at {room}"
+            );
+            check(&big, &scaled, room);
+            room += 10.0;
+        }
+    }
+
+    /// A ribbon under test: its Slide, pods and room. Each call steps the Slide
+    /// once and returns the target row.
+    struct Rig {
+        s: Slide,
+        pods: Vec<Pod>,
+        room: f64,
+        m: Measures,
+    }
+
+    /// Height of the ribbon's middle: where the tests keep the pointer when only x matters.
+    const RIBBON_Y: f64 = 70.0;
+
+    impl Rig {
+        fn new(pods: Vec<Pod>, room: f64) -> Rig {
+            Rig::with(pods, room, M)
+        }
+
+        fn with(pods: Vec<Pod>, room: f64, m: Measures) -> Rig {
+            Rig {
+                s: Slide::default(),
+                pods,
+                room,
+                m,
+            }
+        }
+
+        /// One step at `now` with the pointer at x `pointer` (y on the ribbon's middle) and no button down.
+        fn at(&mut self, now: f64, pointer: Option<f64>) -> &Row {
+            self.step(&Input {
+                now,
+                pointer: pointer.map(|x| (x, RIBBON_Y)),
+                ..Input::default()
+            })
+        }
+
+        /// One step with the whole `Input`.
+        fn step(&mut self, input: &Input) -> &Row {
+            self.s.step(&self.pods, &self.m, self.room, input)
+        }
+
+        fn open_pod(&self) -> Option<usize> {
+            self.s.open_pod()
+        }
+    }
+
+    #[test]
+    fn everything_shows_and_nothing_opens_from_804() {
+        for room in [804.0_f64, 900.0, 1200.0] {
+            let pods = model(true, true);
+            let r0 = rest(&pods, &M, room);
+            assert_eq!(counts(&r0), vec![8, 8, 3, 4], "room {room}");
+            let x = r0.pods[0].x + 29.0;
+            let mut r = Rig::new(pods, room);
+            r.at(0.0, Some(x));
+            r.at(5.0, Some(x));
+            assert_eq!(r.open_pod(), None, "room {room}");
+        }
+    }
+
+    #[test]
+    fn quick_pass_does_not_open() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x0));
+        r.at(0.1, None);
+        r.at(0.5, None);
+        assert_eq!(r.open_pod(), None);
+    }
+
+    #[test]
+    fn rest_opens_after_0_15_seconds() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x0));
+        r.at(0.14, Some(x0));
+        assert_eq!(r.open_pod(), None);
+        assert!((r.s.wake_after(0.14).unwrap() - 0.01).abs() < 1e-9);
+        r.at(0.15, Some(x0));
+        assert_eq!(r.open_pod(), Some(0));
+        assert_eq!(r.s.wake_after(0.2), None);
+    }
+
+    #[test]
+    fn held_button_never_opens_and_rest_starts_on_release() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        for k in 0..11 {
+            let now = k as f64 * 0.1;
+            r.step(&Input {
+                now,
+                pointer: Some((x0, RIBBON_Y)),
+                button_down: true,
+                ..Input::default()
+            });
+        }
+        assert_eq!(r.open_pod(), None);
+        r.at(1.0, Some(x0));
+        assert_eq!(r.open_pod(), None);
+        r.at(1.16, Some(x0));
+        assert_eq!(r.open_pod(), Some(0));
+    }
+
+    #[test]
+    fn leave_and_return_cancels_the_close() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x0));
+        r.at(0.2, Some(x0));
+        assert_eq!(r.open_pod(), Some(0));
+        r.at(1.0, None);
+        r.at(1.2, Some(x0));
+        r.at(1.5, Some(x0));
+        assert_eq!(r.open_pod(), Some(0));
+        r.at(2.0, None);
+        r.at(2.29, None);
+        assert_eq!(r.open_pod(), Some(0));
+        r.at(2.31, None);
+        assert_eq!(r.open_pod(), None);
+    }
+
+    #[test]
+    fn drag_out_closes_on_release() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x0));
+        r.at(0.2, Some(x0));
+        r.step(&Input {
+            now: 1.0,
+            pointer: None,
+            button_down: true,
+            ..Input::default()
+        });
+        r.step(&Input {
+            now: 1.5,
+            pointer: None,
+            button_down: true,
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), Some(0));
+        r.step(&Input {
+            now: 1.6,
+            pointer: None,
+            button_down: false,
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), None);
+    }
+
+    #[test]
+    fn moving_to_a_second_pod_opens_it_after_its_own_rest() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x0));
+        let row = r.at(0.2, Some(x0)).clone();
+        assert_eq!(r.open_pod(), Some(0));
+        let x1 = row.pods[1].x + 5.0;
+        r.at(1.0, Some(x1));
+        r.at(1.1, Some(x1));
+        assert_eq!(r.open_pod(), Some(0));
+        r.at(1.16, Some(x1));
+        assert_eq!(r.open_pod(), Some(1));
+    }
+
+    #[test]
+    fn moving_blocks_opening_until_the_slide_ends() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        let moving = |now| Input {
+            now,
+            pointer: Some((x0, RIBBON_Y)),
+            moving: true,
+            ..Input::default()
+        };
+        r.step(&moving(0.0));
+        r.step(&moving(0.3));
+        assert_eq!(r.open_pod(), None);
+        r.at(0.4, Some(x0));
+        assert_eq!(r.open_pod(), Some(0));
+    }
+
+    #[test]
+    fn explicit_open_holds_without_pointer_until_close() {
+        let pods = model(false, false);
+        let mut r = Rig::new(pods, 494.0);
+        r.step(&Input {
+            now: 0.0,
+            open: Some(1),
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), Some(1));
+        r.at(5.0, None);
+        assert_eq!(r.open_pod(), Some(1));
+        r.step(&Input {
+            now: 5.1,
+            close: true,
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), None);
+    }
+
+    #[test]
+    fn resize_while_open_keeps_the_open_pod_and_its_left_edge() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x0));
+        let before = r.at(0.2, Some(x0)).pods[0].x;
+        r.room = 520.0;
+        let after = r.at(0.25, Some(x0)).pods[0].x;
+        assert_eq!(r.open_pod(), Some(0));
+        assert!((before - after).abs() < 0.01);
+    }
+
+    #[test]
+    fn resting_on_a_shrunk_pod_opens_it_from_each_open_pod() {
+        // Open each pod that hides commands at rest, then rest on each other pod.
+        for a in 0..4 {
+            for b in 0..4 {
+                let pods = model(false, false);
+                let rest_row = rest(&pods, &M, 494.0);
+                if a == b || !rest_row.hides(&pods, a) {
+                    continue;
+                }
+                let x_a = rest_row.pods[a].x + 29.0;
+                let mut r = Rig::new(pods.clone(), 494.0);
+                r.at(0.0, Some(x_a));
+                let open_row = r.at(0.2, Some(x_a)).clone();
+                assert_eq!(r.open_pod(), Some(a));
+                let x_b = open_row.pods[b].x + 5.0;
+                r.at(1.0, Some(x_b));
+                if !open_row.hides(&pods, b) {
+                    r.at(1.5, Some(x_b));
+                    assert_eq!(r.open_pod(), Some(a), "pod {b} hides nothing, from {a}");
+                    continue;
+                }
+                let wake = r.s.wake_after(1.0);
+                assert!(
+                    wake.is_some_and(|w| (w - REST_SECONDS).abs() < 1e-9),
+                    "timer from {a} to {b}: {wake:?}"
+                );
+                let row = r.at(1.16, Some(x_b)).clone();
+                assert_eq!(r.open_pod(), Some(b), "from {a} to {b}");
+                assert_eq!(
+                    row.under(&pods, &M, x_b).map(|h| h.0),
+                    Some(b),
+                    "pointer {x_b} not over pod {b} after {a} to {b}: {:?}",
+                    row.pods.iter().map(|p| (p.x, p.width)).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resting_on_pod_three_shows_its_four_commands() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods.clone(), 494.0);
+        r.at(0.0, Some(x0));
+        let open_row = r.at(0.2, Some(x0)).clone();
+        assert_eq!(open_row.pods[3].shown.len(), 1);
+        let x3 = open_row.pods[3].x + 5.0;
+        r.at(1.0, Some(x3));
+        let row = r.at(1.16, Some(x3)).clone();
+        assert_eq!(r.open_pod(), Some(3));
+        assert_eq!(row.pods[3].shown, vec![0, 1, 2, 3]);
+        assert_eq!(row.under(&pods, &M, x3).map(|h| h.0), Some(3));
+    }
+
+    #[test]
+    fn esc_keeps_the_pod_shut_until_the_pointer_moves_four_points() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x0));
+        r.at(0.2, Some(x0));
+        assert_eq!(r.open_pod(), Some(0));
+        r.step(&Input {
+            now: 0.3,
+            pointer: Some((x0, RIBBON_Y)),
+            close: true,
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), None);
+        r.at(0.5, Some(x0));
+        r.at(1.0, Some(x0));
+        assert_eq!(r.open_pod(), None, "still resting after Esc");
+        r.at(1.2, Some(x0 + 3.0));
+        r.at(1.5, Some(x0 + 3.0));
+        assert_eq!(r.open_pod(), None, "moved 3 points");
+        r.at(1.6, Some(x0 + 4.0));
+        r.at(1.76, Some(x0 + 4.0));
+        assert_eq!(r.open_pod(), Some(0), "moved 4 points, rest counts again");
+    }
+
+    #[test]
+    fn esc_then_leaving_and_returning_reopens_on_rest() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x0));
+        r.at(0.2, Some(x0));
+        r.step(&Input {
+            now: 0.3,
+            pointer: Some((x0, RIBBON_Y)),
+            close: true,
+            ..Input::default()
+        });
+        r.at(0.4, None);
+        r.at(0.5, Some(x0));
+        r.at(0.66, Some(x0));
+        assert_eq!(r.open_pod(), Some(0));
+    }
+
+    #[test]
+    fn wake_after_counts_only_timers_that_change_the_layout() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        // A held pod has no leave timer.
+        let mut r = Rig::new(pods.clone(), 494.0);
+        r.step(&Input {
+            now: 0.0,
+            open: Some(0),
+            ..Input::default()
+        });
+        assert_eq!(r.s.wake_after(0.0), None);
+        // Esc with the pointer still on the ribbon: no rest timer.
+        let mut r = Rig::new(pods.clone(), 494.0);
+        r.at(0.0, Some(x0));
+        r.at(0.2, Some(x0));
+        r.step(&Input {
+            now: 0.3,
+            pointer: Some((x0, RIBBON_Y)),
+            close: true,
+            ..Input::default()
+        });
+        assert_eq!(r.s.wake_after(0.3), None);
+        // Keyboard open with the pointer lying still over pod 0: no rest timer.
+        let mut r = Rig::new(pods.clone(), 494.0);
+        r.step(&Input {
+            now: 0.0,
+            pointer: Some((x0, RIBBON_Y)),
+            open: Some(1),
+            ..Input::default()
+        });
+        assert_eq!(r.s.wake_after(0.0), None);
+        // Moving: no rest timer either.
+        let mut r = Rig::new(pods, 494.0);
+        r.step(&Input {
+            now: 0.0,
+            pointer: Some((x0, RIBBON_Y)),
+            moving: true,
+            ..Input::default()
+        });
+        assert_eq!(r.s.wake_after(0.0), None);
+    }
+
+    #[test]
+    fn explicit_open_holds_against_rest_and_leave() {
+        let pods = model(false, false);
+        let x_other = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.step(&Input {
+            now: 0.0,
+            pointer: Some((x_other, RIBBON_Y)),
+            open: Some(1),
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), Some(1));
+        r.at(0.2, Some(x_other));
+        r.at(1.0, Some(x_other + 4.0));
+        r.at(1.5, Some(x_other + 4.0));
+        assert_eq!(r.open_pod(), Some(1), "a held pod ignores resting on pod 0");
+        r.at(2.0, None);
+        r.at(5.0, None);
+        assert_eq!(r.open_pod(), Some(1), "a held pod does not close on leave");
+        r.step(&Input {
+            now: 5.1,
+            close: true,
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), None);
+    }
+
+    #[test]
+    fn explicit_click_on_a_name_holds_after_the_pointer_leaves() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.step(&Input {
+            now: 0.0,
+            pointer: Some((x0, RIBBON_Y)),
+            open: Some(0),
+            ..Input::default()
+        });
+        r.at(1.0, None);
+        r.at(5.0, None);
+        assert_eq!(r.open_pod(), Some(0));
+    }
+
+    #[test]
+    fn explicit_open_replaces_a_held_pod_and_close_ends_it() {
+        let pods = model(false, false);
+        let mut r = Rig::new(pods, 494.0);
+        r.step(&Input {
+            now: 0.0,
+            open: Some(1),
+            ..Input::default()
+        });
+        r.step(&Input {
+            now: 1.0,
+            open: Some(2),
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), Some(2));
+        r.step(&Input {
+            now: 2.0,
+            close: true,
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), None);
+    }
+
+    #[test]
+    fn quiet_blocks_rest_opens_but_not_explicit_opens() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        for now in [0.0, 1.0] {
+            r.step(&Input {
+                now,
+                pointer: Some((x0, RIBBON_Y)),
+                quiet: true,
+                ..Input::default()
+            });
+        }
+        assert_eq!(r.open_pod(), None, "quiet: resting does not open");
+        r.step(&Input {
+            now: 1.1,
+            open: Some(1),
+            quiet: true,
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), Some(1));
+    }
+
+    #[test]
+    fn a_pod_opened_before_quiet_closes_by_the_leave_rule() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.at(0.0, Some(x0));
+        r.at(0.2, Some(x0));
+        assert_eq!(r.open_pod(), Some(0));
+        r.step(&Input {
+            now: 1.0,
+            quiet: true,
+            ..Input::default()
+        });
+        r.step(&Input {
+            now: 1.29,
+            quiet: true,
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), Some(0));
+        r.step(&Input {
+            now: 1.31,
+            quiet: true,
+            ..Input::default()
+        });
+        assert_eq!(r.open_pod(), None);
+    }
+
+    #[test]
+    fn leaving_quiet_starts_the_rest_over() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.step(&Input {
+            now: 1.0,
+            pointer: Some((x0, RIBBON_Y)),
+            quiet: true,
+            ..Input::default()
+        });
+        r.at(1.1, Some(x0));
+        r.at(1.2, Some(x0));
+        assert_eq!(r.open_pod(), None, "the rest counts from 1.1, not 1.0");
+        r.at(1.26, Some(x0));
+        assert_eq!(r.open_pod(), Some(0));
+    }
+
+    #[test]
+    fn a_click_on_a_command_holds_off_rest_opens_until_the_pointer_leaves_its_pod() {
+        let pods = model(false, false);
+        let rest_row = rest(&pods, &M, 494.0);
+        let x0 = rest_row.pods[0].x + 29.0;
+        let x1 = rest_row.pods[1].x + 5.0;
+        let mut r = Rig::new(pods, 494.0);
+        r.step(&Input {
+            now: 0.0,
+            pointer: Some((x0, RIBBON_Y)),
+            clicked: true,
+            ..Input::default()
+        });
+        r.at(0.5, Some(x0));
+        assert_eq!(
+            r.open_pod(),
+            None,
+            "a click holds off the rest on its own pod"
+        );
+        r.at(0.6, Some(x1));
+        r.at(0.76, Some(x1));
+        assert_eq!(r.open_pod(), Some(1));
+    }
+
+    #[test]
+    fn a_click_survives_a_pod_change_until_the_pointer_moves_four_points() {
+        let pods = model(false, false);
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 29.0;
+        let mut renamed = pods.clone();
+        let mut r = Rig::new(pods, 494.0);
+        r.step(&Input {
+            now: 0.0,
+            pointer: Some((x0, RIBBON_Y)),
+            clicked: true,
+            ..Input::default()
+        });
+        renamed[3].id = "edit2";
+        r.pods = renamed;
+        r.at(0.1, Some(x0));
+        r.at(0.5, Some(x0));
+        assert_eq!(
+            r.open_pod(),
+            None,
+            "pods changed under a click: no rest yet"
+        );
+        r.at(0.6, Some(x0 + 2.0));
+        r.at(0.8, Some(x0 + 2.0));
+        assert_eq!(r.open_pod(), None, "moved only 2 points");
+        r.at(0.9, Some(x0 + 4.0));
+        r.at(1.06, Some(x0 + 4.0));
+        assert_eq!(r.open_pod(), Some(0));
+    }
+
+    #[test]
+    fn changed_ids_close_a_held_pod_but_new_widths_keep_it() {
+        let pods = model(false, false);
+        let mut r = Rig::new(pods, 494.0);
+        r.step(&Input {
+            now: 0.0,
+            open: Some(1),
+            ..Input::default()
+        });
+        r.room = 520.0;
+        r.at(0.6, None);
+        assert_eq!(r.open_pod(), Some(1), "same ids: the open pod stays open");
+        r.pods[0].id = "renamed";
+        let row = r.at(0.7, None).clone();
+        assert_eq!(r.open_pod(), None);
+        assert_eq!(row, rest(&r.pods, &M, 520.0));
+    }
+
+    #[test]
+    fn a_pointer_crossing_the_row_steadily_opens_nothing() {
+        for speed in [60.0_f64, 100.0, 200.0] {
+            let mut r = Rig::new(model(false, false), 494.0);
+            let mut t = 0.0_f64;
+            while speed * t < 494.0 {
+                r.at(t, Some(speed * t));
+                assert_eq!(r.open_pod(), None, "speed {speed} at x {}", speed * t);
+                t += 0.008;
+            }
+        }
+    }
+
+    #[test]
+    fn armed_hidden_command_takes_the_last_place() {
+        let pods = model(true, false);
+        let r = rest(&pods, &M, 494.0);
+        assert_eq!(r.pods[0].shown, vec![0, 1, 4]);
+    }
+
+    #[test]
+    fn no_panic_at_edge_sizes() {
+        let pods = model(true, true);
+        for room in [0.0_f64, 1.0, 40.0, 180.0] {
+            let r = rest(&pods, &M, room);
+            assert_eq!(r.pods.len(), 4);
+            let mut s = Slide::default();
+            s.step(
+                &pods,
+                &M,
+                room,
+                &Input {
+                    now: 0.0,
+                    pointer: Some((30.0, RIBBON_Y)),
+                    ..Input::default()
+                },
+            );
+            s.step(
+                &pods,
+                &M,
+                room,
+                &Input {
+                    now: 1.0,
+                    pointer: Some((30.0, RIBBON_Y)),
+                    open: Some(0),
+                    ..Input::default()
+                },
+            );
+            s.step(
+                &pods,
+                &M,
+                room,
+                &Input {
+                    now: 2.0,
+                    close: true,
+                    ..Input::default()
+                },
+            );
+            open(&pods, &M, room, 0, 10.0, &r);
+        }
+        let none: Vec<Pod> = Vec::new();
+        assert!(rest(&none, &M, 100.0).pods.is_empty());
+        let mut s = Slide::default();
+        s.step(
+            &none,
+            &M,
+            100.0,
+            &Input {
+                now: 1.0,
+                pointer: Some((3.0, RIBBON_Y)),
+                open: Some(2),
+                ..Input::default()
+            },
+        );
+        assert_eq!(s.open_pod(), None);
+        let bare = vec![Pod {
+            buttons: vec![],
+            armed: None,
+            keep: 2,
+            fill: 0,
+            whole: false,
+            id: "bare",
+        }];
+        for room in [0.0_f64, 100.0] {
+            let r = rest(&bare, &M, room);
+            assert!(!r.hides(&bare, 0));
+            open(&bare, &M, room, 0, 5.0, &r);
+        }
+        let one = vec![Pod {
+            buttons: vec![24.0, 24.0],
+            armed: Some(1),
+            keep: usize::MAX,
+            fill: 1,
+            whole: false,
+            id: "one",
+        }];
+        for room in [0.0_f64, 30.0, 200.0] {
+            let r = rest(&one, &M, room);
+            open(&one, &M, room, 0, 30.0, &r);
+            assert!(row_end(&rest(&one, &M, 0.0)) >= 0.0);
+        }
+    }
+
+    /// Xorshift64 with a fixed seed, so the random walk repeats exactly.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        /// Uniform in [0, 1).
+        fn unit(&mut self) -> f64 {
+            (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        fn between(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * self.unit()
+        }
+
+        fn chance(&mut self, p: f64) -> bool {
+            self.unit() < p
+        }
+
+        fn index(&mut self, n: usize) -> usize {
+            (self.next_u64() % n as u64) as usize
+        }
+    }
+
+    /// A pointer somewhere in the row, on the ribbon.
+    fn random_point(rng: &mut Rng, room: f64) -> (f64, f64) {
+        (rng.between(0.0, room), rng.between(40.0, 100.0))
+    }
+
+    #[test]
+    fn random_walk_keeps_the_invariants() {
+        const IDS: [&str; 5] = ["create", "modify", "symbol", "edit", "alt"];
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut rig = Rig::new(model(false, false), 494.0);
+        let mut seen_ids: Vec<&'static str> = rig.pods.iter().map(|p| p.id).collect();
+        let mut now = 0.0_f64;
+        let mut pointer: Option<(f64, f64)> = None;
+        let mut button_down = false;
+        let mut moving = false;
+        let mut quiet = false;
+        let mut opened = 0_u32;
+        let mut held_ends = 0_u32;
+        for step_no in 0..20_000 {
+            now += rng.between(0.005, 0.2);
+            pointer = match pointer {
+                None if rng.chance(0.15) => Some(random_point(&mut rng, rig.room)),
+                None => None,
+                Some(_) if rng.chance(0.03) => None,
+                Some(_) if rng.chance(0.1) => Some(random_point(&mut rng, rig.room)),
+                Some((x, y)) => Some((
+                    x + rng.between(-3.0, 3.0),
+                    (y + rng.between(-3.0, 3.0)).clamp(40.0, 100.0),
+                )),
+            };
+            if rng.chance(0.05) {
+                button_down = !button_down;
+            }
+            if rng.chance(0.08) {
+                moving = !moving;
+            }
+            if rng.chance(0.03) {
+                quiet = !quiet;
+            }
+            if rng.chance(0.04) {
+                rig.room = rng.between(300.0, 900.0);
+            }
+            if rng.chance(0.02) {
+                // Equal fills (0 for two pods) and unequal ones alike.
+                let i = rng.index(4);
+                rig.pods[i].fill = rng.index(3) as u32;
+            }
+            if rng.chance(0.01) {
+                // The Symbol pod (index 2) toggles between a whole pod and a shrinking one.
+                rig.pods[2].whole = !rig.pods[2].whole;
+            }
+            if rng.chance(0.02) {
+                let i = rng.index(rig.pods.len());
+                let n = rig.pods[i].buttons.len();
+                rig.pods[i].armed = if rng.chance(0.5) {
+                    None
+                } else {
+                    Some(rng.index(n))
+                };
+            }
+            if rng.chance(0.01) {
+                let i = rng.index(rig.pods.len());
+                rig.pods[i].id = IDS[rng.index(IDS.len())];
+            }
+            let ids_changed = rig.pods.iter().map(|p| p.id).collect::<Vec<_>>() != seen_ids;
+            let was_held = rig.s.held;
+            let prev_open = rig.open_pod();
+            let mut input = Input {
+                now,
+                pointer,
+                button_down,
+                moving,
+                quiet,
+                clicked: rng.chance(0.03),
+                ..Input::default()
+            };
+            if rng.chance(0.03) {
+                input.open = Some(rng.index(rig.pods.len() + 1));
+            }
+            if rng.chance(0.03) {
+                input.close = true;
+            }
+            let row = rig.step(&input).clone();
+            seen_ids = rig.pods.iter().map(|p| p.id).collect();
+            let open = rig.open_pod();
+            if open.is_some() && open != prev_open {
+                opened += 1;
+            }
+            if was_held && open != prev_open {
+                let all_fit = rest(&rig.pods, &M, rig.room)
+                    .pods
+                    .iter()
+                    .zip(&rig.pods)
+                    .all(|(p, pod)| p.shown.len() == pod.buttons.len());
+                let explained = input.close
+                    || input.open.is_some_and(|p| p < rig.pods.len())
+                    || ids_changed
+                    || all_fit;
+                assert!(
+                    explained,
+                    "step {step_no}: held pod {prev_open:?} ended with no cause"
+                );
+                held_ends += 1;
+            }
+            assert!(
+                open.is_none_or(|p| p < rig.pods.len()),
+                "step {step_no}: open pod {open:?}"
+            );
+            assert!(
+                open.is_some() || !rig.s.held,
+                "step {step_no}: held but closed"
+            );
+            let end = row_end(&row);
+            assert!(
+                end <= rig.room + 0.5,
+                "step {step_no}: row ends at {end} in room {}",
+                rig.room
+            );
+            for placed in &row.pods {
+                assert!(
+                    placed.x >= 0.0 && placed.x <= rig.room,
+                    "step {step_no}: name strip at {} in room {}",
+                    placed.x,
+                    rig.room
+                );
+            }
+            if open.is_none() {
+                assert_eq!(
+                    row,
+                    rest(&rig.pods, &M, rig.room),
+                    "step {step_no}: closed row is not the rest layout"
+                );
+            }
+        }
+        assert!(
+            opened > 100,
+            "the walk should open pods often, got {opened}"
+        );
+        assert!(
+            held_ends > 20,
+            "held pods should end often, got {held_ends}"
+        );
+    }
+
+    /// The main ribbon's pods (model `2026-12-12_main-ribbon-sim.py`): widths, keep, fill, whole.
+    fn m2_pod(name: &'static str) -> Pod {
+        let (buttons, keep, fill, whole): (Vec<f64>, usize, u32, bool) = match name {
+            "FILE" => (vec![29.8, 30.0, 30.0, 30.0, 30.0, 30.0, 29.8], 3, 7, false),
+            "CREATE" => (
+                vec![30.2, 30.0, 30.4, 30.8, 32.4, 34.0, 34.0, 32.0, 30.3],
+                4,
+                0,
+                false,
+            ),
+            "MODIFY" => (
+                vec![
+                    29.7, 30.0, 34.2, 38.5, 34.2, 30.0, 30.0, 30.0, 30.0, 37.3, 44.6, 37.2, 30.0,
+                    30.0, 30.0, 30.6, 32.0,
+                ],
+                4,
+                2,
+                false,
+            ),
+            "ANNOTATE" => (
+                vec![29.8, 32.9, 40.3, 44.6, 42.1, 37.2, 38.6, 49.0],
+                3,
+                5,
+                false,
+            ),
+            "TRANSFORM" => (
+                vec![29.8, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.6, 31.6],
+                4,
+                1,
+                false,
+            ),
+            "CATEGORY" => (vec![90.0, 53.2], 2, 99, true),
+            "MODIFY2" => (
+                vec![34.4, 38.5, 34.2, 30.0, 30.8, 31.7, 34.9, 38.1, 33.8],
+                4,
+                3,
+                false,
+            ),
+            "GROUPS" => (vec![31.3, 32.2, 35.7, 39.2, 34.4], 2, 8, false),
+            "ARRAY" => (vec![30.2, 29.8], 2, 10, false),
+            "D.ORDER" => (vec![31.8, 33.6, 34.9, 32.6], 2, 9, false),
+            "EDIT" => (vec![30.1, 30.0, 30.0, 30.0, 29.9, 130.0], 2, 4, false),
+            "VIEW" => (vec![30.8, 32.0, 32.5, 31.1, 31.0, 31.9, 30.8], 2, 6, false),
+            other => panic!("no main-ribbon pod {other}"),
+        };
+        Pod {
+            buttons,
+            armed: None,
+            keep,
+            fill,
+            whole,
+            id: name,
+        }
+    }
+
+    /// The main ribbon's measures: gaps 8, 8, 8 (it never tightens).
+    const M2: Measures = Measures {
+        lead: 24.0,
+        tail: 8.0,
+        cue: 10.0,
+        bare: 28.0,
+        gaps: [8.0, 8.0, 8.0],
+    };
+
+    const IDLE: [&str; 6] = ["FILE", "CREATE", "MODIFY", "ANNOTATE", "EDIT", "VIEW"];
+    const SEL: [&str; 8] = [
+        "TRANSFORM",
+        "CATEGORY",
+        "MODIFY2",
+        "GROUPS",
+        "ARRAY",
+        "D.ORDER",
+        "EDIT",
+        "VIEW",
+    ];
+    const LINE: [&str; 4] = ["CREATE", "CATEGORY", "EDIT", "VIEW"];
+
+    /// Port of the model's `crossing()`: a pointer reaching a menu from the drawing,
+    /// with the ribbon between y 40 and 100 and the idle pods in a 1400 window.
+    /// Returns the number of reaches in which a pod opened.
+    fn crossing_opens() -> (u32, u32) {
+        let pods: Vec<Pod> = IDLE.iter().map(|n| m2_pod(*n)).collect();
+        let room = 1400.0 - 15.0;
+        let (top, bottom, dt) = (40.0, 100.0, 0.004);
+        let (mut reaches, mut opened) = (0, 0);
+        for slow in [1.0_f64, 1.5, 2.0, 3.0] {
+            for dy in (120..700).step_by(40) {
+                for dx in (-600..=600).step_by(100) {
+                    reaches += 1;
+                    let (dx, dy) = (dx as f64, dy as f64);
+                    let d = dx.hypot(dy - 16.0);
+                    let total = slow * (0.1 + 0.15 * (d / 20.0 + 1.0).log2());
+                    let mut r = Rig::with(pods.clone(), room, M2);
+                    let mut any = false;
+                    let mut t = 0.0_f64;
+                    while t <= total {
+                        let u = t / total;
+                        let s = 10.0 * u.powi(3) - 15.0 * u.powi(4) + 6.0 * u.powi(5);
+                        // Centred in the room: the path spans -600..600 around room / 2.
+                        let x = dx * (1.0 - s) + room / 2.0;
+                        let y = dy + (16.0 - dy) * s;
+                        let pointer = (top <= y && y <= bottom).then_some((x, y));
+                        r.step(&Input {
+                            now: t,
+                            pointer,
+                            ..Input::default()
+                        });
+                        any |= r.open_pod().is_some();
+                        t += dt;
+                    }
+                    opened += u32::from(any);
+                }
+            }
+        }
+        (reaches, opened)
+    }
+
+    #[test]
+    fn a_pointer_crossing_the_ribbon_opens_nothing() {
+        let (reaches, opened) = crossing_opens();
+        assert_eq!(reaches, 780);
+        assert_eq!(opened, 0, "pods opened in {opened} of {reaches} crossings");
+    }
+
+    #[test]
+    fn a_pointer_that_stops_on_the_ribbon_opens_a_pod() {
+        // Straight up through the ribbon's middle, 0.1 s each way. With `stop`,
+        // it holds still at y 70 for 0.2 s on the way.
+        let room = 1400.0 - 15.0;
+        let x = room / 2.0;
+        let run = |stop: bool| -> bool {
+            let mut r = Rig::with(IDLE.iter().map(|n| m2_pod(*n)).collect(), room, M2);
+            let hold = if stop { 0.2 } else { 0.0 };
+            let end = 0.1 + hold + 0.1;
+            let mut any = false;
+            let mut t = 0.0_f64;
+            while t <= end {
+                let y = if t < 0.1 {
+                    130.0 + (70.0 - 130.0) * t / 0.1
+                } else if t < 0.1 + hold {
+                    70.0
+                } else {
+                    70.0 + (16.0 - 70.0) * (t - 0.1 - hold) / 0.1
+                };
+                let pointer = (40.0..=100.0).contains(&y).then_some((x, y));
+                r.step(&Input {
+                    now: t,
+                    pointer,
+                    ..Input::default()
+                });
+                any |= r.open_pod().is_some();
+                t += 0.004;
+            }
+            any
+        };
+        assert!(!run(false), "moving without a stop must open nothing");
+        assert!(run(true), "a 0.2 s stop on the ribbon must open a pod");
+    }
+
+    #[test]
+    fn a_click_holds_when_a_different_pod_lands_under_the_pointer_after_the_ids_change() {
+        let pods = model(false, false);
+        // Over create's first command at rest, and still on create (index 1) once a spacer lands in front of it.
+        let x0 = rest(&pods, &M, 494.0).pods[0].x + 45.0;
+        let mut r = Rig::new(pods.clone(), 494.0);
+        r.step(&Input {
+            now: 0.0,
+            pointer: Some((x0, RIBBON_Y)),
+            clicked: true,
+            ..Input::default()
+        });
+        let spacer = Pod {
+            buttons: vec![],
+            armed: None,
+            keep: 2,
+            fill: 0,
+            whole: false,
+            id: "spacer",
+        };
+        let mut renamed = vec![spacer];
+        renamed.extend(pods);
+        r.pods = renamed;
+        let row = r.at(0.1, Some(x0)).clone();
+        assert_eq!(
+            row.under(&r.pods, &M, x0).map(|h| h.0),
+            Some(1),
+            "the pointer now lands on another index"
+        );
+        assert!(row.hides(&r.pods, 1), "create must hide a command");
+        assert_eq!(r.open_pod(), None);
+        r.at(0.5, Some(x0));
+        assert_eq!(
+            r.open_pod(),
+            None,
+            "the click still holds off the rest on the pod now under the pointer"
+        );
+        r.at(0.6, Some(x0 + 2.0));
+        r.at(0.8, Some(x0 + 2.0));
+        assert_eq!(r.open_pod(), None, "moved only 2 points");
+        r.at(0.9, Some(x0 + 4.0));
+        r.at(1.06, Some(x0 + 4.0));
+        assert_eq!(
+            r.open_pod(),
+            Some(1),
+            "moved 4 points: the rest counts again"
+        );
+    }
+
+    #[test]
+    fn narrowest_is_the_row_with_every_pod_at_none() {
+        let pods = model(false, false);
+        let row_end_at_none = row_end(&rest(&pods, &M, 0.0));
+        assert!((narrowest(&pods, &M) - row_end_at_none).abs() < 1e-9);
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct M2Tally {
+        shown: Vec<usize>,
+        tries: u32,
+        wrong_pod: u32,
+        cut_off: u32,
+        moved: u32,
+    }
+
+    /// Port of the model's `check` for the main ribbon: rest, then from rest and from
+    /// each pod that hides something, the pointer at every sixth point from 2.
+    fn m2_check(window: f64, names: &[&'static str]) -> M2Tally {
+        let pods: Vec<Pod> = names.iter().map(|n| m2_pod(*n)).collect();
+        let room = window - 15.0;
+        let r = rest(&pods, &M2, room);
+        let mut t = M2Tally {
+            shown: counts(&r),
+            tries: 0,
+            wrong_pod: 0,
+            cut_off: 0,
+            moved: 0,
+        };
+        let mut states = vec![(r.clone(), None)];
+        for p in 0..pods.len() {
+            if r.hides(&pods, p) {
+                let a = r.pods[p].x;
+                states.push((open(&pods, &M2, room, p, a + 30.0, &r), Some(p)));
+            }
+        }
+        for (state, was) in &states {
+            for x in (2..(room as i64)).step_by(6) {
+                let x = x as f64;
+                let Some((p, cmd, _)) = state.under(&pods, &M2, x) else {
+                    continue;
+                };
+                if Some(p) == *was || state.pods[p].shown.len() == pods[p].buttons.len() {
+                    continue;
+                }
+                let n = open(&pods, &M2, room, p, x, state);
+                t.tries += 1;
+                let q = n.under(&pods, &M2, x);
+                t.wrong_pod += u32::from(q.map(|h| h.0) != Some(p));
+                t.cut_off += u32::from(row_end(&n) > room + 0.5);
+                let cmd2 = q.and_then(|h| h.1);
+                t.moved += u32::from(cmd.is_some() && cmd2 != cmd);
+            }
+        }
+        t
+    }
+
+    #[test]
+    fn main_ribbon_matches_the_model_check() {
+        // (window, pods, per-pod shown, tries, wrong_pod, moved) from the model's run; cut_off is 0 throughout.
+        let cases: Vec<(f64, &[&'static str], Vec<usize>, u32, u32, u32)> = vec![
+            (2560.0, &IDLE, vec![7, 9, 17, 8, 6, 7], 0, 0, 0),
+            (2560.0, &SEL, vec![9, 2, 9, 5, 2, 4, 6, 7], 0, 0, 0),
+            (2560.0, &LINE, vec![9, 2, 6, 7], 0, 0, 0),
+            (1900.0, &IDLE, vec![3, 9, 17, 4, 5, 3], 724, 0, 77),
+            (1900.0, &SEL, vec![9, 2, 9, 2, 2, 2, 6, 4], 384, 0, 105),
+            (1900.0, &LINE, vec![9, 2, 6, 7], 0, 0, 0),
+            (1400.0, &IDLE, vec![3, 9, 9, 3, 3, 2], 916, 0, 255),
+            (1400.0, &SEL, vec![9, 2, 4, 2, 2, 2, 2, 2], 596, 0, 94),
+            (1400.0, &LINE, vec![9, 2, 6, 7], 0, 0, 0),
+            (1024.0, &IDLE, vec![3, 5, 4, 3, 2, 2], 697, 8, 254),
+            (1024.0, &SEL, vec![7, 2, 1, 1, 2, 1, 1, 1], 525, 30, 104),
+            (1024.0, &LINE, vec![9, 2, 5, 4], 223, 0, 34),
+        ];
+        for (window, names, shown, tries, wrong_pod, moved) in cases {
+            let got = m2_check(window, names);
+            assert_eq!(
+                got,
+                M2Tally {
+                    shown,
+                    tries,
+                    wrong_pod,
+                    cut_off: 0,
+                    moved,
+                },
+                "window {window} pods {names:?}"
+            );
+        }
+    }
+}
