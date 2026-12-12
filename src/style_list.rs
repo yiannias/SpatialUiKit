@@ -21,7 +21,7 @@
 //! the open editor, and F2 belongs to the one list the user is working in.
 
 use crate::sketch::{
-    button_row, palette, style_list_thumbnail_cell, style_list_thumbnail_layout, truncate_middle,
+    palette, style_list_thumbnail_cell, style_list_thumbnail_layout, truncate_middle,
     StyleListMode, StyleListResponse, StyleListRow, ThumbnailPaint,
 };
 use crate::sketch::{colors, ButtonKind, SketchFrame};
@@ -1298,7 +1298,7 @@ pub fn footer_buttons(
     rect: Rect,
     enabled: [bool; 4],
 ) -> Option<FooterButton> {
-    button_row(
+    crate::sketch::footer_row(
         ui,
         sk,
         rect,
@@ -1327,7 +1327,9 @@ pub fn footer_buttons(
 /// button of the footer's 120 x 34 size, drawn as the manager windows draw
 /// Close (SDB `manager_chrome::footer_bar`), so the two match.
 pub fn close_button(ui: &mut egui::Ui) -> egui::Response {
-    ui.add(egui::Button::new("Close").min_size(Vec2::new(120.0, 34.0)))
+    let response = ui.add(egui::Button::new("Close").min_size(Vec2::new(120.0, 34.0)));
+    crate::sketch::footer_frame(ui, response.rect);
+    response
 }
 
 /// The label of the button that makes a copy of a list entry in the New / Edit /

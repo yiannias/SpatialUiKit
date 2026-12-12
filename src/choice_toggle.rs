@@ -337,6 +337,14 @@ fn show<T: PartialEq + Clone>(
             );
         }
     }
+    // One frame around the whole control, the number field's 1 point line,
+    // drawn last (Chris, 2026-12-12).
+    ui.painter().rect_stroke(
+        track,
+        CornerRadius::same(5),
+        Stroke::new(1.0, crate::sketch::colors(ui).field_border),
+        StrokeKind::Inside,
+    );
     if let Some(value) = chosen {
         if *current != value {
             *current = value;

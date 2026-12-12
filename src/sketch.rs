@@ -760,6 +760,46 @@ pub fn button_row(
     clicked
 }
 
+/// A footer row (`button_row`) whose buttons each take the thicker 2 point
+/// frame (Chris, 2026-12-12), drawn last inside each button's rectangle.
+pub fn footer_row(
+    ui: &mut egui::Ui,
+    sk: &SketchFrame,
+    rect: Rect,
+    gap: f32,
+    labels: &[&str],
+    kinds: &[ButtonKind],
+    enabled: &[bool],
+) -> Option<usize> {
+    let n = labels.len() as f32;
+    let gap = sk.len(gap);
+    let w = (rect.width() - gap * (n - 1.0)) / n;
+    let mut clicked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let r = Rect::from_min_size(
+            Pos2::new(rect.left() + (w + gap) * i as f32, rect.top()),
+            Vec2::new(w, rect.height()),
+        );
+        let kind = kinds.get(i).copied().unwrap_or(ButtonKind::Normal);
+        let on = enabled.get(i).copied().unwrap_or(true);
+        if sketch_button(ui, sk, r, label, kind, on).clicked() {
+            clicked = Some(i);
+        }
+        footer_frame(ui, r);
+    }
+    clicked
+}
+
+/// The thicker frame a footer button wears: 2 points, radius 6, inside `rect`.
+pub fn footer_frame(ui: &egui::Ui, rect: Rect) {
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(2.0, colors(ui).field_border),
+        StrokeKind::Inside,
+    );
+}
+
 /// The literal `=` or `+` between composition tiles, centered in `rect`.
 pub fn composition_operator(ui: &egui::Ui, sk: &SketchFrame, rect: Rect, op: &str) {
     ui.painter().text(
