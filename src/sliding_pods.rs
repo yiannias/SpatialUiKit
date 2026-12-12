@@ -814,6 +814,8 @@ impl Slide {
 
 /// Seconds a command or the cue takes to fade in or out.
 pub const FADE_SECS: f64 = 0.12;
+/// Seconds a new pod's content takes to fade in.
+pub const CONTENT_FADE_SECS: f64 = 0.22;
 /// Points an edge or a staying command may be from its target and still count as settled.
 const SETTLED: f64 = 0.5;
 
@@ -827,6 +829,17 @@ pub struct Frame {
     pub pods: Vec<FramePod>,
     /// True while any pod edge or staying command is more than `SETTLED` from its target.
     pub moving: bool,
+    /// Pods that left the row and are shrinking away. Empty from [`Motion::follow`].
+    pub leaving: Vec<LeavingPod>,
+}
+
+/// A pod that left the row and is shrinking to nothing where it stands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeavingPod {
+    pub id: &'static str,
+    /// Left edge, held where the pod was when it left.
+    pub x: f64,
+    pub width: f64,
 }
 
 /// One pod's place in a frame.
@@ -837,8 +850,19 @@ pub struct FramePod {
     pub width: f64,
     /// Opacity of the side arrow, 0..1.
     pub cue: f32,
+    /// Opacity of the pod's content, 0..1. Fades in for a new pod.
+    pub content: f32,
     /// Commands drawn now, staying, appearing, or leaving.
     pub commands: Vec<FrameCommand>,
+}
+
+/// Which earlier pod a new pod takes over from, and how a leaving pod shrinks.
+#[derive(Clone, Copy, Debug)]
+pub struct Swap<'a> {
+    /// Each pair is (new pod id, old pod id it replaces).
+    pub morphs: &'a [(&'static str, &'static str)],
+    /// Spring that shrinks a leaving pod's width to nothing.
+    pub exit: Spring,
 }
 
 /// One command's place in a frame.
@@ -904,7 +928,28 @@ struct TrackedPod {
     x: SpringTween,
     width: SpringTween,
     cue: Fade,
+    /// When the content fade-in began, if one is running or was started.
+    content: Option<f64>,
     commands: Vec<TrackedCommand>,
+}
+
+#[derive(Clone, Debug)]
+struct TrackedLeaving {
+    id: &'static str,
+    x: SpringTween,
+    width: SpringTween,
+}
+
+/// Content opacity for a fade-in that began at `start` (None: fully shown).
+fn content_at(start: Option<f64>, now: f64) -> f32 {
+    match start {
+        None => 1.0,
+        Some(s) => ((now - s) / CONTENT_FADE_SECS).clamp(0.0, 1.0) as f32,
+    }
+}
+
+fn content_fading(start: Option<f64>, now: f64) -> bool {
+    start.is_some_and(|s| now - s < CONTENT_FADE_SECS)
 }
 
 /// Carries each pod and command from frame to frame, following the target
@@ -912,6 +957,7 @@ struct TrackedPod {
 #[derive(Clone, Debug, Default)]
 pub struct Motion {
     pods: Vec<TrackedPod>,
+    leaving: Vec<TrackedLeaving>,
     started: bool,
     moving: bool,
 }
@@ -937,6 +983,7 @@ fn settled_pod(now: f64, pods: &[Pod], m: &Measures, target: &Row, i: usize) -> 
         x: SpringTween::new(placed.x as f32),
         width: SpringTween::new(placed.width as f32),
         cue: Fade::steady(cue_for(&pods[i], placed), now),
+        content: None,
         commands: placed
             .shown
             .iter()
@@ -966,43 +1013,153 @@ impl Motion {
     ) -> Frame {
         let shares = pods.iter().any(|p| self.pods.iter().any(|t| t.id == p.id));
         if reduce || !self.started || !shares {
-            self.pods = (0..pods.len())
-                .map(|i| settled_pod(now, pods, m, target, i))
-                .collect();
-            self.started = true;
-            self.moving = false;
+            self.jump(now, pods, m, target);
         } else {
-            let mut old = std::mem::take(&mut self.pods);
-            let mut next = Vec::with_capacity(pods.len());
-            for (i, pod) in pods.iter().enumerate() {
-                let matched = old.iter().position(|t| t.id == pod.id);
-                let tracked = match matched {
-                    Some(k) => {
-                        let t = old.swap_remove(k);
-                        follow_pod(t, now, pods, m, target, i, spring)
-                    }
-                    None => settled_pod(now, pods, m, target, i),
-                };
-                next.push(tracked);
-            }
-            self.pods = next;
-            // A spring can cross its target at speed, so a pod is also moving while fast.
-            let fast = |v: f32| v.abs() > SWING_SPEED;
-            self.moving = self.pods.iter().any(|t| {
-                let edge_off = (t.x.value(now) - t.x.target()).abs() > SETTLED as f32
-                    || ((t.x.value(now) + t.width.value(now)) - (t.x.target() + t.width.target()))
-                        .abs()
-                        > SETTLED as f32;
-                edge_off
-                    || fast(t.x.velocity(now))
-                    || fast(t.width.velocity(now))
-                    || t.commands.iter().any(|c| {
-                        !c.leaving
-                            && ((c.x.value(now) - c.x.target()).abs() > SETTLED as f32
-                                || fast(c.x.velocity(now)))
-                    })
-            });
+            self.advance(now, pods, m, target, spring, None);
         }
+        self.frame(now)
+    }
+
+    /// Like [`Motion::follow`], but a new pod can take over from a pod named in
+    /// `swap`, and a pod that goes away shrinks instead of vanishing. A change
+    /// with no pod in common animates; it does not jump.
+    #[allow(clippy::too_many_arguments)]
+    pub fn follow_swapping(
+        &mut self,
+        now: f64,
+        pods: &[Pod],
+        m: &Measures,
+        target: &Row,
+        spring: Spring,
+        reduce: bool,
+        swap: &Swap<'_>,
+    ) -> Frame {
+        if reduce || !self.started {
+            self.jump(now, pods, m, target);
+        } else {
+            self.advance(now, pods, m, target, spring, Some(swap));
+        }
+        self.frame(now)
+    }
+
+    /// True while a command, the cue, or a pod's content is still fading (fades do not count as moving).
+    pub fn fading(&self, now: f64) -> bool {
+        self.pods.iter().any(|t| {
+            !t.cue.done(now)
+                || t.commands.iter().any(|c| !c.opacity.done(now))
+                || content_fading(t.content, now)
+        })
+    }
+
+    /// Places every pod at its target with nothing moving or leaving.
+    fn jump(&mut self, now: f64, pods: &[Pod], m: &Measures, target: &Row) {
+        self.pods = (0..pods.len())
+            .map(|i| settled_pod(now, pods, m, target, i))
+            .collect();
+        self.leaving.clear();
+        self.started = true;
+        self.moving = false;
+    }
+
+    /// One step of motion. With `swap` None, pods that go away are dropped and
+    /// new pods are placed at once. With `swap`, see [`Motion::follow_swapping`].
+    fn advance(
+        &mut self,
+        now: f64,
+        pods: &[Pod],
+        m: &Measures,
+        target: &Row,
+        spring: Spring,
+        swap: Option<&Swap<'_>>,
+    ) {
+        let mut old = std::mem::take(&mut self.pods);
+        let mut gone = std::mem::take(&mut self.leaving);
+        let mut next = Vec::with_capacity(pods.len());
+        for (i, pod) in pods.iter().enumerate() {
+            let placed = &target.pods[i];
+            let tracked = if let Some(k) = old.iter().position(|t| t.id == pod.id) {
+                let t = old.swap_remove(k);
+                let mut t = follow_pod(t, now, pods, m, target, i, spring);
+                if swap.is_none() {
+                    t.content = None;
+                }
+                t
+            } else if let Some(k) = gone.iter().position(|l| l.id == pod.id) {
+                // Came back while leaving: resumes from where it is.
+                let l = gone.swap_remove(k);
+                let t = carried(l, now, cue_for(pod, placed));
+                follow_pod(t, now, pods, m, target, i, spring)
+            } else if let Some((x, width)) =
+                swap.and_then(|s| claim(s, pods, &mut old, &mut gone, pod.id))
+            {
+                // Takes over the old pod's x and width, springs included. The rest is its own.
+                let mut t = settled_pod(now, pods, m, target, i);
+                t.x = x;
+                t.x.retarget(now, placed.x as f32, spring);
+                t.width = width;
+                t.width.retarget(now, placed.width as f32, spring);
+                t.content = Some(now);
+                t
+            } else if swap.is_some() {
+                // Nothing to take over from: the width grows from 0 at the target x.
+                let mut t = settled_pod(now, pods, m, target, i);
+                t.width = SpringTween::new(0.0);
+                t.width.retarget(now, placed.width as f32, spring);
+                t.content = Some(now);
+                t
+            } else {
+                settled_pod(now, pods, m, target, i)
+            };
+            next.push(tracked);
+        }
+        self.pods = next;
+        match swap {
+            Some(s) => {
+                // Old pods nobody took over start leaving where they are.
+                for t in old.drain(..) {
+                    gone.push(TrackedLeaving {
+                        id: t.id,
+                        x: t.x,
+                        width: t.width,
+                    });
+                }
+                self.leaving = gone
+                    .into_iter()
+                    .filter_map(|mut l| {
+                        let here = l.x.value(now);
+                        l.x.snap(here);
+                        l.width.retarget(now, 0.0, s.exit);
+                        (l.width.value(now) > 0.5 || l.width.is_animating(now)).then_some(l)
+                    })
+                    .collect();
+            }
+            None => self.leaving.clear(),
+        }
+        self.moving = self.is_moving(now);
+    }
+
+    /// True while a pod edge, a staying command, or a shrinking pod is still moving.
+    fn is_moving(&self, now: f64) -> bool {
+        // A spring can cross its target at speed, so a pod is also moving while fast.
+        let fast = |v: f32| v.abs() > SWING_SPEED;
+        let staying = self.pods.iter().any(|t| {
+            let edge_off = (t.x.value(now) - t.x.target()).abs() > SETTLED as f32
+                || ((t.x.value(now) + t.width.value(now)) - (t.x.target() + t.width.target()))
+                    .abs()
+                    > SETTLED as f32;
+            edge_off
+                || fast(t.x.velocity(now))
+                || fast(t.width.velocity(now))
+                || t.commands.iter().any(|c| {
+                    !c.leaving
+                        && ((c.x.value(now) - c.x.target()).abs() > SETTLED as f32
+                            || fast(c.x.velocity(now)))
+                })
+        });
+        staying || self.leaving.iter().any(|l| l.width.value(now) > 0.5)
+    }
+
+    fn frame(&self, now: f64) -> Frame {
         Frame {
             pods: self
                 .pods
@@ -1011,6 +1168,7 @@ impl Motion {
                     x: t.x.value(now) as f64,
                     width: t.width.value(now) as f64,
                     cue: t.cue.value(now),
+                    content: content_at(t.content, now),
                     commands: t
                         .commands
                         .iter()
@@ -1023,15 +1181,51 @@ impl Motion {
                 })
                 .collect(),
             moving: self.moving,
+            leaving: self
+                .leaving
+                .iter()
+                .map(|l| LeavingPod {
+                    id: l.id,
+                    x: l.x.value(now) as f64,
+                    width: l.width.value(now) as f64,
+                })
+                .collect(),
         }
     }
+}
 
-    /// True while a command or the cue is still fading (fades do not count as moving).
-    pub fn fading(&self, now: f64) -> bool {
-        self.pods
-            .iter()
-            .any(|t| !t.cue.done(now) || t.commands.iter().any(|c| !c.opacity.done(now)))
+/// A pod that picks up a leaving pod's place, with no commands yet.
+fn carried(l: TrackedLeaving, now: f64, cue: f32) -> TrackedPod {
+    TrackedPod {
+        id: l.id,
+        x: l.x,
+        width: l.width,
+        cue: Fade::steady(cue, now),
+        content: None,
+        commands: Vec::new(),
     }
+}
+
+/// Takes over the place of the old pod that `new_id` replaces, if the swap
+/// names one and it is gone from `pods` this frame. Removes it from its list.
+fn claim(
+    swap: &Swap<'_>,
+    pods: &[Pod],
+    old: &mut Vec<TrackedPod>,
+    gone: &mut Vec<TrackedLeaving>,
+    new_id: &str,
+) -> Option<(SpringTween, SpringTween)> {
+    let (_, old_id) = swap.morphs.iter().find(|(new, _)| *new == new_id)?;
+    if pods.iter().any(|p| p.id == *old_id) {
+        return None;
+    }
+    if let Some(k) = old.iter().position(|t| t.id == *old_id) {
+        let t = old.swap_remove(k);
+        return Some((t.x, t.width));
+    }
+    let k = gone.iter().position(|l| l.id == *old_id)?;
+    let l = gone.swap_remove(k);
+    Some((l.x, l.width))
 }
 
 /// Retargets a pod that stays, and fades its commands. A command that leaves
@@ -2738,5 +2932,386 @@ mod tests {
         let frames = steps(&mut motion, &pods, &rest_row, 0.0, 0.3, false);
         assert!(frames.iter().all(|f| !f.moving));
         assert!(!motion.fading(0.3));
+    }
+
+    fn no_swap() -> Swap<'static> {
+        Swap {
+            morphs: &[],
+            exit: Spring::PODS_REBALANCE,
+        }
+    }
+
+    fn swap_steps(
+        motion: &mut Motion,
+        pods: &[Pod],
+        target: &Row,
+        from: f64,
+        to: f64,
+        swap: &Swap<'_>,
+    ) -> Vec<Frame> {
+        let mut out = Vec::new();
+        let mut t = from;
+        while t <= to + 1e-9 {
+            out.push(motion.follow_swapping(
+                t,
+                pods,
+                &M,
+                target,
+                Spring::PODS_REBALANCE,
+                false,
+                swap,
+            ));
+            t += 0.008;
+        }
+        out
+    }
+
+    fn without_symbol(pods: &[Pod]) -> Vec<Pod> {
+        [0, 1, 3].iter().map(|&i| pods[i].clone()).collect()
+    }
+
+    #[test]
+    fn a_new_pod_grows_from_zero_at_its_target_x() {
+        let all = model(false, false);
+        let before = all[..3].to_vec();
+        let rows_before = rest(&before, &M, 494.0);
+        let rows_after = rest(&all, &M, 494.0);
+        let swap = no_swap();
+        let mut motion = Motion::default();
+        motion.follow_swapping(
+            0.0,
+            &before,
+            &M,
+            &rows_before,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        let f = motion.follow_swapping(
+            0.0,
+            &all,
+            &M,
+            &rows_after,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        let edit = &f.pods[3];
+        assert!(
+            (edit.x - rows_after.pods[3].x).abs() < 1e-3,
+            "x starts at target"
+        );
+        assert!(edit.width.abs() < 1e-3, "width starts at 0");
+        assert_eq!(edit.content, 0.0);
+        assert!(motion.fading(0.1), "content fades in");
+        let frames = swap_steps(&mut motion, &all, &rows_after, 0.008, 1.0, &swap);
+        let last = frames.last().unwrap();
+        assert!((last.pods[3].width - rows_after.pods[3].width).abs() < 0.5);
+        assert_eq!(last.pods[3].content, 1.0);
+        assert!(!last.moving);
+    }
+
+    #[test]
+    fn a_leaving_pod_shrinks_then_is_dropped_and_its_neighbour_closes_the_gap_at_once() {
+        let before = model(false, false);
+        let after = without_symbol(&before);
+        let rows_before = rest(&before, &M, 494.0);
+        let rows_after = rest(&after, &M, 494.0);
+        let swap = no_swap();
+        let mut motion = Motion::default();
+        motion.follow_swapping(
+            0.0,
+            &before,
+            &M,
+            &rows_before,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        let f0 = motion.follow_swapping(
+            0.0,
+            &after,
+            &M,
+            &rows_after,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        assert_eq!(f0.leaving.len(), 1);
+        let gone = &f0.leaving[0];
+        assert_eq!(gone.id, "symbol");
+        assert!((gone.x - rows_before.pods[2].x).abs() < 1e-3, "holds its x");
+        assert!((gone.width - rows_before.pods[2].width).abs() < 1e-3);
+        assert!(f0.moving, "a leaving pod is moving");
+        let frames = swap_steps(&mut motion, &after, &rows_after, 0.008, 0.2, &swap);
+        let shrunk = &frames.last().unwrap().leaving;
+        assert!(shrunk.len() == 1 && shrunk[0].width < gone.width, "shrinks");
+        // The neighbour (edit) starts closing the gap in the same frame.
+        let gap0 = (f0.pods[2].x - rows_after.pods[2].x).abs();
+        let gap1 = (frames.last().unwrap().pods[2].x - rows_after.pods[2].x).abs();
+        assert!(gap0 > 1.0, "the gap is there to close");
+        assert!(gap1 < gap0, "the neighbour closes the gap");
+        let done = swap_steps(&mut motion, &after, &rows_after, 0.208, 2.0, &swap);
+        assert!(
+            done.last().unwrap().leaving.is_empty(),
+            "dropped once shrunk"
+        );
+    }
+
+    #[test]
+    fn a_morph_starts_at_the_old_pods_current_x_and_width_mid_slide() {
+        let before = model(false, false);
+        let rows_before = rest(&before, &M, 494.0);
+        let rows_moved = rest(&before, &M, 300.0);
+        let swap = no_swap();
+        let mut motion = Motion::default();
+        motion.follow_swapping(
+            0.0,
+            &before,
+            &M,
+            &rows_before,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        let pre = swap_steps(&mut motion, &before, &rows_moved, 0.008, 0.048, &swap)
+            .pop()
+            .unwrap();
+        let old = pre.pods[2].clone();
+        assert!(
+            (old.width - rows_before.pods[2].width).abs() > 0.5
+                || (old.x - rows_before.pods[2].x).abs() > 0.5,
+            "the old pod should be mid-slide"
+        );
+        let mut after = before.clone();
+        after[2].id = "symbol2";
+        let rows_after = rest(&after, &M, 300.0);
+        let morph = Swap {
+            morphs: &[("symbol2", "symbol")],
+            exit: Spring::PODS_REBALANCE,
+        };
+        let f = motion.follow_swapping(
+            0.048,
+            &after,
+            &M,
+            &rows_after,
+            Spring::PODS_REBALANCE,
+            false,
+            &morph,
+        );
+        assert!((f.pods[2].x - old.x).abs() < 1e-3, "starts at the old x");
+        assert!(
+            (f.pods[2].width - old.width).abs() < 1e-3,
+            "starts at the old width"
+        );
+        assert!(f.leaving.is_empty(), "the old pod is consumed");
+        assert_eq!(f.pods[2].content, 0.0);
+        // Hosts name a morph for one frame only: the new pod carries on by itself.
+        let rest = swap_steps(&mut motion, &after, &rows_after, 0.056, 1.5, &swap);
+        assert!(
+            (rest[0].pods[2].width - old.width).abs() < 20.0,
+            "no restart"
+        );
+        assert!(rest[0].leaving.is_empty());
+        let last = rest.last().unwrap();
+        assert_eq!(
+            last.pods[2].content, 1.0,
+            "its content fades all the way in"
+        );
+        assert!(!last.moving);
+    }
+
+    #[test]
+    fn a_morph_whose_old_pod_is_still_present_steals_nothing() {
+        let before = model(false, false);
+        let rows_before = rest(&before, &M, 494.0);
+        let morph = Swap {
+            morphs: &[("extra", "symbol")],
+            exit: Spring::PODS_REBALANCE,
+        };
+        let extra = Pod {
+            id: "extra",
+            ..before[2].clone()
+        };
+        for extra_first in [true, false] {
+            let mut after = before.clone();
+            if extra_first {
+                after.insert(0, extra.clone());
+            } else {
+                after.push(extra.clone());
+            }
+            let rows_after = rest(&after, &M, 494.0);
+            let mut motion = Motion::default();
+            motion.follow_swapping(
+                0.0,
+                &before,
+                &M,
+                &rows_before,
+                Spring::PODS_REBALANCE,
+                false,
+                &morph,
+            );
+            let f = motion.follow_swapping(
+                0.0,
+                &after,
+                &M,
+                &rows_after,
+                Spring::PODS_REBALANCE,
+                false,
+                &morph,
+            );
+            let new_i = after.iter().position(|p| p.id == "extra").unwrap();
+            let old_i = after.iter().position(|p| p.id == "symbol").unwrap();
+            assert!(f.pods[new_i].width.abs() < 1e-3, "the new pod grows from 0");
+            assert!(
+                (f.pods[old_i].x - rows_before.pods[2].x).abs() < 1e-3,
+                "symbol keeps its x"
+            );
+            assert!((f.pods[old_i].width - rows_before.pods[2].width).abs() < 1e-3);
+            assert!(f.leaving.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_id_that_returns_while_leaving_resumes_without_a_jump() {
+        let before = model(false, false);
+        let after = without_symbol(&before);
+        let rows_before = rest(&before, &M, 494.0);
+        let rows_after = rest(&after, &M, 494.0);
+        let swap = no_swap();
+        let mut motion = Motion::default();
+        motion.follow_swapping(
+            0.0,
+            &before,
+            &M,
+            &rows_before,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        let frames = swap_steps(&mut motion, &after, &rows_after, 0.0, 0.096, &swap);
+        let l = frames.last().unwrap().leaving[0].clone();
+        let back = motion.follow_swapping(
+            0.096,
+            &before,
+            &M,
+            &rows_before,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        assert!(back.leaving.is_empty());
+        assert!((back.pods[2].x - l.x).abs() < 1e-3, "resumes at its x");
+        assert!(
+            (back.pods[2].width - l.width).abs() < 1e-3,
+            "resumes at its width"
+        );
+    }
+
+    #[test]
+    fn no_pod_in_common_animates_instead_of_jumping() {
+        let before = model(false, false);
+        let mut after = before.clone();
+        for (i, p) in after.iter_mut().enumerate() {
+            p.id = ["n0", "n1", "n2", "n3"][i];
+        }
+        let rows_before = rest(&before, &M, 494.0);
+        let rows_after = rest(&after, &M, 494.0);
+        let swap = no_swap();
+        let mut motion = Motion::default();
+        motion.follow_swapping(
+            0.0,
+            &before,
+            &M,
+            &rows_before,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        let f = motion.follow_swapping(
+            0.0,
+            &after,
+            &M,
+            &rows_after,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        assert!(f.moving);
+        assert_eq!(f.leaving.len(), 4, "the old pods shrink away");
+        assert!(
+            !f.pods
+                .iter()
+                .zip(&rows_after.pods)
+                .all(|(a, b)| (a.width - b.width).abs() < 1e-3),
+            "no jump to the target"
+        );
+        let frames = swap_steps(&mut motion, &after, &rows_after, 0.008, 1.5, &swap);
+        let last = frames.last().unwrap();
+        assert!(last.leaving.is_empty());
+        assert!(!last.moving);
+    }
+
+    #[test]
+    fn reduce_motion_jumps_and_clears_leaving() {
+        let before = model(false, false);
+        let after = without_symbol(&before);
+        let rows_before = rest(&before, &M, 494.0);
+        let rows_after = rest(&after, &M, 494.0);
+        let swap = no_swap();
+        let mut motion = Motion::default();
+        motion.follow_swapping(
+            0.0,
+            &before,
+            &M,
+            &rows_before,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        motion.follow_swapping(
+            0.0,
+            &after,
+            &M,
+            &rows_after,
+            Spring::PODS_REBALANCE,
+            false,
+            &swap,
+        );
+        let f = motion.follow_swapping(
+            0.05,
+            &after,
+            &M,
+            &rows_after,
+            Spring::PODS_REBALANCE,
+            true,
+            &swap,
+        );
+        assert!(f.leaving.is_empty());
+        assert!(!f.moving);
+        for (fp, placed) in f.pods.iter().zip(&rows_after.pods) {
+            assert!((fp.x - placed.x).abs() < 1e-3);
+            assert!((fp.width - placed.width).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn follow_reports_no_leaving_and_full_content() {
+        let before = model(false, false);
+        let after = without_symbol(&before);
+        let rows_before = rest(&before, &M, 494.0);
+        let rows_after = rest(&after, &M, 494.0);
+        let mut motion = Motion::default();
+        motion.follow(
+            0.0,
+            &before,
+            &M,
+            &rows_before,
+            Spring::PODS_REBALANCE,
+            false,
+        );
+        let f = motion.follow(0.0, &after, &M, &rows_after, Spring::PODS_REBALANCE, false);
+        assert!(f.leaving.is_empty());
+        assert!(f.pods.iter().all(|p| p.content == 1.0));
     }
 }
