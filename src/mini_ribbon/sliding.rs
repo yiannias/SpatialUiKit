@@ -11,12 +11,10 @@ use super::{
     MiniRibbonTheme,
 };
 use crate::motion::{MotionFamily, Spring};
+use crate::pod_handle::{HandleResponse, PodHandle};
 use crate::ribbon::{Join, RibbonHost, GAP};
 use crate::sliding_pods::{self, Frame, Input, Measures, Motion, Pod, Row, Slide};
-use egui::{
-    Align, Color32, EventFilter, Key, Layout, Modifiers, Pos2, Rect, Role, Sense, UiBuilder,
-    WidgetInfo,
-};
+use egui::{Align, Color32, EventFilter, Key, Layout, Modifiers, Pos2, Rect, Sense, UiBuilder};
 use std::time::Duration;
 
 /// How one group gives up room. Groups not listed keep every command as long as they can.
@@ -559,48 +557,31 @@ fn show_sliding_inner<A: Clone>(
 
         // Name strip and arrow: a click opens a pod that hides something, or
         // closes the held one.
-        let strip =
-            Rect::from_min_size(pod_rect.min, egui::vec2(strip_w.min(width.max(0.0)), row_h));
-        let name = ui.interact(strip, name_ids[i], Sense::click());
-        let open_here = open == Some(i);
-        name.widget_info(|| {
-            if rest_hides[i] {
-                WidgetInfo::selected(Role::Button, true, open_here, group.label)
-            } else {
-                WidgetInfo::labeled(Role::Button, true, group.label)
-            }
-        });
+        let handle = PodHandle {
+            label: group.label,
+            rect: pod_rect,
+            name_id: name_ids[i],
+            arrow_id: id.with(("arrow", group.label)),
+            strip_w,
+            tail,
+            cue_w,
+            scale: s,
+            icon_mid_y: rect.top() + gap + style.icon_top + style.icon_size / 2.0,
+            color: theme.label_foreground,
+            hides,
+            hides_at_rest: rest_hides[i],
+            open: open == Some(i),
+            bare,
+        };
+        let HandleResponse { hovered, clicked } = handle.interact(ui);
         if focus_here && st.ring && visible {
             ui.painter().rect_stroke(
-                strip.shrink(0.75 * s),
+                handle.strip().shrink(0.75 * s),
                 6.0 * s,
                 ui.visuals().selection.stroke,
                 egui::StrokeKind::Inside,
             );
         }
-        let arrow_centre_x = if bare {
-            pod_rect.left() + strip_w + (width - strip_w).max(0.0) / 2.0
-        } else {
-            pod_rect.right() - (tail + cue_w / 2.0)
-        };
-        let zone = Rect::from_center_size(
-            Pos2::new(arrow_centre_x, rect.center().y),
-            egui::vec2(cue_w, row_h),
-        );
-        // The arrow is pointer and touch only: the name strip is the one Tab stop.
-        let arrow = hides.then(|| {
-            let a = ui.interact(zone, id.with(("arrow", group.label)), Sense::CLICK);
-            a.widget_info(|| {
-                WidgetInfo::labeled(
-                    Role::Button,
-                    true,
-                    format!("Show all {} commands", group.label),
-                )
-            });
-            a
-        });
-        let hovered = name.hovered() || arrow.as_ref().is_some_and(|r| r.hovered());
-        let clicked = name.clicked() || arrow.as_ref().is_some_and(|r| r.clicked());
         if clicked && !options.frozen {
             if held && open == Some(i) {
                 found.close = true;
@@ -611,25 +592,7 @@ fn show_sliding_inner<A: Clone>(
 
         // The side arrow, then the outline.
         if visible && hides && pod_frame.cue > 0.0 {
-            // At rest the arrow is the name strip's text colour; hovered, the
-            // theme's strong text. Its ink is 4.5 by 8.5 points at 100% text.
-            let base = if hovered {
-                ui.visuals().strong_text_color()
-            } else {
-                theme.label_foreground
-            };
-            let icon_mid_y = rect.top() + gap + style.icon_top + style.icon_size / 2.0;
-            let ink = Rect::from_center_size(
-                Pos2::new(zone.center().x, icon_mid_y),
-                egui::vec2(4.5 * s, 8.5 * s),
-            );
-            crate::glyphs::side_arrow(
-                ui.painter(),
-                ink,
-                crate::glyphs::Dir::Right,
-                base.gamma_multiply(pod_frame.cue),
-                1.2 * s,
-            );
+            handle.paint_arrow(ui, hovered, pod_frame.cue);
         }
         if visible {
             crate::theme::paint_edge(
