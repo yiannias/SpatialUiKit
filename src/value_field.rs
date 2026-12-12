@@ -43,7 +43,7 @@ pub struct ValueField<'t> {
 /// The height of every one-line field: the one box the app's fields and
 /// dropdowns share (Chris, 2026-12-12; provisional until the standard manager
 /// window sheet fixes the heights).
-pub const FIELD_HEIGHT: f32 = 28.0;
+pub const FIELD_HEIGHT: f32 = crate::spacing::ROW_CONTROL_HEIGHT;
 
 impl<'t> ValueField<'t> {
     /// A one-line field.

@@ -771,7 +771,7 @@ impl<'a> Dropdown<'a> {
         let ctrl_h = self
             .rect
             .map(|r| r.height())
-            .unwrap_or_else(|| ui.spacing().interact_size.y.max(font.size + 6.0));
+            .unwrap_or_else(|| crate::spacing::ROW_CONTROL_HEIGHT.max(font.size + 4.0));
         let thumb_side = self.thumb_side.unwrap_or(ctrl_h - 6.0).min(row_h - 2.0);
         let pad = 8.0;
         let arrow_w = 22.0;

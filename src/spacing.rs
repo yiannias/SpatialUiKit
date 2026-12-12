@@ -42,6 +42,12 @@ pub const ROW_HEIGHT_COMPACT: f32 = 32.0;
 /// A row with a helper, a wrapped label, or several controls.
 pub const ROW_HEIGHT_REGULAR: f32 = 40.0;
 
+/// The height of every control that sits in a row: a number field, a dropdown,
+/// a row button and a choice switch (Chris, 2026-12-12, item 18). It is the
+/// Properties Scale dropdown's height, about 70% of the stock control. Footer
+/// buttons keep their own, taller size.
+pub const ROW_CONTROL_HEIGHT: f32 = 22.0;
+
 /// Helper text: the size of a hint under a control.
 pub const HELPER_TEXT_SIZE: f32 = 12.0;
 
@@ -97,6 +103,14 @@ mod tests {
         assert!(!helper_text_is_readable(Color32::from_gray(0x77), white));
         // #767676 on white is about 4.54:1: just enough.
         assert!(helper_text_is_readable(Color32::from_gray(0x76), white));
+    }
+
+    #[test]
+    fn the_control_height_is_the_scale_dropdown_height() {
+        // Properties' Scale dropdown (SDB `drafting_scale_picker::scale_expander`,
+        // HEIGHT 22 pt) is the height every row control takes (Chris, 2026-12-12).
+        assert_eq!(ROW_CONTROL_HEIGHT, 22.0);
+        assert!(ROW_CONTROL_HEIGHT < ROW_HEIGHT_COMPACT);
     }
 
     #[test]
