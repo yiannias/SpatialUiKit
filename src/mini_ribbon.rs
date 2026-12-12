@@ -188,6 +188,96 @@ pub fn show_floating<A: Clone>(
     }
 }
 
+/// [`show`], folding whole pods into a More pod when the row is too narrow
+/// for them at the tightest gap, instead of scrolling sideways (Chris,
+/// 2026-12-12; the main ribbon's rule). The first group (Create) always stays.
+/// The folded pods become one More pod at the end: holding it opens a list of
+/// their commands, and a click runs `more`, the host's own action for it.
+pub fn show_folding<A: Clone>(
+    ui: &mut egui::Ui,
+    groups: &[MiniRibbonGroup<A>],
+    style: &MiniRibbonStyle,
+    theme: &MiniRibbonTheme,
+    glyphs: GlyphPainter<'_>,
+    more: A,
+) -> Vec<A> {
+    let folded_groups = fold_to_fit(ui, groups, style, theme, glyphs, &more);
+    show(ui, &folded_groups, style, theme, glyphs)
+}
+
+/// The groups that fit `ui`'s width at the tightest gap, with the More pod
+/// last when anything was folded.
+fn fold_to_fit<A: Clone>(
+    ui: &egui::Ui,
+    groups: &[MiniRibbonGroup<A>],
+    style: &MiniRibbonStyle,
+    theme: &MiniRibbonTheme,
+    glyphs: GlyphPainter<'_>,
+    more: &A,
+) -> Vec<MiniRibbonGroup<A>> {
+    let entries: Vec<Entry> = groups
+        .iter()
+        .flat_map(|group| group.items.iter())
+        .map(|item| Entry {
+            id: item.id,
+            glyph: item.glyph,
+            tooltip: item.tooltip,
+        })
+        .collect();
+    let host = MiniHost {
+        entries: &entries,
+        style: *style,
+        theme: *theme,
+        glyphs,
+    };
+    let available = ui.available_width();
+    let mut shown: Vec<MiniRibbonGroup<A>> = groups.to_vec();
+    let mut folded: Vec<MiniRibbonItem<A>> = Vec::new();
+    loop {
+        let mut candidate = shown.clone();
+        if !folded.is_empty() {
+            candidate.push(more_group(&folded, more));
+        }
+        if natural_width(ui, &candidate, &host, 3.0) <= available || shown.len() <= 1 {
+            break;
+        }
+        // Fold the rightmost pod, keeping its commands in order.
+        if let Some(last) = shown.pop() {
+            let mut moved = last.items;
+            moved.extend(folded);
+            folded = moved;
+        }
+    }
+    if !folded.is_empty() {
+        shown.push(more_group(&folded, more));
+    }
+    shown
+}
+
+/// The More pod: one button whose flyout lists the folded commands.
+fn more_group<A: Clone>(folded: &[MiniRibbonItem<A>], more: &A) -> MiniRibbonGroup<A> {
+    MiniRibbonGroup {
+        label: "More",
+        items: vec![MiniRibbonItem {
+            id: "more",
+            glyph: "more",
+            label: "More",
+            tooltip: "Commands that do not fit in the row",
+            action: more.clone(),
+            selected: false,
+            enabled: true,
+            flyout: folded
+                .iter()
+                .map(|item| MiniFlyoutItem {
+                    key: item.id,
+                    label: item.label,
+                    actions: vec![item.action.clone()],
+                })
+                .collect(),
+        }],
+    }
+}
+
 /// Draws `groups` in `ui`'s normal layout flow and returns clicked actions.
 pub fn show<A: Clone>(
     ui: &mut egui::Ui,
@@ -709,5 +799,94 @@ mod tests {
                 path.display()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+
+    fn item(id: &'static str) -> MiniRibbonItem<&'static str> {
+        MiniRibbonItem {
+            id,
+            glyph: "",
+            label: id,
+            tooltip: "",
+            action: id,
+            selected: false,
+            enabled: true,
+            flyout: Vec::new(),
+        }
+    }
+
+    fn groups() -> Vec<MiniRibbonGroup<&'static str>> {
+        vec![
+            MiniRibbonGroup {
+                label: "Create",
+                items: vec![item("line"), item("circle")],
+            },
+            MiniRibbonGroup {
+                label: "Modify",
+                items: vec![item("move"), item("copy"), item("trim")],
+            },
+            MiniRibbonGroup {
+                label: "View",
+                items: vec![item("zoom"), item("pan")],
+            },
+        ]
+    }
+
+    /// The groups `fold_to_fit` keeps when the row is `width` points wide.
+    fn folded_at(width: f32) -> Vec<MiniRibbonGroup<&'static str>> {
+        let ctx = egui::Context::default();
+        let style = MiniRibbonStyle::default();
+        let theme = MiniRibbonTheme {
+            surface: egui::Color32::TRANSPARENT,
+            border: egui::Color32::TRANSPARENT,
+            border_width: 1.0,
+            label_foreground: egui::Color32::TRANSPARENT,
+            label_background: egui::Color32::TRANSPARENT,
+            tool_accent: egui::Color32::TRANSPARENT,
+        };
+        let glyphs =
+            |_: &egui::Painter, _: &egui::Context, _: egui::Rect, _: &str, _: egui::Color32| false;
+        let mut kept = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.allocate_ui(egui::vec2(width, 60.0), |ui| {
+                    kept = fold_to_fit(ui, &groups(), &style, &theme, &glyphs, &"more");
+                });
+            },
+        );
+        out.textures_delta.clear();
+        kept
+    }
+
+    #[test]
+    fn a_wide_row_folds_nothing() {
+        let kept = folded_at(1000.0);
+        assert_eq!(kept.len(), 3);
+        assert!(kept.iter().all(|g| g.label != "More"));
+    }
+
+    #[test]
+    fn a_narrow_row_folds_the_rightmost_pods_into_more_and_create_stays() {
+        let kept = folded_at(60.0);
+        assert_eq!(kept[0].label, "Create", "Create always stays");
+        let more = kept.last().expect("a More pod");
+        assert_eq!(more.label, "More");
+        let folded: Vec<&str> = more.items[0].flyout.iter().map(|f| f.key).collect();
+        assert_eq!(
+            folded,
+            vec!["move", "copy", "trim", "zoom", "pan"],
+            "every folded command is in More, in order"
+        );
     }
 }
