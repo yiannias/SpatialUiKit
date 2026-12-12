@@ -171,8 +171,7 @@ fn field_margin(ui: &Ui) -> Margin {
         .style()
         .override_font_id
         .clone()
-        .or_else(|| ui.style().text_styles.get(&egui::TextStyle::Body).cloned())
-        .unwrap_or_else(|| egui::FontId::proportional(14.0));
+        .unwrap_or_else(|| egui::FontId::proportional(crate::spacing::ROW_CONTROL_TEXT_SIZE));
     let shift = crate::text_centre::lowercase_shift(ui, &font).round() as i8;
     let padding = Margin::from(ui.spacing().button_padding);
     Margin {

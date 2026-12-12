@@ -761,7 +761,7 @@ impl<'a> Dropdown<'a> {
         let font = self
             .font
             .clone()
-            .unwrap_or_else(|| egui::TextStyle::Button.resolve(ui.style()));
+            .unwrap_or_else(|| egui::FontId::proportional(crate::spacing::ROW_CONTROL_TEXT_SIZE));
         let n = self.options.len();
         let selected = self.selected.filter(|&s| s < n);
         let list_mode = self.layout == DropdownLayout::List;

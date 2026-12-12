@@ -702,24 +702,22 @@ fn a_value_fields_text_is_centred_by_its_lowercase_middle_at_every_scale() {
                     ..Default::default()
                 },
                 |ui| {
-                    let at = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(160.0, 28.0));
+                    let at =
+                        Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(160.0, FIELD_HEIGHT));
                     let mut shown = None;
                     ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
                         shown = Some(
                             ValueField::singleline(&mut text)
                                 .with(|e| {
-                                    e.id(id).desired_width(160.0).min_size(Vec2::new(0.0, 28.0))
+                                    e.id(id)
+                                        .desired_width(160.0)
+                                        .min_size(Vec2::new(0.0, FIELD_HEIGHT))
                                 })
                                 .show(ui),
                         );
                     });
                     let shown = shown.expect("the field is shown");
-                    let font = ui
-                        .style()
-                        .text_styles
-                        .get(&egui::TextStyle::Body)
-                        .cloned()
-                        .unwrap_or_else(|| egui::FontId::proportional(14.0));
+                    let font = egui::FontId::proportional(crate::spacing::ROW_CONTROL_TEXT_SIZE);
                     let middle = crate::text_centre::lowercase_middle(ui, &font);
                     last = (shown.response.response.rect, shown.galley_pos, middle);
                 },
