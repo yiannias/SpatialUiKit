@@ -35,7 +35,7 @@ pub const TITLE_SIZE: f32 = 13.7;
 pub const NESTED_TITLE_SIZE: f32 = 12.0;
 /// The arrow's square hit area; the trunk drops from its centre. 16 points at
 /// 100% text; scaled.
-const ARROW_SIDE: f32 = 16.0;
+pub(crate) const ARROW_SIDE: f32 = 16.0;
 /// Space between a branch's end and the row's contents. 4 points at 100%
 /// text; scaled.
 const BRANCH_GAP: f32 = 4.0;
@@ -306,6 +306,11 @@ pub fn header_styled(
     (inner.inner, inner.response.rect)
 }
 
+/// The stroke of a row's branch: the group's own line colour and width.
+pub(crate) fn branch_stroke(ui: &Ui) -> Stroke {
+    Stroke::new(1.0, ui.visuals().weak_text_color().gamma_multiply(0.6))
+}
+
 /// The trunk down from the arrow and one rounded branch to each row; nothing
 /// for a group of one.
 fn paint_branches(ui: &Ui, header: Rect, ends: &[Pos2]) {
@@ -313,7 +318,7 @@ fn paint_branches(ui: &Ui, header: Rect, ends: &[Pos2]) {
         return;
     };
     let s = current_text_scale(ui);
-    let stroke = Stroke::new(1.0, ui.visuals().weak_text_color().gamma_multiply(0.6));
+    let stroke = branch_stroke(ui);
     let arrow = ARROW_SIDE * s;
     let radius = BRANCH_RADIUS * s;
     let x = header.left() + arrow / 2.0;

@@ -44,6 +44,7 @@ mod pictures {
 }
 mod pod_handle;
 pub mod popup;
+pub mod property_rows;
 pub mod regional_time;
 pub mod reorder;
 pub mod ribbon;
