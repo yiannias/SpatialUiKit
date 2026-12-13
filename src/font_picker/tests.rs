@@ -529,3 +529,35 @@ fn the_closed_picker_has_the_one_control_outline_in_every_theme() {
         );
     }
 }
+
+/// Allocated in the layout, the closed picker is as tall as every other row
+/// control (a field, a dropdown, a row button).
+#[test]
+fn the_closed_picker_is_one_row_control_tall() {
+    for percent in [100_u16, 150] {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
+        let load = |_: &str| -> Option<FontBytes> { None };
+        let (mut height, mut want) = (0.0, 0.0);
+        for frame in 0..3 {
+            let _ = crate::layout_output(ctx.run_ui(
+                RawInput {
+                    time: Some(f64::from(frame) / 60.0),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let out = FontPicker::new("fp", &load)
+                        .selected("a", "A", None)
+                        .width(200.0)
+                        .choices(|| choices(1))
+                        .show(ui);
+                    height = out.response.rect.height();
+                    want =
+                        crate::spacing::row_control_height(ui, &crate::spacing::row_text_font(ui));
+                },
+            ));
+        }
+        assert_eq!(height, want, "{percent}%");
+    }
+}

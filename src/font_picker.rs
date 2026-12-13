@@ -354,7 +354,7 @@ impl<'a> FontPicker<'a> {
         let ctrl_h = self
             .rect
             .map(|r| r.height())
-            .unwrap_or_else(|| ui.spacing().interact_size.y.max(font.size + 6.0));
+            .unwrap_or_else(|| crate::spacing::row_control_height(ui, &font));
         let row_h = self.row_height.unwrap_or((font.size * 1.9).max(ctrl_h));
         let pad = 8.0;
         let arrow_w = 22.0;
