@@ -39,6 +39,9 @@ pub struct ValueField<'t> {
     singleline: bool,
     bare: bool,
     digits: bool,
+    /// The text the field starts the frame with: it decides which middle the
+    /// line is centred by (see [`crate::text_centre::middle_kind`]).
+    sample: String,
     followed: bool,
 }
 
@@ -54,6 +57,7 @@ impl<'t> ValueField<'t> {
             // Centred across the field, as a button's text is: egui's default is
             // the top of the field (Chris, 2026-12-12). Text is left; numbers
             // are right (see `NumberField`).
+            sample: text.as_str().to_owned(),
             edit: TextEdit::singleline(text).align(Align2::LEFT_CENTER),
             singleline: true,
             bare: false,
@@ -89,6 +93,7 @@ impl<'t> ValueField<'t> {
     /// A multi-line field.
     pub fn multiline(text: &'t mut dyn TextBuffer) -> Self {
         Self {
+            sample: String::new(),
             edit: TextEdit::multiline(text),
             singleline: false,
             bare: false,
@@ -136,15 +141,21 @@ impl<'t> ValueField<'t> {
         let height = crate::spacing::row_control_height(ui, &font);
         let edit = self.edit.min_size(egui::vec2(0.0, height)).frame(
             egui::Frame::new()
-                .inner_margin(field_margin_for(ui, self.digits))
+                .inner_margin(field_margin_for(ui, true))
                 .corner_radius(egui::CornerRadius::same(radius)),
         );
-        let (mut output, rect) = if self.digits {
-            // The field's margins are whole points, so the digits' fractional
-            // shift moves the edit's own area instead: the edit is laid out
-            // from the cursor, moved down by the shift, and the box (painted
+        let (mut output, rect) = {
+            // The field's margins are whole points, so the fractional shift
+            // that centres the text by its own middle (its digits, its
+            // lowercase letters, or the mark: see `text_centre::middle_kind`)
+            // moves the edit's own area instead: the edit is laid out from
+            // the cursor, moved down by the shift, and the box (painted
             // below) stays where the cursor was.
-            let shift = crate::text_centre::digit_shift(ui, &font);
+            let shift = if self.digits {
+                crate::text_centre::digit_shift(ui, &font)
+            } else {
+                crate::text_centre::shift_for(ui, &font, &self.sample)
+            };
             let outer = ui.cursor();
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
@@ -166,10 +177,6 @@ impl<'t> ValueField<'t> {
                 .interact_rect
                 .translate(egui::vec2(0.0, -shift));
             ui.advance_cursor_after_rect(rect);
-            (output, rect)
-        } else {
-            let output = edit.show(ui);
-            let rect = output.response.response.rect;
             (output, rect)
         };
         ui.painter().set(

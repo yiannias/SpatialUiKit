@@ -1751,7 +1751,8 @@ pub(crate) fn paint_text(
     });
     let galley = layout(ui, &shown, italic, font, color);
     // Centred by the lowercase middle, not the line box (Chris, 2026-12-12).
-    let top = crate::text_centre::line_top_for_lowercase_middle(ui, font, pos.y);
+    // Centred by what is in it: its digits, its lowercase letters, or the mark.
+    let top = crate::text_centre::line_top_for_text(ui, font, &shown, pos.y);
     ui.painter().galley(Pos2::new(pos.x, top), galley, color);
     shown
 }

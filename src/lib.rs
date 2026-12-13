@@ -18,6 +18,12 @@ pub mod form;
 pub mod glyphs;
 pub mod icon_button;
 pub mod idle_input;
+#[cfg(test)]
+mod ink_probe;
+#[cfg(test)]
+mod centring {
+    mod tests;
+}
 pub mod interface_tokens;
 pub mod layers;
 pub mod list_nav;

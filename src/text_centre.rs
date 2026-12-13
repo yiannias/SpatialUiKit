@@ -69,6 +69,81 @@ pub fn digit_shift(ui: &Ui, font: &FontId) -> f32 {
     row_height / 2.0 - digit_middle(ui, font)
 }
 
+/// What a line of text is centred by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Middle {
+    /// The text has a digit: the middle of the digits.
+    Digits,
+    /// No digit but a lowercase letter: the middle of the lowercase letters.
+    Lowercase,
+    /// Neither ("<>", "ABC", "-"): the middle of the text's own ink.
+    Mark,
+}
+
+/// Which middle `text` is centred by: its digits when it has a number, else
+/// its lowercase letters, else the mark itself.
+pub fn middle_kind(text: &str) -> Middle {
+    if text.chars().any(|c| c.is_ascii_digit()) {
+        Middle::Digits
+    } else if text.chars().any(char::is_lowercase) {
+        Middle::Lowercase
+    } else {
+        Middle::Mark
+    }
+}
+
+/// Where the middle of `text`'s own ink sits in one line of `font`: points
+/// below the top of the line box. For text with no digit and no lowercase
+/// letter, such as "<>".
+pub fn mark_middle(ui: &Ui, font: &FontId, text: &str) -> f32 {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
+    let mut top = f32::INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    for row in &galley.rows {
+        for glyph in &row.glyphs {
+            let size = glyph.uv_rect.size;
+            if size.y <= 0.0 {
+                continue;
+            }
+            let t = row.pos.y + glyph.pos.y + glyph.uv_rect.offset.y;
+            top = top.min(t);
+            bottom = bottom.max(t + size.y);
+        }
+    }
+    if top > bottom {
+        return lowercase_middle(ui, font);
+    }
+    (top + bottom) / 2.0
+}
+
+/// Where the middle `text` is centred by (see [`middle_kind`]) sits in one
+/// line of `font`: points below the top of the line box.
+pub fn middle_of(ui: &Ui, font: &FontId, text: &str) -> f32 {
+    match middle_kind(text) {
+        Middle::Digits => digit_middle(ui, font),
+        Middle::Lowercase => lowercase_middle(ui, font),
+        Middle::Mark => mark_middle(ui, font, text),
+    }
+}
+
+/// How far a centred line box must move so the middle of `text` (see
+/// [`middle_kind`]) sits on the centre: points, positive downward.
+pub fn shift_for(ui: &Ui, font: &FontId, text: &str) -> f32 {
+    let row_height = ui
+        .painter()
+        .layout_no_wrap("x".to_owned(), font.clone(), Color32::WHITE)
+        .size()
+        .y;
+    row_height / 2.0 - middle_of(ui, font, text)
+}
+
+/// The top of a line box, in points, whose middle for `text` lands on `centre_y`.
+pub fn line_top_for_text(ui: &Ui, font: &FontId, text: &str, centre_y: f32) -> f32 {
+    centre_y - middle_of(ui, font, text)
+}
+
 /// The top of a line box, in points, whose lowercase middle lands on `centre_y`.
 pub fn line_top_for_lowercase_middle(ui: &Ui, font: &FontId, centre_y: f32) -> f32 {
     centre_y - lowercase_middle(ui, font)
@@ -307,5 +382,20 @@ mod render_dump {
             }
             std::fs::write(dir.join(format!("centre-{percent}.tri")), text).expect("triangles");
         }
+    }
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    #[test]
+    fn text_is_centred_by_its_digits_then_its_lowercase_letters_then_its_mark() {
+        assert_eq!(middle_kind("0.25 mm"), Middle::Digits);
+        assert_eq!(middle_kind("Layer 2"), Middle::Digits);
+        assert_eq!(middle_kind("Continuous"), Middle::Lowercase);
+        assert_eq!(middle_kind("<>"), Middle::Mark);
+        assert_eq!(middle_kind("ABC"), Middle::Mark);
+        assert_eq!(middle_kind(""), Middle::Mark);
     }
 }
