@@ -34,9 +34,10 @@ SCENE_TITLES = {
     "5-narrow": "5. Narrow window, 620 wide",
     "6-wide-samples": "6. Wide line samples",
 }
-CURRENT_SCENES = ["7-current-list", "8-current-thumbnails"]
+CURRENT_SCENES = ["7-current-list", "8-current-thumbnails", "9-current-narrow"]
 SCENE_TITLES["7-current-list"] = "7. Set Current, List (pointer on Interiors)"
 SCENE_TITLES["8-current-thumbnails"] = "8. Set Current, Thumbnails (pointer on Interiors)"
+SCENE_TITLES["9-current-narrow"] = "9. Narrow list, pointer on Benchmark (pill shown)"
 THEME_TITLES = {"graphite": "Graphite", "dark": "Dark", "light": "Light"}
 LOOK_TITLES = {"100": "100%", "125": "125%", "text150": "Text Size 150%"}
 GAP = 24

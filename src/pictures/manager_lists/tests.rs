@@ -49,6 +49,9 @@ enum Pick {
     /// A Dimension Styles list with Set Current on, the pointer on "Interiors".
     CurrentList,
     CurrentThumbnails,
+    /// The narrowest list with Set Current on, the pointer on "Benchmark":
+    /// the name keeps the whole row until the pill shows.
+    CurrentNarrow,
 }
 
 fn accept(_: &str, _: &str) -> Result<(), String> {
@@ -212,6 +215,15 @@ fn manage(ui: &mut Ui, v: &mut Values, pick: Pick) {
                     .with_thumbnail(move |ui: &Ui, r: Rect| dashed(ui, r, dash, gap))
             })
             .collect(),
+            Pick::CurrentNarrow => [
+                "Default",
+                "Benchmark",
+                "Survey Point",
+                "A Very Long Dimension Style Name For Testing",
+            ]
+            .into_iter()
+            .map(|name| ListRow::style(name).with_thumbnail(tile))
+            .collect(),
             Pick::CurrentList | Pick::CurrentThumbnails => [
                 "Default",
                 "Interiors",
@@ -233,7 +245,10 @@ fn manage(ui: &mut Ui, v: &mut Values, pick: Pick) {
         } else {
             StyleList::new(KEY, accept_all)
         };
-        let current = matches!(pick, Pick::CurrentList | Pick::CurrentThumbnails);
+        let current = matches!(
+            pick,
+            Pick::CurrentList | Pick::CurrentThumbnails | Pick::CurrentNarrow
+        );
         let list = if current {
             list.current_style(Some("Default"))
         } else {
@@ -371,6 +386,9 @@ fn samples(ui: &mut Ui, v: &mut Values) {
 fn current_list(ui: &mut Ui, v: &mut Values) {
     manage(ui, v, Pick::CurrentList);
 }
+fn current_narrow(ui: &mut Ui, v: &mut Values) {
+    manage(ui, v, Pick::CurrentNarrow);
+}
 fn current_thumbnails(ui: &mut Ui, v: &mut Values) {
     manage(ui, v, Pick::CurrentThumbnails);
 }
@@ -384,7 +402,7 @@ type Scene = (
     Option<&'static str>,
 );
 
-const SCENES: [Scene; 8] = [
+const SCENES: [Scene; 9] = [
     ("1-list", WINDOW, list_view, None),
     ("2-thumbnails", WINDOW, thumbnails_view, None),
     ("3-rename-list", WINDOW, rename_list, None),
@@ -397,6 +415,12 @@ const SCENES: [Scene; 8] = [
         WINDOW,
         current_thumbnails,
         Some("Interiors"),
+    ),
+    (
+        "9-current-narrow",
+        NARROW,
+        current_narrow,
+        Some("Benchmark"),
     ),
 ];
 
