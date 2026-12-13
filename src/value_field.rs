@@ -169,22 +169,13 @@ impl<'t> ValueField<'t> {
             // the parent gives it (inside `ui.put` it used to take it all).
             let shift = if shift.is_finite() { shift } else { 0.0 };
             let mut outer = ui.available_rect_before_wrap();
-            if outer.height() > height {
-                // Centred in the room only when the layout is the centred,
-                // justified one `ui.put` uses (the rect is the field's slot);
-                // in any other layout the room is the rest of the panel, and
-                // the field sits at the top of it.
-                let layout = ui.layout();
-                let align = if layout.main_justify && layout.cross_justify {
-                    Align::Center
-                } else {
-                    Align::Min
-                };
-                let top = if align == Align::Center {
-                    outer.center().y - height / 2.0
-                } else {
-                    outer.min.y
-                };
+            // Only in the centred, justified layout `ui.put` uses (the rect
+            // is the field's slot, and the field would fill it) is the field
+            // cut to one row, centred. Any other layout keeps its own
+            // placement of the field in the room it gives.
+            let layout = ui.layout();
+            if layout.main_justify && layout.cross_justify && outer.height() > height {
+                let top = outer.center().y - height / 2.0;
                 outer = egui::Rect::from_min_max(
                     egui::pos2(outer.min.x, top),
                     egui::pos2(outer.max.x, top + height),
