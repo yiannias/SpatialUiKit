@@ -73,7 +73,7 @@ const PREVIEW_GAP: f32 = 10.0;
 /// A heading's indent from its frame.
 const HEADING_INDENT: f32 = 6.0;
 /// A pill's height and its padding on each side of its caption.
-const PILL_HEIGHT: f32 = 18.0;
+pub(crate) const PILL_HEIGHT: f32 = 18.0;
 const PILL_PAD: f32 = 10.0;
 /// The pill's caption, and the text of a preview's label.
 const PILL_TEXT: &str = "Set Current";
@@ -579,12 +579,12 @@ impl ManagerBody {
         rows: impl FnOnce(&mut Ui),
         buttons: impl FnOnce(&mut Ui),
     ) {
-        let s = self.scale;
         let id = self.id.with("list");
         let room = self.list_frame(ui, column);
         ui.scope_builder(UiBuilder::new().max_rect(room), |ui| {
             self.scroll(ui, id, room, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0 * s;
+                // Rows touch, as in the approved picture: the pitch is the row.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 rows(ui);
             });
         });
@@ -1139,23 +1139,10 @@ pub fn list_row_with(
 /// by mouse, Enter or Space; pressing it does not also click the row.
 pub fn list_row_current(ui: &mut Ui, label: &str, picked: bool, current: bool) -> (Response, bool) {
     let scale = crate::theme::current_text_scale(ui);
-    let c = colors(ui);
     let (rect, response) = allocate_row(ui, LIST_ROW * scale, label, picked);
     let pill_id = response.id.with("set_current");
-    let font = FontId::proportional(12.0 * scale);
-    let caption_w = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(PILL_TEXT.to_owned(), font.clone(), c.text_strong)
-            .size()
-            .x
-    });
-    let pill_w = caption_w + 2.0 * PILL_PAD * scale;
-    let pill = Rect::from_min_size(
-        Pos2::new(
-            rect.right() - 8.0 * scale - pill_w,
-            rect.center().y - PILL_HEIGHT * scale / 2.0,
-        ),
-        Vec2::new(pill_w, PILL_HEIGHT * scale),
-    );
+    let pill_w = pill_width(ui, scale);
+    let pill = pill_rect(rect, scale, pill_w);
     // The row gave up the focus on the last frame: the pill is drawn this frame
     // too, so Tab from the row lands on it (egui only moves to what is drawn).
     let had_focus_key = pill_id.with("row_had_focus");
@@ -1186,27 +1173,7 @@ pub fn list_row_current(ui: &mut Ui, label: &str, picked: bool, current: bool) -
     );
     let mut pressed = false;
     if show {
-        let button = ui.interact(pill, pill_id, Sense::click());
-        let enabled = ui.is_enabled();
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, PILL_TEXT));
-        pressed = button.clicked();
-        let (fill, strong, window) = match crate::interface_tokens::theme_colors(ui) {
-            Some(t) => (t.primary, t.text_strong, t.popup_background),
-            None => {
-                let v = ui.visuals();
-                // The footer's main button is this blue in Light too.
-                (c.primary, v.strong_text_color(), v.window_fill)
-            }
-        };
-        let ink = pill_ink(fill, strong, window);
-        let painter = ui.painter();
-        painter.rect_filled(pill, pill.height() / 2.0, fill);
-        if ui.memory(|m| m.has_focus(pill_id)) {
-            let ring = ui.visuals().selection.stroke.color;
-            let stroke = Stroke::new(2.0, ring);
-            painter.rect_stroke(pill, pill.height() / 2.0, stroke, StrokeKind::Outside);
-        }
-        painter.text(pill.center(), Align2::CENTER_CENTER, PILL_TEXT, font, ink);
+        pressed = set_current_pill(ui, pill, pill_id, scale);
     }
     let response = if cut {
         response.hover_hint(label)
@@ -1214,6 +1181,58 @@ pub fn list_row_current(ui: &mut Ui, label: &str, picked: bool, current: bool) -
         response
     };
     (response, pressed)
+}
+
+/// The width of the blue "Set Current" pill at `scale`.
+pub(crate) fn pill_width(ui: &Ui, scale: f32) -> f32 {
+    let font = FontId::proportional(12.0 * scale);
+    let ink = colors(ui).text_strong;
+    let caption_w = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(PILL_TEXT.to_owned(), font, ink).size().x);
+    caption_w + 2.0 * PILL_PAD * scale
+}
+
+/// The pill at the right of `rect`, 8 in from its edge and centred.
+pub(crate) fn pill_rect(rect: Rect, scale: f32, width: f32) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(
+            rect.right() - 8.0 * scale - width,
+            rect.center().y - PILL_HEIGHT * scale / 2.0,
+        ),
+        Vec2::new(width, PILL_HEIGHT * scale),
+    )
+}
+
+/// Draws the "Set Current" pill in `pill` and returns whether it was pressed
+/// this frame (mouse, Enter or Space). It takes the press from whatever lies
+/// under it. Draw it after the thing beneath, and only from the frame after the
+/// pointer is over it (see [`list_row_current`]).
+pub(crate) fn set_current_pill(ui: &mut Ui, pill: Rect, id: Id, scale: f32) -> bool {
+    let c = colors(ui);
+    let font = FontId::proportional(12.0 * scale);
+    let button = ui.interact(pill, id, Sense::click());
+    let enabled = ui.is_enabled();
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, PILL_TEXT));
+    let pressed = button.clicked();
+    let (fill, strong, window) = match crate::interface_tokens::theme_colors(ui) {
+        Some(t) => (t.primary, t.text_strong, t.popup_background),
+        None => {
+            let v = ui.visuals();
+            // The footer's main button is this blue in Light too.
+            (c.primary, v.strong_text_color(), v.window_fill)
+        }
+    };
+    let ink = pill_ink(fill, strong, window);
+    let painter = ui.painter();
+    painter.rect_filled(pill, pill.height() / 2.0, fill);
+    if ui.memory(|m| m.has_focus(id)) {
+        let ring = ui.visuals().selection.stroke.color;
+        let stroke = Stroke::new(2.0, ring);
+        painter.rect_stroke(pill, pill.height() / 2.0, stroke, StrokeKind::Outside);
+    }
+    painter.text(pill.center(), Align2::CENTER_CENTER, PILL_TEXT, font, ink);
+    pressed
 }
 
 /// The caption ink of a pill on `fill`: the theme's strong text or the window's

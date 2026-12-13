@@ -8,6 +8,7 @@ Sheets (real size, plain captions):
   <date>_manager-lists-light.png      the six scenes at 125%, Light
   <date>_manager-lists-sizes.png      scenes 1 and 5 at 100%, 125%, Text Size 150%, Graphite and Light
   <date>_manager-lists-beside-target.png  the approved target beside scene 1 in Graphite at 125%
+  <date>_list-current-<theme>.png     scenes 7 and 8 (Set Current) at 100%, 125%, Text Size 150%, for graphite, dark, light
 
 Run: python -I <this file> <dump-dir> <out-dir> <date> <target.png>
 """
@@ -33,7 +34,10 @@ SCENE_TITLES = {
     "5-narrow": "5. Narrow window, 620 wide",
     "6-wide-samples": "6. Wide line samples",
 }
-THEME_TITLES = {"graphite": "Graphite", "light": "Light"}
+CURRENT_SCENES = ["7-current-list", "8-current-thumbnails"]
+SCENE_TITLES["7-current-list"] = "7. Set Current, List (pointer on Interiors)"
+SCENE_TITLES["8-current-thumbnails"] = "8. Set Current, Thumbnails (pointer on Interiors)"
+THEME_TITLES = {"graphite": "Graphite", "dark": "Dark", "light": "Light"}
 LOOK_TITLES = {"100": "100%", "125": "125%", "text150": "Text Size 150%"}
 GAP = 24
 CAPTION_HEIGHT = 34
@@ -119,6 +123,23 @@ def sizes_sheet(dump):
     return titled(sheet, "Manager lists at 100%, 125%, and Text Size 150%")
 
 
+def current_sheet(dump, theme):
+    rows = []
+    for look in ("100", "125", "text150"):
+        cells = [
+            captioned(picture(dump, scene, theme, look), f"{SCENE_TITLES[scene]}, {LOOK_TITLES[look]}")
+            for scene in CURRENT_SCENES
+        ]
+        rows.append(grid(cells, 2))
+    width = max(r.width for r in rows)
+    sheet = Image.new("RGB", (width, sum(r.height for r in rows)), (120, 120, 124))
+    y = 0
+    for r in rows:
+        sheet.paste(r, (0, y))
+        y += r.height
+    return titled(sheet, f"Set Current, {THEME_TITLES[theme]}")
+
+
 def beside_target(dump, target):
     left = Image.open(target).convert("RGB")
     right = picture(dump, "1-list", "graphite", "125")
@@ -143,6 +164,8 @@ def main():
         (f"{date}_manager-lists-sizes.png", sizes_sheet(dump)),
         (f"{date}_manager-lists-beside-target.png", beside_target(dump, target)),
     ]
+    for theme in ("graphite", "dark", "light"):
+        jobs.append((f"{date}_list-current-{theme}.png", current_sheet(dump, theme)))
     for name, image in jobs:
         path = out / name
         image.save(path)

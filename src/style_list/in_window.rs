@@ -24,6 +24,35 @@ pub(crate) struct Space {
     pub(crate) scroll: Id,
 }
 
+/// The "Set Current" state of a list in a window ([`super::StyleList::current_style`]).
+pub(crate) struct Marks {
+    /// The current row, if one is.
+    pub(crate) current: Option<usize>,
+    /// The row whose pill was pressed this frame.
+    pub(crate) pressed: Option<usize>,
+    /// Which rows are named entries (placeholders are not).
+    pub(crate) named: Vec<bool>,
+}
+
+impl Marks {
+    /// Whether row `index` can be made current.
+    fn has(&self, index: usize) -> bool {
+        self.named.get(index).copied().unwrap_or(false)
+    }
+}
+
+/// Whether the pointer or the keyboard is on a row: its pill shows. The row
+/// gave up the focus on the last frame, so the pill is drawn this frame too
+/// and Tab from the row lands on it (egui only moves to what is drawn).
+fn pill_wanted(ui: &Ui, area: Rect, row: &egui::Response, pill: Id) -> bool {
+    let had_key = pill.with("row_had_focus");
+    let had = ui.data(|d| d.get_temp::<bool>(had_key)).unwrap_or(false);
+    let now = row.has_focus();
+    ui.data_mut(|d| d.insert_temp(had_key, now));
+    ui.is_enabled()
+        && (ui.rect_contains_pointer(area) || now || had || ui.memory(|m| m.has_focus(pill)))
+}
+
 /// The height of a row with a wide sample.
 const SAMPLE_ROW: f32 = 32.0;
 /// The sample's inset from the row's top and bottom, and from its right edge.
@@ -31,9 +60,10 @@ const SAMPLE_INSET_Y: f32 = 4.0;
 const SAMPLE_INSET_RIGHT: f32 = 8.0;
 /// Where the sample starts, as a share of the row's width.
 const SAMPLE_START: f32 = 0.52;
-/// A row's text inset, and the gap between two rows.
+/// A row's text inset. Rows touch: their pitch is the row's height.
 const PAD: f32 = 8.0;
-const ROW_GAP: f32 = 2.0;
+/// The gap between two rows of tiles.
+const TILE_GAP: f32 = 2.0;
 /// A tile's rename field, in from the cell's sides, and any rename field's height.
 /// In a row the field starts at the row's edge, so its text stays where the name was.
 const FIELD_EDGE: f32 = 2.0;
@@ -50,6 +80,8 @@ const TILE_TEXT: f32 = 12.0;
 /// A tile square's corner radius, and the picked tile's outline.
 const TILE_RADIUS: f32 = 6.0;
 const TILE_PICKED: f32 = 3.0;
+/// How far a tile's pill or tag sits above the square's bottom edge.
+const TILE_PILL_UP: f32 = 6.0;
 
 /// Where a row's name is cut: the sample's left edge less a gap, or the row's
 /// right padding.
@@ -121,14 +153,16 @@ pub(super) fn rows(
     samples: bool,
     editor: Option<ListEditor<'_>>,
     out: &mut StyleListResponse,
+    mut marks: Option<&mut Marks>,
 ) {
     let s = space.scale;
     let font = FontId::proportional(LIST_TEXT * s);
+    let pill_w = manager_window::pill_width(ui, s);
     let mut editor = editor;
     let mut found = false;
     ui.scope_builder(UiBuilder::new().max_rect(space.room), |ui| {
         manager_window::scroll_in(ui, space.scroll, space.room, s, |ui| {
-            ui.spacing_mut().item_spacing.y = ROW_GAP * s;
+            ui.spacing_mut().item_spacing.y = 0.0;
             let row_h = (if samples { SAMPLE_ROW } else { LIST_ROW }) * s;
             for (index, row) in rows.iter().enumerate() {
                 let editing = !found
@@ -146,6 +180,15 @@ pub(super) fn rows(
                     continue;
                 }
                 let right = name_right(rect, samples, s);
+                let marked = marks.as_deref().filter(|m| m.has(index));
+                let is_current = marked.is_some_and(|m| m.current == Some(index));
+                // A named row keeps the pill's room, so a name never moves when
+                // the pill comes and goes.
+                let name_limit = if marked.is_some() {
+                    right - pill_w - PAD * s
+                } else {
+                    right
+                };
                 if editing {
                     found = true;
                     let e = editor.as_mut().expect("this row is being edited");
@@ -174,7 +217,7 @@ pub(super) fn rows(
                 }
                 let sample = samples.then(|| sample_area(rect, s));
                 let text_left = rect.left() + PAD * s;
-                let shown = truncate_middle(ui, row.name, &font, right - text_left);
+                let shown = truncate_middle(ui, row.name, &font, name_limit - text_left);
                 let cut = shown != row.name;
                 let response = if cut {
                     response.hover_hint(row.name)
@@ -185,12 +228,15 @@ pub(super) fn rows(
                     italic: row.italic,
                     right_limit: Some(right),
                 };
+                let pill_id = response.id.with("set_current");
+                let show_pill =
+                    marked.is_some() && !is_current && pill_wanted(ui, rect, &response, pill_id);
                 manager_window::paint_row(
                     ui,
                     rect,
                     &response,
                     &shown,
-                    "",
+                    if is_current { "Current" } else { "" },
                     selected == Some(index),
                     0.0,
                     0.0,
@@ -199,6 +245,14 @@ pub(super) fn rows(
                 );
                 if let (Some(area), Some(paint)) = (sample, &row.thumbnail) {
                     paint(&clipped(ui, area), area);
+                }
+                if show_pill {
+                    let pill = manager_window::pill_rect(rect, s, pill_w);
+                    if manager_window::set_current_pill(ui, pill, pill_id, s) {
+                        if let Some(m) = marks.as_deref_mut() {
+                            m.pressed = Some(index);
+                        }
+                    }
                 }
                 if response.clicked() {
                     out.clicked = Some(index);
@@ -214,6 +268,41 @@ pub(super) fn rows(
     });
 }
 
+/// The "Set Current" pill of a tile, centred over the bottom of its `square`
+/// (never wider than the square).
+fn tile_pill(ui: &Ui, square: Rect, s: f32) -> Rect {
+    let w = manager_window::pill_width(ui, s).min(square.width());
+    let h = manager_window::PILL_HEIGHT * s;
+    Rect::from_center_size(
+        Pos2::new(
+            square.center().x,
+            square.bottom() - TILE_PILL_UP * s - h / 2.0,
+        ),
+        Vec2::new(w, h),
+    )
+}
+
+/// The "Current" tag of the current tile: the pill's place and shape, outlined,
+/// with the muted word, on the window's fill so it reads over any thumbnail.
+fn current_tag(ui: &Ui, square: Rect, s: f32) {
+    let tag = tile_pill(ui, square, s);
+    let painter = ui.painter();
+    painter.rect_filled(tag, tag.height() / 2.0, ui.visuals().window_fill);
+    painter.rect_stroke(
+        tag,
+        tag.height() / 2.0,
+        Stroke::new(1.0, control_line(ui)),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        tag.center(),
+        Align2::CENTER_CENTER,
+        "Current",
+        FontId::proportional(12.0 * s),
+        manager_window::muted_ink(ui),
+    );
+}
+
 /// The thumbnails of a list in a window: square tiles with the name under each,
 /// centred in rows. A tile is 104 wide with an 80 square, and both shrink to the
 /// room when it is narrower; there is always one per row.
@@ -224,6 +313,7 @@ pub(super) fn tiles(
     selected: Option<usize>,
     editor: Option<ListEditor<'_>>,
     out: &mut StyleListResponse,
+    mut marks: Option<&mut Marks>,
 ) {
     let s = space.scale;
     let name_font = FontId::proportional(TILE_TEXT * s);
@@ -231,7 +321,7 @@ pub(super) fn tiles(
     let mut found = false;
     ui.scope_builder(UiBuilder::new().max_rect(space.room), |ui| {
         manager_window::scroll_in(ui, space.scroll, space.room, s, |ui| {
-            ui.spacing_mut().item_spacing.y = ROW_GAP * s;
+            ui.spacing_mut().item_spacing.y = TILE_GAP * s;
             let width = ui.available_width();
             let cell_w = (TILE_CELL * s).min(width).max(1.0);
             let side = (TILE_SQUARE * s).min(cell_w);
@@ -301,6 +391,20 @@ pub(super) fn tiles(
                             *e.message = Some((field, error.clone()));
                         }
                         continue;
+                    }
+                    if marks.as_deref().is_some_and(|m| m.has(index)) {
+                        let is_current = marks.as_deref().is_some_and(|m| m.current == Some(index));
+                        let pill_id = response.id.with("set_current");
+                        if is_current {
+                            current_tag(ui, square, s);
+                        } else if pill_wanted(ui, cell, &response, pill_id) {
+                            let pill = tile_pill(ui, square, s);
+                            if manager_window::set_current_pill(ui, pill, pill_id, s) {
+                                if let Some(m) = marks.as_deref_mut() {
+                                    m.pressed = Some(index);
+                                }
+                            }
+                        }
                     }
                     let shown = truncate_middle(ui, row.name, &name_font, cell_w - 4.0 * s);
                     ui.painter().text(
