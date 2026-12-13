@@ -649,8 +649,13 @@ fn module_frame_at(
             pod_h,
         ),
     );
+    // A scope id of its own, from the row and the pod's label. An auto-
+    // numbered child takes its id from how many things the row drew before
+    // it, so every id inside shifted when a pod came or went and a press
+    // landed on an id that did not exist the frame before.
     let mut child = ui.new_child(
         egui::UiBuilder::new()
+            .scope_id(pod_scope_id(ui, label))
             .max_rect(content_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
@@ -664,6 +669,27 @@ fn module_frame_at(
         visible: ui.is_rect_visible(outer_rect) && outer_rect.width() > 0.5,
     };
     (child, outline)
+}
+
+/// The stable scope id of the pod called `label` in `ui`'s row. Two pods with
+/// the same label in one pass get different ids (the order they are drawn in
+/// breaks the tie), so they never share widget ids.
+fn pod_scope_id(ui: &egui::Ui, label: &str) -> egui::Id {
+    let seen = ui
+        .scope_id()
+        .with(("spatial_ui_kit::ribbon::pod_seen", label));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let nth = ui.data_mut(|d| {
+        let slot = d.get_temp_mut_or::<(u64, u32)>(seen, (pass, 0));
+        if slot.0 != pass {
+            *slot = (pass, 0);
+        }
+        let nth = slot.1;
+        slot.1 += 1;
+        nth
+    });
+    ui.scope_id()
+        .with(("spatial_ui_kit::ribbon::pod", label, nth))
 }
 
 /// A pod's outline, handed back by [`module_frame_at`] so the caller can paint
@@ -2276,6 +2302,198 @@ mod tests {
                 .rect_filled(rect, 0.0, egui::Color32::TRANSPARENT);
             resp
         }
+    }
+
+    // ---------------------------------------------------------------
+    // Clicks while the set of pods changes.
+
+    fn plain_pod(
+        label: &'static str,
+        key: &'static str,
+        action: i32,
+    ) -> RibbonModule<'static, i32> {
+        RibbonGroup {
+            label,
+            buttons: vec![RibbonButton {
+                key,
+                label: key,
+                action,
+                selected: false,
+                enabled: true,
+                disabled_hint: "",
+                flyout: None,
+            }],
+        }
+        .into()
+    }
+
+    /// One frame at time `t` of a row whose pods are `with_front` (a pod
+    /// "Front" before "Target", the pod under test) or not. Returns the
+    /// actions fired and whether the target's button was hovered.
+    fn pod_frame(
+        ctx: &egui::Context,
+        t: f64,
+        with_front: bool,
+        events: Vec<egui::Event>,
+        target_rect: &mut egui::Rect,
+    ) -> (Vec<i32>, bool) {
+        let mut fired = Vec::new();
+        let mut hovered = false;
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(t),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let mut modules = Vec::new();
+                if with_front {
+                    modules.push(RibbonModule::Custom {
+                        label: "Front",
+                        width: 0.0,
+                        render: Box::new(|_| Vec::new()),
+                    });
+                }
+                modules.push(plain_pod("Target", "target_key", 7));
+                struct Rec<'a>(&'a std::cell::Cell<egui::Rect>, &'a std::cell::Cell<bool>);
+                impl RibbonHost for Rec<'_> {
+                    // Wider than the slide, so the pointer stays over it.
+                    fn button_size(&self) -> egui::Vec2 {
+                        egui::vec2(120.0, 40.0)
+                    }
+
+                    fn icon_button(
+                        &self,
+                        ui: &mut egui::Ui,
+                        _key: &str,
+                        _label: &str,
+                        _selected: bool,
+                        _enabled: bool,
+                        _disabled_hint: &str,
+                    ) -> egui::Response {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(self.button_size(), egui::Sense::click());
+                        self.0.set(rect);
+                        self.1.set(resp.hovered());
+                        resp
+                    }
+                }
+                let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+                let hov = std::cell::Cell::new(false);
+                fired = ribbon_panel_modules(
+                    ui,
+                    egui::Id::unique("click_row"),
+                    modules,
+                    &[],
+                    &Rec(&rect, &hov),
+                );
+                *target_rect = rect.get();
+                hovered = hov.get();
+            },
+        )
+        .drop_without_applying_deltas();
+        (fired, hovered)
+    }
+
+    /// A pod leaves from in front of a button, which slides into its place.
+    /// A press on the button on one frame and a release on a later one must
+    /// still click it, and the pointer over it must read as hovering on every
+    /// frame, however many frames after the change the release comes.
+    #[test]
+    fn a_press_and_release_reach_a_button_while_the_pods_change() {
+        const DT: f64 = 1.0 / 60.0;
+        let press = |pos: egui::Pos2, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Where the button rests with a pod in front of it and without one;
+        // a point inside both is over it for the whole slide.
+        let rest = |with_front: bool| {
+            let ctx = egui::Context::default();
+            let mut rect = egui::Rect::NOTHING;
+            let mut t = 0.0;
+            for _ in 0..240 {
+                pod_frame(&ctx, t, with_front, Vec::new(), &mut rect);
+                t += DT;
+            }
+            rect
+        };
+        let (before, after) = (rest(true), rest(false));
+        let overlap = before.intersect(after);
+        assert!(overlap.width() > 2.0, "{before:?} {after:?}");
+        let pos = overlap.center();
+
+        // Under egui's 0.8 s limit on how long a click may last.
+        for release_after in 2..45 {
+            let ctx = egui::Context::default();
+            let mut rect = egui::Rect::NOTHING;
+            let mut t = 0.0;
+            for _ in 0..240 {
+                pod_frame(&ctx, t, true, Vec::new(), &mut rect);
+                t += DT;
+            }
+            // The front pod leaves; the pointer comes to rest on the button.
+            pod_frame(
+                &ctx,
+                t,
+                false,
+                vec![egui::Event::PointerMoved(pos)],
+                &mut rect,
+            );
+            t += DT;
+            let mut all = Vec::new();
+            let mut hovers = Vec::new();
+            for frame in 0..=release_after {
+                let events = match frame {
+                    1 => vec![press(pos, true)],
+                    f if f == release_after => vec![press(pos, false)],
+                    _ => Vec::new(),
+                };
+                let (fired, hovered) = pod_frame(&ctx, t, false, events, &mut rect);
+                t += DT;
+                all.extend(fired);
+                hovers.push(hovered);
+            }
+            assert_eq!(
+                all,
+                vec![7],
+                "released {release_after} frames after the pod left"
+            );
+            assert!(
+                hovers.iter().skip(1).all(|h| *h),
+                "hover flickered: {hovers:?} (release after {release_after})"
+            );
+        }
+    }
+
+    /// Two pods with one label never share an id, and a pod keeps its id from
+    /// one frame to the next whatever is drawn before it.
+    #[test]
+    fn a_pods_scope_id_is_stable_and_unique_per_label() {
+        let ctx = egui::Context::default();
+        let mut runs: Vec<(egui::Id, egui::Id, egui::Id)> = Vec::new();
+        for extra_before in [0, 3, 1] {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                for _ in 0..extra_before {
+                    ui.label("x");
+                }
+                runs.push((
+                    pod_scope_id(ui, "Draw"),
+                    pod_scope_id(ui, "Draw"),
+                    pod_scope_id(ui, "Edit"),
+                ));
+            })
+            .drop_without_applying_deltas();
+        }
+        assert_ne!(runs[0].0, runs[0].1, "same label, same frame");
+        assert_ne!(runs[0].0, runs[0].2);
+        assert!(runs.iter().all(|r| *r == runs[0]), "{runs:?}");
     }
 
     fn test_flyout() -> RibbonFlyout<i32> {
