@@ -17,11 +17,11 @@ pub fn swatch_size(ui: &Ui) -> Vec2 {
     Vec2::new(height * SWATCH_SIZE.x / SWATCH_SIZE.y, height)
 }
 
-/// A clickable swatch filled with `color`, outlined in the control line.
-pub fn color_swatch(ui: &mut Ui, color: Color32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(swatch_size(ui), Sense::click());
-    let scale = rect.height() / SWATCH_SIZE.y;
-    let radius = CornerRadius::same((f32::from(SWATCH_RADIUS) * scale).round() as u8);
+/// Paints a swatch into `rect`: `color`, a rounded corner of `radius` points,
+/// and the one control outline drawn last. [`color_swatch`] and the small
+/// swatch in a control ([`crate::dropdown::ControlSample::swatch`]) share it.
+pub fn paint_swatch(ui: &Ui, rect: egui::Rect, color: Color32, radius: f32) {
+    let radius = CornerRadius::same(radius.round() as u8);
     ui.painter().rect_filled(rect, radius, color);
     ui.painter().rect_stroke(
         rect,
@@ -29,6 +29,13 @@ pub fn color_swatch(ui: &mut Ui, color: Color32) -> Response {
         Stroke::new(1.0, crate::sketch::control_line(ui)),
         StrokeKind::Inside,
     );
+}
+
+/// A clickable swatch filled with `color`, outlined in the control line.
+pub fn color_swatch(ui: &mut Ui, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(swatch_size(ui), Sense::click());
+    let scale = rect.height() / SWATCH_SIZE.y;
+    paint_swatch(ui, rect, color, f32::from(SWATCH_RADIUS) * scale);
     response
 }
 

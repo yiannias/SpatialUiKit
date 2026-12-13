@@ -58,6 +58,78 @@ use crate::theme::ThemePalette;
 /// Paints one option's thumbnail into the rect it is given.
 pub type ThumbPaint<'a> = Box<dyn Fn(&Ui, Rect) + 'a>;
 
+/// A small picture before the control's text (a colour swatch, a line sample),
+/// `width` x `height` points at 100% text. When the control is too narrow it
+/// gives way before the text is cut: a sample with no [`Self::shrinks_to`]
+/// goes first; one that shrinks keeps the smaller width, and only then is the
+/// name cut in the middle (see [`sample_fit`]).
+pub struct ControlSample<'a> {
+    /// Width at 100% text.
+    pub width: f32,
+    /// Height at 100% text.
+    pub height: f32,
+    /// The narrower width at 100% text, if the sample shrinks and stays.
+    pub shrunk: Option<f32>,
+    paint: ThumbPaint<'a>,
+}
+
+impl<'a> ControlSample<'a> {
+    /// A sample drawn by `paint` into the rectangle it is given.
+    pub fn new(width: f32, height: f32, paint: impl Fn(&Ui, Rect) + 'a) -> Self {
+        Self {
+            width,
+            height,
+            shrunk: None,
+            paint: Box::new(paint),
+        }
+    }
+
+    /// Keeps `width` (at 100% text) instead of going when the control is narrow.
+    pub fn shrinks_to(mut self, width: f32) -> Self {
+        self.shrunk = Some(width);
+        self
+    }
+
+    /// A colour swatch, 24 x 12 with radius 3, shrinking to 18 when narrow.
+    pub fn swatch(color: Color32) -> Self {
+        Self::new(24.0, 12.0, move |ui, rect| {
+            let scale = crate::theme::current_text_scale(ui);
+            crate::swatch::paint_swatch(ui, rect, color, 3.0 * scale);
+        })
+        .shrinks_to(18.0)
+    }
+
+    /// A 24 wide line `thickness` points thick (at 100% text). It goes first
+    /// when the control is narrow.
+    pub fn line(thickness: f32, color: Color32) -> Self {
+        Self::new(24.0, 12.0, move |ui, rect| {
+            let scale = crate::theme::current_text_scale(ui);
+            ui.painter().line_segment(
+                [rect.left_center(), rect.right_center()],
+                Stroke::new(thickness * scale, color),
+            );
+        })
+    }
+}
+
+/// The sample's width at the control's room: `room` is what is left between
+/// the text inset and the arrow, `text` the name's width, `gap` the space
+/// after the sample, `scale` the text scale. `None` when the sample goes.
+pub fn sample_fit(
+    room: f32,
+    text: f32,
+    gap: f32,
+    sample: &ControlSample<'_>,
+    scale: f32,
+) -> Option<f32> {
+    let full = sample.width * scale;
+    let with_text = if text > 0.0 { gap + text } else { 0.0 };
+    if full + with_text <= room {
+        return Some(full);
+    }
+    sample.shrunk.map(|w| w * scale)
+}
+
 /// One entry of a [`Dropdown`].
 pub struct DropdownOption<'a> {
     /// The text shown for the entry.
@@ -457,6 +529,7 @@ pub struct Dropdown<'a> {
     italic_text: bool,
     text_color: Option<Color32>,
     control_thumb: Option<ThumbPaint<'a>>,
+    control_sample: Option<ControlSample<'a>>,
     options: Vec<DropdownOption<'a>>,
     lazy: Option<LazyOptions<'a>>,
     selected: Option<usize>,
@@ -486,6 +559,7 @@ impl<'a> Dropdown<'a> {
             italic_text: false,
             text_color: None,
             control_thumb: None,
+            control_sample: None,
             options: Vec::new(),
             lazy: None,
             selected: None,
@@ -526,6 +600,13 @@ impl<'a> Dropdown<'a> {
     /// an option.
     pub fn control_thumb(mut self, paint: impl Fn(&Ui, Rect) + 'a) -> Self {
         self.control_thumb = Some(Box::new(paint));
+        self
+    }
+    /// A swatch or line before the control's text, which gives way when the
+    /// control is narrow (see [`ControlSample`]). A cut name shows in full in
+    /// the control's hint.
+    pub fn control_sample(mut self, sample: ControlSample<'a>) -> Self {
+        self.control_sample = Some(sample);
         self
     }
     /// Adds one option.
@@ -798,7 +879,10 @@ impl<'a> Dropdown<'a> {
             thumb_side + 6.0
         } else {
             0.0
-        };
+        } + self
+            .control_sample
+            .as_ref()
+            .map_or(0.0, |c| (c.width + 6.0) * text_scale);
         let natural_w = pad + thumb_w + text_w + arrow_w;
 
         let control = match self.rect {
@@ -1150,6 +1234,8 @@ impl<'a> Dropdown<'a> {
                     style.text.gamma_multiply(0.45)
                 },
                 thumb: header_thumb,
+                sample: self.control_sample.as_ref(),
+                scale: text_scale,
                 thumb_side,
                 arrow: Some(false),
                 pad,
@@ -1158,7 +1244,15 @@ impl<'a> Dropdown<'a> {
             };
             match &self.face {
                 Some(paint) => paint(ui, control, false),
-                None => paint_face(ui, control, &face),
+                None => {
+                    let shown = paint_face(ui, control, &face);
+                    if face.sample.is_some() && shown != text && !st.open {
+                        crate::tooltips::ResponseTooltipExt::hover_hint(
+                            response.clone(),
+                            text.clone(),
+                        );
+                    }
+                }
             }
             // The one control outline (Chris, 2026-12-12): the number field's
             // 1 point line, drawn last so the face never covers it. Open and
@@ -1236,6 +1330,8 @@ impl<'a> Dropdown<'a> {
                         font: &font,
                         color: self.text_color.unwrap_or(style.text),
                         thumb: header_thumb,
+                        sample: self.control_sample.as_ref(),
+                        scale: text_scale,
                         thumb_side,
                         arrow: Some(true),
                         pad,
@@ -1244,7 +1340,9 @@ impl<'a> Dropdown<'a> {
                     };
                     match &self.face {
                         Some(paint) => paint(pui, header_rect, true),
-                        None => paint_face(pui, header_rect, &face),
+                        None => {
+                            paint_face(pui, header_rect, &face);
+                        }
                     }
                     h_resp.widget_info(|| {
                         WidgetInfo::selected(Role::Button, true, header_is_option, &text)
@@ -1533,6 +1631,8 @@ struct Face<'a, 'b> {
     font: &'a FontId,
     color: Color32,
     thumb: Option<&'b ThumbPaint<'b>>,
+    sample: Option<&'b ControlSample<'b>>,
+    scale: f32,
     thumb_side: f32,
     /// `Some(open)`: draw the arrow, pointing up when open.
     arrow: Option<bool>,
@@ -1542,8 +1642,9 @@ struct Face<'a, 'b> {
     arrow_color: Color32,
 }
 
-/// Paints the control row: thumbnail, text, arrow.
-fn paint_face(ui: &Ui, rect: Rect, face: &Face<'_, '_>) {
+/// Paints the control row: thumbnail or sample, text, arrow. Returns the text
+/// actually painted.
+fn paint_face(ui: &Ui, rect: Rect, face: &Face<'_, '_>) -> String {
     let mut left = rect.left() + face.pad;
     if let Some(paint) = face.thumb {
         let t = Rect::from_min_size(
@@ -1553,8 +1654,25 @@ fn paint_face(ui: &Ui, rect: Rect, face: &Face<'_, '_>) {
         paint(ui, t);
         left = t.right() + 6.0;
     }
+    if let Some(sample) = face.sample {
+        let gap = 6.0 * face.scale;
+        let text_w = ui
+            .painter()
+            .layout_no_wrap(face.text.to_owned(), face.font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        let room = rect.right() - left - face.arrow_w;
+        if let Some(w) = sample_fit(room, text_w, gap, sample, face.scale) {
+            let r = Rect::from_min_size(
+                Pos2::new(left, rect.center().y - sample.height * face.scale / 2.0),
+                Vec2::new(w, sample.height * face.scale),
+            );
+            (sample.paint)(ui, r);
+            left = r.right() + gap;
+        }
+    }
     let avail = rect.right() - left - face.arrow_w;
-    paint_text(
+    let shown = paint_text(
         ui,
         Pos2::new(left, rect.center().y),
         avail,
@@ -1571,6 +1689,7 @@ fn paint_face(ui: &Ui, rect: Rect, face: &Face<'_, '_>) {
             face.arrow_color,
         );
     }
+    shown
 }
 
 /// The control's arrow centred on `c`, pointing up while the list is open.
@@ -1653,6 +1772,8 @@ fn layout(
     }
 }
 
+#[cfg(test)]
+mod sample_tests;
 #[cfg(test)]
 mod scale_tests;
 #[cfg(test)]
