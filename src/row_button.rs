@@ -37,7 +37,7 @@ pub fn row_button_size(ui: &Ui, label: &str) -> Vec2 {
 /// it takes no clicks while disabled.
 pub fn row_button(ui: &mut Ui, label: &str) -> Response {
     let width = row_button_size(ui, label).x;
-    paint(ui, label, width, ui.is_enabled())
+    paint(ui, label, width, ui.is_enabled(), None)
 }
 
 /// A row button labelled `label`, `width` points wide (never narrower than
@@ -45,11 +45,45 @@ pub fn row_button(ui: &mut Ui, label: &str) -> Response {
 /// [`row_button`].
 pub fn row_button_wide(ui: &mut Ui, label: &str, width: f32) -> Response {
     let natural = row_button_size(ui, label).x;
-    paint(ui, label, width.max(natural), ui.is_enabled())
+    paint(ui, label, width.max(natural), ui.is_enabled(), None)
 }
 
-/// The row button at `width`, drawn enabled or not.
-fn paint(ui: &mut Ui, label: &str, width: f32, enabled: bool) -> Response {
+/// How a leading icon is drawn: into the rect it is given, in the colour of
+/// the button's text.
+pub type IconPaint<'a> = &'a dyn Fn(&egui::Painter, egui::Rect, Color32);
+
+/// The gap between a leading icon and the label, at the current text scale.
+fn icon_gap(ui: &Ui) -> f32 {
+    4.0 * crate::theme::current_text_scale(ui)
+}
+
+/// The size of a row button with a leading icon `icon_side` points square.
+pub fn row_button_icon_size(ui: &Ui, label: &str, icon_side: f32) -> Vec2 {
+    let base = row_button_size(ui, label);
+    Vec2::new(base.x + icon_side + icon_gap(ui), base.y)
+}
+
+/// A row button with `icon` (a square `icon_side` points wide) left of its
+/// label: the same height, padding, corner, and states as [`row_button`], the
+/// icon and the label centred together. Meant for the Add buttons.
+pub fn row_button_with_icon(
+    ui: &mut Ui,
+    label: &str,
+    icon_side: f32,
+    icon: IconPaint<'_>,
+) -> Response {
+    let width = row_button_icon_size(ui, label, icon_side).x;
+    paint(ui, label, width, ui.is_enabled(), Some((icon_side, icon)))
+}
+
+/// The row button at `width`, drawn enabled or not, with `icon` if given.
+fn paint(
+    ui: &mut Ui,
+    label: &str,
+    width: f32,
+    enabled: bool,
+    icon: Option<(f32, IconPaint<'_>)>,
+) -> Response {
     let height = row_button_size(ui, label).y;
     let sense = if enabled {
         Sense::click()
@@ -83,8 +117,17 @@ fn paint(ui: &mut Ui, label: &str, width: f32, enabled: bool) -> Response {
             .layout_no_wrap(label.to_owned(), font.clone(), ink);
         // The lowercase middle, not the line box, sits on the button's middle.
         let top = crate::text_centre::line_top_for_lowercase_middle(ui, &font, rect.center().y);
-        let left = rect.center().x - galley.size().x / 2.0;
+        let lead = icon.map_or(0.0, |(side, _)| side + icon_gap(ui));
+        let left = rect.center().x - (galley.size().x + lead) / 2.0 + lead;
         ui.painter().galley(egui::pos2(left, top), galley, ink);
+        if let Some((side, paint_icon)) = icon {
+            let at = egui::pos2(left - lead, rect.center().y - side / 2.0);
+            paint_icon(
+                ui.painter(),
+                egui::Rect::from_min_size(at, Vec2::splat(side)),
+                ink,
+            );
+        }
         // The 1 point outline is painted last, so the label never covers it.
         ui.painter().rect_stroke(
             rect,
@@ -179,6 +222,52 @@ mod tests {
                 (text + middle - rect.center().y).abs() <= 0.75,
                 "at {ppp}x the lowercase middle is off the centre"
             );
+        }
+    }
+
+    #[test]
+    fn a_row_button_with_an_icon_keeps_the_height_and_puts_the_icon_left_of_the_label() {
+        for ppp in [1.0_f32, 1.5] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            let drawn = std::cell::Cell::new(None);
+            let mut rect = Rect::NOTHING;
+            let mut plain = Rect::NOTHING;
+            let mut size = Vec2::ZERO;
+            let mut shapes = Vec::new();
+            for frame in 0..3 {
+                let mut out = ctx.run_ui(
+                    RawInput {
+                        time: Some(f64::from(frame) * 0.05),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        plain = row_button(ui, "Add").rect;
+                        size = row_button_icon_size(ui, "Add", 16.0);
+                        let paint = |_: &egui::Painter, r: Rect, _: Color32| drawn.set(Some(r));
+                        rect = row_button_with_icon(ui, "Add", 16.0, &paint).rect;
+                    },
+                );
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            assert_eq!(rect.height(), plain.height(), "{ppp}: same height");
+            assert!((rect.size() - size).length() < 0.05, "{ppp}: the size the part reports");
+            assert!(rect.width() > plain.width() + 16.0, "{ppp}: room for the icon");
+            let icon = drawn.get().expect("the icon is drawn");
+            assert_eq!(icon.size(), Vec2::splat(16.0));
+            assert!((icon.center().y - rect.center().y).abs() < 0.01);
+            let label = shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text() == "Add" => Some(t.pos.x),
+                    _ => None,
+                })
+                .last()
+                .expect("the label is painted");
+            assert!(icon.right() < label, "{ppp}: the icon is left of the label");
+            assert!(icon.left() >= rect.left() + 8.0, "{ppp}: and inside the padding");
         }
     }
 
