@@ -33,7 +33,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("choice_toggle.rs", 8), // 7 light, 1 measuring
     ("settings.rs", 6),      // 4 light, 2 measuring
     ("sketch.rs", 6),        // 4 light checkbox, 1 measuring, 1 lighten-toward-white
-    ("os_style.rs", 6), // platform hairlines (dark/light), contrast steps toward white/black, mixes
+    ("os_style.rs", 8), // platform hairlines (dark/light), contrast steps toward white/black, mixes (2 more: blend over a surface, step toward a text colour)
     // Derived or measuring, not a chosen colour: a colour computed from a
     // caller's (accent mixes, alpha), text measured for its width.
     ("command_status_panel.rs", 9), // 4 derived; 5 SSP-only defaults (cockpit caps, legacy frame border)

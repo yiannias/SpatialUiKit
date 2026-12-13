@@ -253,8 +253,14 @@ mod tests {
                 shapes = out.shapes;
             }
             assert_eq!(rect.height(), plain.height(), "{ppp}: same height");
-            assert!((rect.size() - size).length() < 0.05, "{ppp}: the size the part reports");
-            assert!(rect.width() > plain.width() + 16.0, "{ppp}: room for the icon");
+            assert!(
+                (rect.size() - size).length() < 0.05,
+                "{ppp}: the size the part reports"
+            );
+            assert!(
+                rect.width() > plain.width() + 16.0,
+                "{ppp}: room for the icon"
+            );
             let icon = drawn.get().expect("the icon is drawn");
             assert_eq!(icon.size(), Vec2::splat(16.0));
             assert!((icon.center().y - rect.center().y).abs() < 0.01);
@@ -267,7 +273,10 @@ mod tests {
                 .last()
                 .expect("the label is painted");
             assert!(icon.right() < label, "{ppp}: the icon is left of the label");
-            assert!(icon.left() >= rect.left() + 8.0, "{ppp}: and inside the padding");
+            assert!(
+                icon.left() >= rect.left() + 8.0,
+                "{ppp}: and inside the padding"
+            );
         }
     }
 

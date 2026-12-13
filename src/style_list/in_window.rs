@@ -10,11 +10,11 @@ use egui::{
 
 use super::{rename_field, FieldLook, ListEditor};
 use crate::manager_window::{self, NameStyle, LIST_ROW, LIST_TEXT};
+use crate::property_rows::text_width;
 use crate::sketch::{
     colors, control_line, field_fill, style_list_thumbnail_cell, truncate_middle,
     StyleListResponse, StyleListRow,
 };
-use crate::property_rows::text_width;
 use crate::tooltips::ResponseTooltipExt as _;
 
 /// Where a window's list is drawn: the room its rows fill, the scroll area's id,
@@ -159,7 +159,8 @@ pub(super) fn rows(
     let s = space.scale;
     let font = FontId::proportional(LIST_TEXT * s);
     let pill_w = manager_window::pill_width(ui, s);
-    let current_w = text_width(ui, "Current", &FontId::proportional(12.0 * s), Color32::WHITE);
+    let ink = ui.visuals().text_color();
+    let current_w = text_width(ui, "Current", &FontId::proportional(12.0 * s), ink);
     let mut editor = editor;
     let mut found = false;
     ui.scope_builder(UiBuilder::new().max_rect(space.room), |ui| {
@@ -229,8 +230,8 @@ pub(super) fn rows(
                 // The pill takes the right end of the name, which is cut
                 // shorter there; the rest of it stays where it was.
                 let pill_left = manager_window::pill_rect(rect, s, pill_w).left() - PAD * s;
-                let trimmed = show_pill
-                    && text_left + text_width(ui, &shown, &font, Color32::WHITE) > pill_left;
+                let trimmed =
+                    show_pill && text_left + text_width(ui, &shown, &font, ink) > pill_left;
                 let cut = shown != row.name || trimmed;
                 let response = if cut {
                     response.hover_hint(row.name)

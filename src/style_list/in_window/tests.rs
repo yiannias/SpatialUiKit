@@ -1046,7 +1046,10 @@ fn a_name_uses_the_whole_row_until_the_pill_shows() {
             && "Benchmark".starts_with(shown.trim_end_matches('\u{2026}')),
         "while the pill shows the name is cut at its right end, not in the middle: {shown:?}"
     );
-    assert!(name.pos.x + name.galley.size().x <= pill.x, "ends before the pill");
+    assert!(
+        name.pos.x + name.galley.size().x <= pill.x,
+        "ends before the pill"
+    );
 }
 
 #[test]
@@ -1061,11 +1064,22 @@ fn a_long_name_only_loses_its_right_end_when_the_pill_shows() {
     };
     rig.list(1.0, &mut lists, Vec::new());
     let idle = rig.list(1.0, &mut lists, Vec::new());
-    let idle_text = name_starting(&idle.shapes, "A Very").expect("idle name").galley.text().to_owned();
-    assert!(idle_text.contains('\u{2026}') && !idle_text.ends_with('\u{2026}'), "cut in the middle: {idle_text:?}");
+    let idle_text = name_starting(&idle.shapes, "A Very")
+        .expect("idle name")
+        .galley
+        .text()
+        .to_owned();
+    assert!(
+        idle_text.contains('\u{2026}') && !idle_text.ends_with('\u{2026}'),
+        "cut in the middle: {idle_text:?}"
+    );
     let rows = row_rects(&mut rig, 1.0, &mut lists);
     let frame = hovering(&mut rig, 1.0, &mut lists, rows[1].center());
-    let hot = name_starting(&frame.shapes, "A Very").expect("hot name").galley.text().to_owned();
+    let hot = name_starting(&frame.shapes, "A Very")
+        .expect("hot name")
+        .galley
+        .text()
+        .to_owned();
     let hot_core = hot.trim_end_matches('\u{2026}');
     assert!(
         idle_text.starts_with(hot_core) && hot.len() <= idle_text.len() + 3,
@@ -1084,7 +1098,10 @@ fn the_current_row_keeps_room_for_the_word_only() {
     };
     rig.list(1.0, &mut lists, Vec::new());
     let frame = rig.list(1.0, &mut lists, Vec::new());
-    assert!(name_text(&frame.shapes, "Benchmark").is_some(), "whole name beside Current");
+    assert!(
+        name_text(&frame.shapes, "Benchmark").is_some(),
+        "whole name beside Current"
+    );
     let word = name_text(&frame.shapes, "Current").expect("word");
     let name = name_starting(&frame.shapes, "Benchmark").unwrap();
     assert!(name.pos.x + name.galley.size().x < word.0.x);

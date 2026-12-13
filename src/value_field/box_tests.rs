@@ -95,7 +95,10 @@ fn a_multiline_field_draws_the_same_box_as_a_one_line_one() {
         });
         let multi = painted_outline(&shapes);
         assert_eq!(multi.stroke, single.stroke, "outline at {pct}%");
-        assert_eq!(multi.corner_radius, single.corner_radius, "radius at {pct}%");
+        assert_eq!(
+            multi.corner_radius, single.corner_radius,
+            "radius at {pct}%"
+        );
         assert_eq!(multi.rect.width(), single.rect.width(), "width at {pct}%");
         assert_eq!(
             box_fill(&shapes, multi.rect),

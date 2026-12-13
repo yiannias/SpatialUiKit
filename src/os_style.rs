@@ -205,7 +205,8 @@ pub(crate) fn ensure_contrast(
     if ink.a() < 255 || contrast_ratio(ink, surface) >= min {
         return ink;
     }
-    let mix = |a: u8, b: u8, t: f32| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+    let mix =
+        |a: u8, b: u8, t: f32| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
     for step in 1..=20 {
         let t = step as f32 / 20.0;
         let c = egui::Color32::from_rgb(

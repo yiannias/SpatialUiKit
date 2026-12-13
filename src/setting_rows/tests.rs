@@ -661,7 +661,9 @@ fn label_ink(out: &egui::FullOutput, text: &str) -> egui::Color32 {
         }
     }
     let mut found = None;
-    out.shapes.iter().for_each(|s| walk(&s.shape, text, &mut found));
+    out.shapes
+        .iter()
+        .for_each(|s| walk(&s.shape, text, &mut found));
     found.unwrap_or_else(|| panic!("no text {text:?}"))
 }
 
@@ -673,13 +675,19 @@ fn setting_labels_read_in_every_theme_enabled_and_disabled() {
         let surface = ctx.global_style().visuals.panel_fill;
         let mut out = None;
         for n in 0..3 {
-            out = Some(frame(&ctx, f64::from(n) * 0.1, 400.0, Vec::new(), &mut |ui| {
-                let cols = SettingColumns::for_ui(ui);
-                SettingRow::new("Plain label").show(ui, &cols, |ui| ui.label("x"));
-                SettingRow::new("Off label")
-                    .disabled("No.")
-                    .show(ui, &cols, |ui| ui.label("x"));
-            }));
+            out = Some(frame(
+                &ctx,
+                f64::from(n) * 0.1,
+                400.0,
+                Vec::new(),
+                &mut |ui| {
+                    let cols = SettingColumns::for_ui(ui);
+                    SettingRow::new("Plain label").show(ui, &cols, |ui| ui.label("x"));
+                    SettingRow::new("Off label")
+                        .disabled("No.")
+                        .show(ui, &cols, |ui| ui.label("x"));
+                },
+            ));
         }
         let out = out.unwrap();
         for (text, floor) in [("Plain label", 4.5_f32), ("Off label", 3.0)] {
