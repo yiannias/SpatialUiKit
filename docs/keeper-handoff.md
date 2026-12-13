@@ -23,6 +23,13 @@ Sheets are in `SpatialDrawingBoard/docs/design/`.
 ### 2. Command & Status (TASK-921): built in `kk-status`, awaiting the Coordinator's review
 Kit parts, all in `src/command_status_panel/`: `resize_edges` (right edge, free top or bottom edge, and corner, 6 deep, corner 12; takes `anchor_bottom`; call it where `resize_grip` was called, same `dragged()` and `drag_stopped()`), `bottom_line` (prompt, coordinates, scale, fold; coordinates are `Option<&str>`, `None` is the User Setting off), `fold_button`, `scale_dropdown`, `command_prompt`. `resize_grip` stays public (SketchPad uses it); SDB removes its call and its corner glyph in the same change that calls `resize_edges`. Pictures: `pictures::command_status`, `docs/render/command-status-pictures.py`, output `docs/render/2026-12-12_command-status-*.png`. Open: at narrow widths the readout drops out (the prompt keeps 120 points); Chris has not ruled on that.
 
+### 2b. Setting rows and list keys (built in `kk-status`, awaiting the Coordinator's look before the push)
+- `src/setting_rows.rs`: `SettingColumns::for_ui(ui)` once at the top of a settings side (control column 130 points in, never under 100 for the control; `with_control_at(x)` to line two sides up; `number_width()` is 90, `control_width()` fills). `SettingRow::new(label)` with `.mark(PropertyMark)`, `.suffix("x text")`, `.note(..)`, `.hint(..)`, `.disabled("why")`, then `.show(ui, &cols, |ui| control)`. Use it flat, or inside `rows.row(ui, |ui| ...)` of a `FoldingGroup`; the control x is the same at any depth. Share with `property_rows`: `draw_mark`, `ellipsize` (now `pub(crate)`). Labels are the muted ink; a disabled row fades it (`gray_out` goes near-white in Light).
+- `GroupRows::group_with(ui, FoldingGroup, add)`: a nested group built with `.trailing(..)` or a title style. `trailing` draws at the right edge, not after the title, so the pictures put the count in the title text ("More options (3)") like the sheet.
+- `StyleList` keys: Up, Down, Home, End (Left, Right in Thumbnails) move the pick and scroll to it, only while the user last pressed in that list and no text box or menu has the keyboard; the rename box now keeps Up and Down too (egui moved the focus out). Placeholder rows are skipped. Enter does nothing new.
+- Pictures: `pictures::setting_rows`, `docs/render/setting-rows-pictures.py` (`SETTING_ROWS_PICTURE_DIR`), output `docs/render/2026-12-12_setting-rows-*.png`.
+- Open: the changed dot sits in the gutter just before the control column (the label's left is the group's branch); the sheet does not place it. Rows with no dot let the label use that gutter. The disabled hint covers the whole 30 point line. Row pitch also depends on the host's `item_spacing.y` (set 0 on the settings side). Up and Down in Thumbnails move one tile, not one grid row.
+
 ### 3. Search Box
 The request: the Clear button is gray or gone when the box is empty. **By the code it already goes:** `src/search.rs`, `render_field`, draws it only when the box has text (`active`, line 172). So find the window where it was seen first. That window may draw its own Clear, or be on an older kit. Ask the Coordinator before changing the kit.
 
@@ -82,6 +89,7 @@ Each has an ignored test that writes the shapes and a script in `docs/render/` t
 | `pictures::main_ribbon` | `MAIN_RIBBON_PICTURE_DIR` | `main-ribbon-pictures.py` |
 | `pictures::manager_lists` | `PICTURE_DIR` | `manager-lists-pictures.py` |
 | `pictures::command_status` | `CSP_PICTURE_DIR` | `command-status-pictures.py` (also takes the proposal picture) |
+| `pictures::setting_rows` | `SETTING_ROWS_PICTURE_DIR` | `setting-rows-pictures.py` (also takes the sheet's Dimension and Text pictures) |
 
 Run: `cargo test --lib pictures::manager_lists -- --ignored`, then the script with the dump folder, `docs/render`, and the date (`manager-lists` also takes the target picture).
 

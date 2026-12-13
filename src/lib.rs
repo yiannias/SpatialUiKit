@@ -54,6 +54,9 @@ mod pictures {
     mod command_status {
         mod tests;
     }
+    mod setting_rows {
+        mod tests;
+    }
 }
 mod pod_handle;
 pub mod popup;

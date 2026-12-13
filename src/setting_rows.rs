@@ -18,7 +18,7 @@
 
 use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 
-use crate::property_rows::{draw_mark, ellipsize, label_colour, PropertyMark};
+use crate::property_rows::{draw_mark, ellipsize, PropertyMark};
 use crate::tooltips::ResponseTooltipExt;
 use crate::{manager_window, spacing, text_centre, theme};
 
@@ -31,13 +31,15 @@ const NOTE_SIZE: f32 = 11.0;
 /// A number field's width: one width down the column so the numbers line up.
 pub const NUMBER_WIDTH: f32 = 90.0;
 /// How far the control column starts from the side's left edge.
-const LABEL_COLUMN: f32 = 164.0;
+const LABEL_COLUMN: f32 = 130.0;
 /// The least room the control column keeps.
 const CONTROL_MIN: f32 = 100.0;
 /// The room the changed dot takes before the control column, and where its
 /// centre sits in it (from the control's left edge).
-const MARK_ROOM: f32 = 22.0;
-const MARK_CENTRE: f32 = 10.0;
+const MARK_ROOM: f32 = 16.0;
+const MARK_CENTRE: f32 = 8.0;
+/// The label's gap before the control column, in a row with no dot.
+const LABEL_GAP: f32 = 6.0;
 /// The space between a field and its suffix.
 const SUFFIX_GAP: f32 = 6.0;
 
@@ -56,7 +58,7 @@ pub struct SettingColumns {
 impl SettingColumns {
     /// The columns for the room `ui` has left, which must be the settings
     /// side's own contents (outside every group). The control column starts
-    /// 164 points in, or where 100 points are left for it in a narrow side.
+    /// 130 points in, or where 100 points are left for it in a narrow side.
     pub fn for_ui(ui: &Ui) -> Self {
         let scale = theme::current_text_scale(ui);
         let room = ui.available_rect_before_wrap();
@@ -172,10 +174,13 @@ impl<'a> SettingRow<'a> {
         let s = theme::current_text_scale(ui);
         let font = spacing::row_text_font(ui);
         let enabled = self.disabled.is_none() && ui.is_enabled();
+        // A manager's labels are the muted ink; a row that can't change fades it toward the
+        // surface (gray_out goes near-white in Light).
+        let muted_label = manager_window::muted_ink(ui);
         let colour = if enabled {
-            label_colour(ui, self.label)
+            muted_label
         } else {
-            ui.visuals().gray_out(label_colour(ui, self.label))
+            muted_label.gamma_multiply(0.5)
         };
         let label_x = ui.available_rect_before_wrap().left();
         let note_h = if self.note.is_some() {
@@ -235,7 +240,13 @@ impl<'a> SettingRow<'a> {
 
         // The label, cut with an ellipsis to the room before the dot; the full
         // label is the hint when it was cut.
-        let room = (columns.control - MARK_ROOM * s - label_x).max(0.0);
+        // A row with no dot lets its label use the dot's room.
+        let kept = if self.mark == PropertyMark::None {
+            LABEL_GAP
+        } else {
+            MARK_ROOM
+        };
+        let room = (columns.control - kept * s - label_x).max(0.0);
         let shown = ellipsize(ui, self.label, room, &font, colour);
         let cut = shown != self.label;
         let galley = ui.painter().layout_no_wrap(shown, font.clone(), colour);

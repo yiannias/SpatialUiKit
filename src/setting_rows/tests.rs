@@ -168,10 +168,10 @@ fn every_control_starts_at_one_x_at_any_depth_and_numbers_share_a_width() {
 }
 
 #[test]
-fn the_control_column_sits_164_points_in_and_keeps_100_in_a_narrow_side() {
+fn the_control_column_sits_130_points_in_and_keeps_100_in_a_narrow_side() {
     for (percent, width, expected) in [
-        (100, 400.0, 164.0),
-        (125, 400.0, 205.0),
+        (100, 400.0, 130.0),
+        (125, 400.0, 162.5),
         (100, 220.0, 120.0),
     ] {
         let ctx = ctx_at(percent);
@@ -263,7 +263,7 @@ fn a_set_value_shows_the_dot_in_the_gutter_and_the_row_shows_the_arrow_on_hover(
     let dots = circles(&idle);
     assert_eq!(dots.len(), 1, "one dot, for the one set row: {dots:?}");
     assert!(
-        dots[0].x < cols.control && dots[0].x > cols.control - 22.0,
+        dots[0].x < cols.control && dots[0].x > cols.control - 16.0,
         "the dot is in the gutter: {dots:?} control {}",
         cols.control
     );
@@ -290,7 +290,7 @@ fn clicking_the_mark_resets_and_the_hint_names_the_default() {
     };
     settle(&ctx, 400.0, None, &mut body);
     let cols = cols_at.get().expect("ran");
-    let dot = Pos2::new(cols.control - 12.0, TOP + 15.0);
+    let dot = Pos2::new(cols.control - 8.0, TOP + 15.0);
     let hinted = settle(&ctx, 400.0, Some(dot), &mut body);
     assert!(
         texts(&hinted)
@@ -465,6 +465,10 @@ fn a_disabled_labels_gray_differs_from_an_enabled_one() {
     let (live, dead) = (colour("Live"), colour("Dead"));
     // The painter's galleys are laid out with the colour at the layout step.
     assert_ne!(live, dead);
+    assert!(
+        dead.a() < live.a(),
+        "faded toward the surface, not toward white"
+    );
 }
 
 #[test]
