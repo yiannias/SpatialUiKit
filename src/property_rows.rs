@@ -328,7 +328,7 @@ impl NestedRows {
 /// A single nested row gets no branch.
 pub fn nested_rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, &mut NestedRows) -> R) -> R {
     let s = theme::current_text_scale(ui);
-    let trunk_top = ui.cursor().top() - 8.0 * s;
+    let trunk_top = ui.cursor().top() - 6.0 * s;
     let trunk_x = PropertyColumns::for_ui(ui).left + TRUNK_X * s;
     // The branches are painted after the rows, into a slot reserved first.
     let slot = ui.painter().add(Shape::Noop);
@@ -405,21 +405,14 @@ pub fn property_heading(ui: &mut Ui, id: Id, title: &str, default_open: bool) ->
 
     let strong = crate::interface_tokens::theme_colors(ui)
         .map_or_else(|| ui.visuals().strong_text_color(), |c| c.text_strong);
-    let title_rect = Rect::from_min_max(Pos2::new(row.left() + LABEL_X * s, row.top()), row.max);
-    let mut title_ui = ui.new_child(
-        UiBuilder::new()
-            .max_rect(title_rect)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    title_ui.add(
-        egui::Label::new(
-            egui::RichText::new(title)
-                .size(TITLE_SIZE * s)
-                .color(strong)
-                .strong(),
-        )
-        .selectable(false),
-    );
+    // Centred by the lowercase middle, like every label and field.
+    let title_font = FontId::proportional(TITLE_SIZE * s);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), title_font.clone(), strong);
+    let top = text_centre::line_top_for_lowercase_middle(ui, &title_font, row.center().y);
+    ui.painter()
+        .galley(Pos2::new(row.left() + LABEL_X * s, top), galley, strong);
     open
 }
 

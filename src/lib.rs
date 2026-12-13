@@ -41,6 +41,9 @@ mod pictures {
     mod main_ribbon {
         mod tests;
     }
+    mod properties {
+        mod tests;
+    }
 }
 mod pod_handle;
 pub mod popup;

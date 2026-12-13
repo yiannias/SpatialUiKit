@@ -20,8 +20,8 @@ enum Kind {
 
 fn sample(kind: Kind) -> ControlSample<'static> {
     match kind {
-        Kind::Line => ControlSample::line(1.5, Color32::WHITE),
-        Kind::Swatch => ControlSample::swatch(Color32::RED),
+        Kind::Line => ControlSample::line(1.5, Color32::PLACEHOLDER),
+        Kind::Swatch => ControlSample::swatch(Color32::PLACEHOLDER),
     }
 }
 
@@ -56,8 +56,8 @@ fn frame(
                 ),
             );
             let base = match kind {
-                Kind::Line => ControlSample::line(1.5, Color32::WHITE),
-                Kind::Swatch => ControlSample::swatch(Color32::RED),
+                Kind::Line => ControlSample::line(1.5, Color32::PLACEHOLDER),
+                Kind::Swatch => ControlSample::swatch(Color32::PLACEHOLDER),
             };
             let probe = ControlSample::new(base.width, base.height, |_, r| {
                 widths.borrow_mut().push(r.width());
@@ -94,7 +94,7 @@ fn text_width(ctx: &egui::Context, text: &str) -> f32 {
         let font = crate::spacing::row_text_font(ui);
         w = ui
             .painter()
-            .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+            .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
             .size()
             .x;
     })

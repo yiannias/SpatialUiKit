@@ -1658,7 +1658,11 @@ fn paint_face(ui: &Ui, rect: Rect, face: &Face<'_, '_>) -> String {
         let gap = 6.0 * face.scale;
         let text_w = ui
             .painter()
-            .layout_no_wrap(face.text.to_owned(), face.font.clone(), Color32::WHITE)
+            .layout_no_wrap(
+                face.text.to_owned(),
+                face.font.clone(),
+                Color32::PLACEHOLDER,
+            )
             .size()
             .x;
         let room = rect.right() - left - face.arrow_w;

@@ -12,17 +12,17 @@ From PC-Claude-KitKeeper-1. Read your role sheet first: `SpatialDrawingBoard/doc
 - Sliding pods for both ribbons (TASK-922): `mini_ribbon::show_sliding_floating`, `ribbon::ribbon_panel_sliding`. The SDB side waits on TASK-931. Coder notes are on TASK-922.
 - The style list inside manager windows (TASK-919): `ManagerBody::style_list`, `manager_window::equal_buttons`.
 
-**Done, not pushed:** branch `kk-properties`, folder `SpatialUiKit-wt-main-ribbon`. Step 1 of Properties, `src/property_rows.rs`: `PropertyRow`, `PropertyMark`, `PropertyColumns`, `nested_rows`, `property_heading`. 775 lib tests pass. **No pictures have been made and no app built with it.**
+**Done, not pushed:** branch `kk-properties`, folder `SpatialUiKit-wt-main-ribbon`. Properties steps 1 and 2, `src/property_rows.rs` and `src/property_rows/tiles.rs`: `PropertyRow`, `PropertyMark`, `PropertyColumns`, `nested_rows`, `property_heading`, and the two-by-two block (`property_tiles`, `PropertyTile`, `TWO_COLUMN_MIN`). `dropdown::ControlSample` (`swatch`, `line`, `shrinks_to`, `Dropdown::control_sample`) and `swatch::paint_swatch`. Pictures: `pictures::properties` and `docs/render/properties-pictures.py`, output `docs/render/2026-12-12_properties-*.png`. No app has been built with it yet.
 
 ## What Is Left, in This Order
 Sheets are in `SpatialDrawingBoard/docs/design/`.
 
-### 1. Properties
-Approved: `2026-12-12_properties-study.md`, with `2026-12-12_properties-study-answers.md`, which wins. Appearance is **B, two by two**.
-- **Step 2, the two-by-two block:** label over one framed control, the mark at the label's right end, no third line. When a control is too narrow, the line sample goes first, then the swatch shrinks from 24 to 18, then the name is cut in the middle with the full name in the hint. Under about 120 points each, one column.
-- **Step 3, the gray for a followed value:** from the theme, at least 4.5 to 1 on both a number field and a dropdown, for fields, dropdowns, and the "By category" words beside a swatch or switch. `Dropdown::text_color` exists; `NumberField` has no such option yet. In the built-in Light theme, `sketch::colors` gives Dark's colors, so test Light on its own.
+### 1. Properties (steps 3 and 4 left)
+Approved: `2026-12-12_properties-study.md`, with `2026-12-12_properties-study-answers.md`, which wins. Appearance is **B, two by two** (done).
+- **Step 3, the gray for a followed value:** from the theme, at least 4.5 to 1 on both a number field and a dropdown, for fields, dropdowns, and the "By category" words beside a swatch or switch. `Dropdown::text_color` exists; `NumberField` has no such option yet. In the built-in Light theme, `sketch::colors` gives Dark's colors, so test Light on its own. The pictures still show followed values in full text color.
 - **Step 4, centering:** text within 1 pixel of the middle in every field and dropdown. Letters by their lowercase middle, digits by the digits (`text_centre`), and text with neither, such as "<>", by the mark itself. That last rule does not exist yet.
-- **Then pictures:** 300 and 360 wide, 100% and 125%, Graphite, Dark, and Light, beside the study's own pictures. Look closely at step 1 here: the heading title is centered by its box, not its lowercase middle; the nested line starts 8 points above the bottom of the parent's row, which the sheet does not fix; and the column edges can be off by 0.05 points because egui rounds.
+- **Open:** `TWO_COLUMN_MIN` is 80 points at 100% text, not the sheet's "about 120" (120 would put 300 wide panels in one column at every zoom, against the approved pictures). The study's "Continuous" at 125%, 300 wide, now reads "Con...ous" (middle cut, as told). The tile label with a mark is cut at 14 points before the edge; without a mark it uses the whole width.
+- **Pictures:** the scene's preview well and the Hidden, Locked, and Prints rows are not drawn; the test font has no bold, so headings are regular weight.
 
 ### 2. Command & Status (TASK-921)
 `2026-12-12_second-look.md`, the "Command & Status" row and "the rest", and `2026-12-12_second-look-answers.md`, item 2. Option A with Chris's four changes. Code: `src/command_status_panel.rs`. **Do not remove `resize_grip` until dragging the panel's edges works, in the same change.** SketchPad uses `resize_grip` too, in its own `ssp-ui/src/chrome/command_status_panel.rs`.

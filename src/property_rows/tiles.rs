@@ -13,16 +13,18 @@ use crate::{settings, spacing, text_centre, theme};
 const TILE_HEIGHT: f32 = 52.0;
 /// The label's lowercase middle, and the mark's centre, below the tile's top.
 const LABEL_MIDDLE: f32 = 9.0;
-/// The control's top edge below the tile's top.
-const CONTROL_TOP: f32 = 20.0;
+/// The control's centre below the tile's top: 22 below the label's middle,
+/// whatever the control's height.
+const CONTROL_CENTRE: f32 = 31.0;
 /// What a tile keeps below its control.
 const BELOW_CONTROL: f32 = 10.0;
 /// Between the two columns.
 const COLUMN_GAP: f32 = 12.0;
 /// The mark's centre, in from the tile's right edge: its 12 point arrow ends on the edge.
 const MARK_INSET: f32 = 6.0;
-/// What the label leaves free at its right end for the mark.
-const MARK_ROOM: f32 = 16.0;
+/// What the label leaves free at its right end when the tile has a mark: the
+/// arrow's 12 points from the edge, and 2 of air.
+const MARK_ROOM: f32 = 14.0;
 
 /// A control is never narrower than this (points at 100% text) in a two
 /// column block; under it the block goes to one column. The study named about
@@ -112,7 +114,10 @@ impl PropertyTiles {
         }
         let remembered = ui.data(|d| d.get_temp::<f32>(self.row_key)).unwrap_or(0.0);
         let control_h = standard.max(remembered);
-        let tile_h = (TILE_HEIGHT * s).max((CONTROL_TOP + BELOW_CONTROL) * s + control_h);
+        // The control hangs from a fixed centre line, so a standard one is 22 points
+        // (times the zoom) under the label's middle, and a taller one grows down.
+        let control_top = CONTROL_CENTRE * s - standard / 2.0;
+        let tile_h = (TILE_HEIGHT * s).max(control_top + control_h + BELOW_CONTROL * s);
         if column == 0 {
             // One allocation with no gap after it, as a row's.
             let gap = ui.spacing().item_spacing.y;
@@ -128,7 +133,7 @@ impl PropertyTiles {
         let top = self.row.top();
         let rect = Rect::from_min_size(Pos2::new(x, top), Vec2::new(self.cell, tile_h));
         let control_rect = Rect::from_min_size(
-            Pos2::new(x, top + CONTROL_TOP * s),
+            Pos2::new(x, top + control_top),
             Vec2::new(self.cell, control_h),
         );
         let mut child = ui.new_child(
@@ -156,15 +161,21 @@ impl PropertyTiles {
         }
 
         // The label sits by its lowercase middle, like the text in the control below it.
-        let room = (self.cell - MARK_ROOM * s).max(0.0);
+        // A tile with no mark lets its label use the whole width.
+        let room = match tile.mark {
+            PropertyMark::None => self.cell,
+            _ => (self.cell - MARK_ROOM * s).max(0.0),
+        };
         let shown = ellipsize(ui, tile.label, room, &font, colour);
         let cut = shown != tile.label;
         let galley = ui.painter().layout_no_wrap(shown, font.clone(), colour);
         let label_top =
             text_centre::line_top_for_lowercase_middle(ui, &font, top + LABEL_MIDDLE * s);
         ui.painter().galley(Pos2::new(x, label_top), galley, colour);
-        let label_rect =
-            Rect::from_min_size(Pos2::new(x, top), Vec2::new(room, (CONTROL_TOP - 1.0) * s));
+        let label_rect = Rect::from_min_size(
+            Pos2::new(x, top),
+            Vec2::new(room, (CONTROL_CENTRE - 12.0) * s),
+        );
         let label_id = ui.scope_id().with(("property_tile_label", tile.label));
         let label_response = ui.interact(label_rect, label_id, Sense::hover());
         let hint = if cut { Some(tile.label) } else { tile.hint };

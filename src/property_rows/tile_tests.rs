@@ -32,10 +32,11 @@ fn appearance(ui: &mut Ui, marks: [PropertyMark<'_>; 4], seen: &mut Seen) -> Vec
 const NO_MARKS: [PropertyMark<'static>; 4] = [PropertyMark::None; 4];
 
 fn tiles_at(percent: u16, width: f32) -> Seen {
-    let ctx = ctx_at(percent);
+    let ctx = ctx_at(100);
     let seen = RefCell::new(Vec::new());
     let mut body = |ui: &mut Ui| {
         seen.borrow_mut().clear();
+        crate::window_zoom::apply(ui, percent as f32 / 100.0);
         appearance(ui, NO_MARKS, &mut seen.borrow_mut());
     };
     frame(&ctx, width, Vec::new(), &mut body);
@@ -104,11 +105,12 @@ fn a_block_is_two_tiles_tall_for_four_and_goes_to_one_column_when_narrow() {
 fn the_label_the_mark_and_the_control_follow_the_measures() {
     for percent in [100, 125, 150] {
         let s = percent as f32 / 100.0;
-        let ctx = ctx_at(percent);
+        let ctx = ctx_at(100);
         let seen = RefCell::new(Vec::new());
         let middle = RefCell::new(0.0);
         let mut body = |ui: &mut Ui| {
             seen.borrow_mut().clear();
+            crate::window_zoom::apply(ui, s);
             let font = spacing::row_text_font(ui);
             *middle.borrow_mut() = text_centre::lowercase_middle(ui, &font);
             appearance(
@@ -292,10 +294,11 @@ fn a_label_too_long_for_its_tile_is_cut_and_shows_in_full_in_the_hint() {
 
 #[test]
 fn the_first_frame_matches_the_second() {
-    let ctx = ctx_at(125);
+    let ctx = ctx_at(100);
     let seen = RefCell::new(Vec::new());
     let mut body = |ui: &mut Ui| {
         seen.borrow_mut().clear();
+        crate::window_zoom::apply(ui, 1.25);
         appearance(ui, NO_MARKS, &mut seen.borrow_mut());
     };
     let first = frame(&ctx, 254.0, Vec::new(), &mut body);
@@ -330,4 +333,60 @@ fn a_tall_control_makes_its_whole_row_taller_and_keeps_the_room_around_it() {
     assert!((seen[0].0.height() - 90.0).abs() < 0.6, "{:?}", seen[0]);
     assert_eq!(seen[0].0.top(), seen[1].0.top());
     assert!((seen[2].0.top() - seen[0].0.top() - seen[0].0.height()).abs() < 0.6);
+}
+
+/// Transparency fits whole in a 300 wide panel at 125% (the study's picture
+/// shows it), as long as the tile has no mark to leave room for.
+#[test]
+fn a_label_without_a_mark_uses_the_tile_s_whole_width() {
+    let ctx = ctx_at(100);
+    let mut body = |ui: &mut Ui| {
+        crate::window_zoom::apply(ui, 1.25);
+        appearance(ui, NO_MARKS, &mut Vec::new());
+    };
+    frame(&ctx, 254.0, Vec::new(), &mut body);
+    let out = frame(&ctx, 254.0, Vec::new(), &mut body);
+    let names: Vec<String> = texts(&out).into_iter().map(|(t, _)| t).collect();
+    assert!(names.contains(&"Transparency".to_owned()), "{names:?}");
+}
+
+/// The panel zoom (Ctrl+wheel) scales the 22 point control with the text, so
+/// the tile is 52 times the zoom, the control 22 times it, and the label's
+/// middle stays 22 times the zoom above the control's centre.
+#[test]
+fn a_zoomed_panel_scales_the_whole_tile() {
+    for zoom in [1.0_f32, 1.25, 1.5] {
+        let ctx = ctx_at(100);
+        let seen = RefCell::new(Vec::new());
+        let mut body = |ui: &mut Ui| {
+            seen.borrow_mut().clear();
+            crate::window_zoom::apply(ui, zoom);
+            property_tiles(ui, |ui, tiles| {
+                let out = tiles.tile(ui, PropertyTile::new("Lineweight"), |ui| {
+                    let w = ui.available_width();
+                    crate::dropdown::Dropdown::new(("zoomed", zoom.to_bits()))
+                        .selected_text("0.50 mm")
+                        .width(w)
+                        .truncate()
+                        .show(ui);
+                });
+                seen.borrow_mut().push((out.tile, out.control));
+            });
+        };
+        frame(&ctx, 400.0, Vec::new(), &mut body);
+        frame(&ctx, 400.0, Vec::new(), &mut body);
+        let (tile, control) = seen.borrow()[0];
+        assert!(
+            (control.height() - 22.0 * zoom).abs() < 0.06,
+            "{zoom}: {control:?}"
+        );
+        assert!(
+            (tile.height() - 52.0 * zoom).abs() < 0.06,
+            "{zoom}: {tile:?}"
+        );
+        assert!(
+            (control.center().y - tile.top() - 31.0 * zoom).abs() < 0.06,
+            "{zoom}: {tile:?} {control:?}"
+        );
+    }
 }

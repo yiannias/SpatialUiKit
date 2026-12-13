@@ -454,3 +454,77 @@ fn a_tall_control_keeps_its_room_above_and_below() {
     frame(&ctx, 254.0, Vec::new(), &mut body);
     assert!((row.borrow().height() - 68.0).abs() < 0.6, "{row:?}");
 }
+
+/// The heading's title is centred by its lowercase middle, like every label
+/// and field, not by its line box (which puts it low): its middle is on the
+/// fold arrow's centre line.
+#[test]
+fn a_heading_title_is_centred_by_its_lowercase_middle() {
+    for percent in [100, 125, 150] {
+        let ctx = ctx_at(percent);
+        let s = percent as f32 / 100.0;
+        let mut middle = 0.0;
+        let mut centre = 0.0;
+        let mut body = |ui: &mut Ui| {
+            let font = egui::FontId::proportional(TITLE_SIZE * s);
+            middle = text_centre::lowercase_middle(ui, &font);
+            centre = ui.cursor().top() + (HEADING_GAP + ROW_HEIGHT / 2.0) * s;
+            property_heading(ui, Id::unique("centred_heading"), "Appearance", true);
+        };
+        frame(&ctx, 254.0, Vec::new(), &mut body);
+        let out = frame(&ctx, 254.0, Vec::new(), &mut body);
+        let (_, pos) = texts(&out)
+            .into_iter()
+            .find(|(t, _)| t == "Appearance")
+            .expect("the title is painted");
+        assert!(
+            (pos.y + middle - centre).abs() < 0.6,
+            "{percent}%: title middle {} row centre {centre}",
+            pos.y + middle
+        );
+    }
+}
+
+/// The trunk starts 6 points above the bottom of the parent's row: 9 under
+/// the label's middle in a 30 point row (as drawn in the study), and still
+/// clear of the second line of a two-line label.
+#[test]
+fn the_trunk_starts_6_points_above_the_parents_bottom() {
+    for (label, percent) in [
+        ("Units", 100),
+        ("Leader for moved text", 100),
+        ("Units", 125),
+    ] {
+        let s = percent as f32 / 100.0;
+        let ctx = ctx_at(percent);
+        let parent = RefCell::new(Rect::NOTHING);
+        let mut body = |ui: &mut Ui| {
+            let out = PropertyRow::new(label).show(ui, |_| ());
+            *parent.borrow_mut() = out.row;
+            nested_rows(ui, |ui, rows| {
+                rows.row(ui, PropertyRow::new("Precision"), |_| ());
+                rows.row(ui, PropertyRow::new("Rounding"), |_| ());
+            });
+        };
+        let out = frame(&ctx, 254.0, Vec::new(), &mut body);
+        let mut tops = Vec::new();
+        fn walk(shape: &S, tops: &mut Vec<f32>) {
+            match shape {
+                S::LineSegment { points, .. } if points[0].x == points[1].x => {
+                    tops.push(points[0].y.min(points[1].y))
+                }
+                S::Vec(v) => v.iter().for_each(|s| walk(s, tops)),
+                _ => {}
+            }
+        }
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut tops));
+        assert_eq!(tops.len(), 1);
+        let row = *parent.borrow();
+        assert!(
+            (row.bottom() - tops[0] - 6.0 * s).abs() < 0.06,
+            "{label} at {percent}%: row bottom {} trunk top {}",
+            row.bottom(),
+            tops[0]
+        );
+    }
+}
