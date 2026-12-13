@@ -40,6 +40,8 @@ const MARK_ROOM: f32 = 16.0;
 const MARK_CENTRE: f32 = 8.0;
 /// The label's gap before the control column, in a row with no dot.
 const LABEL_GAP: f32 = 6.0;
+/// Space kept between the reset arrow's painted end and the control.
+const ARROW_CLEAR: f32 = 3.0;
 /// The space between a field and its suffix.
 const SUFFIX_GAP: f32 = 6.0;
 
@@ -228,9 +230,13 @@ impl<'a> SettingRow<'a> {
         // The mark sits in the gutter before the control column, so it never
         // meets a group's branch at the label's left.
         let mark_centre = Pos2::new(columns.control - (MARK_ROOM - MARK_CENTRE) * s, centre_y);
+        // The reset arrow reaches further right than the dot: it moves left,
+        // the dot stays, so its end keeps 3 points clear of the control.
+        let clear = ARROW_CLEAR * s + crate::settings::reset_arrow_reach(ui);
+        let arrow_centre = Pos2::new(mark_centre.x.min(columns.control - clear), centre_y);
         let mark_id = ui.scope_id().with(("setting_mark", self.label));
         let reset = if enabled {
-            draw_mark(ui, self.mark, mark_id, mark_centre, row)
+            draw_mark(ui, self.mark, mark_id, mark_centre, arrow_centre, row)
         } else {
             if self.mark != PropertyMark::None {
                 crate::settings::paint_changed_dot(ui, mark_centre);

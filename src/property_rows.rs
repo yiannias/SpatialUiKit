@@ -190,7 +190,7 @@ impl<'a> PropertyRow<'a> {
 
         let mark_centre = Pos2::new(cols.mark, centre_y);
         let id = ui.scope_id().with(("property_mark", self.label));
-        let reset = draw_mark(ui, self.mark, id, mark_centre, row);
+        let reset = draw_mark(ui, self.mark, id, mark_centre, mark_centre, row);
 
         // A one-line label sits by its lowercase middle, like the control
         // beside it; a two-line label is centred on the row's centre line.
@@ -236,12 +236,14 @@ pub(crate) fn draw_mark(
     mark: PropertyMark<'_>,
     id: Id,
     centre: Pos2,
+    arrow_centre: Pos2,
     row: Rect,
 ) -> bool {
     match mark {
         PropertyMark::None => false,
         PropertyMark::Set { reset_to } => {
-            settings::changed_mark(ui, id, centre, row, reset_to).clicked()
+            settings::changed_mark_with_arrow_at(ui, id, centre, arrow_centre, row, reset_to)
+                .clicked()
         }
         PropertyMark::Locked => {
             settings::paint_changed_dot(ui, centre);

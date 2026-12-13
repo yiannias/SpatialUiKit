@@ -521,3 +521,64 @@ fn a_group_inside_a_group_takes_a_trailing_count_and_hangs_from_its_parent() {
     assert!(inner.y > direction.y, "the group is under the row");
     assert!(count.x > inner.x, "the count is after the title");
 }
+
+/// Every point of every path or line the frame painted between `x0` and `x1`
+/// across, and `y0` and `y1` down.
+fn points_in(out: &egui::FullOutput, x0: f32, x1: f32, y0: f32, y1: f32) -> Vec<Pos2> {
+    fn walk(shape: &Shape, found: &mut Vec<Pos2>) {
+        match shape {
+            Shape::Path(p) => found.extend(p.points.iter().copied()),
+            Shape::LineSegment { points, .. } => found.extend(points.iter().copied()),
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, found)),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    out.shapes.iter().for_each(|s| walk(&s.shape, &mut all));
+    all.retain(|p| p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1);
+    all
+}
+
+#[test]
+fn the_reset_arrow_keeps_3_points_clear_of_the_control_and_the_dot_stays() {
+    for percent in [100, 125, 150] {
+        let s = f32::from(percent) / 100.0;
+        let ctx = ctx_at(percent);
+        let cols_at = std::cell::Cell::new(None);
+        let mut body = |ui: &mut Ui| {
+            let cols = SettingColumns::for_ui(ui);
+            cols_at.set(Some(cols));
+            SettingRow::new("Left size")
+                .mark(PropertyMark::Set {
+                    reset_to: Some("0.4"),
+                })
+                .show(ui, &cols, |ui| ui.add(egui::Button::new("x")));
+        };
+        let idle = settle(&ctx, 400.0 * s, None, &mut body);
+        let cols = cols_at.get().expect("ran");
+        let dot = circles(&idle)[0];
+        let on_row = Pos2::new(cols.left + 10.0, TOP + 15.0 * s);
+        let hovered = settle(&ctx, 400.0 * s, Some(on_row), &mut body);
+        let arrow = points_in(
+            &hovered,
+            cols.control - 40.0 * s,
+            cols.control + 40.0 * s,
+            TOP,
+            TOP + 30.0 * s,
+        );
+        // The arrow's points that lie before the control's left edge region.
+        let right = arrow
+            .iter()
+            .map(|p| p.x)
+            .filter(|x| *x < cols.control + 1.0)
+            .fold(f32::MIN, f32::max);
+        assert!(!arrow.is_empty(), "{percent}%: the arrow was painted");
+        assert!(
+            right <= cols.control - 3.0 + 0.01,
+            "{percent}%: the arrow ends at {right}, control at {}",
+            cols.control
+        );
+        // The dot did not move.
+        assert!((dot.x - (cols.control - 8.0 * s)).abs() < 0.01, "{dot:?}");
+    }
+}
