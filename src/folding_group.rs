@@ -112,13 +112,24 @@ impl GroupRows {
         default_open: bool,
         add_rows: impl FnOnce(&mut GroupRows, &mut Ui),
     ) -> bool {
+        self.group_with(
+            ui,
+            FoldingGroup::new(id, title).default_open(default_open),
+            add_rows,
+        )
+    }
+
+    /// [`Self::group`] for a group built up with [`FoldingGroup`]'s methods (a
+    /// trailing count, another title style). It is drawn nested whatever
+    /// `group` says. Returns whether it is open.
+    pub fn group_with(
+        &mut self,
+        ui: &mut Ui,
+        group: FoldingGroup<'_>,
+        add_rows: impl FnOnce(&mut GroupRows, &mut Ui),
+    ) -> bool {
         let by = INDENT * current_text_scale(ui);
-        let (open, header) = indented(ui, by, |ui| {
-            FoldingGroup::new(id, title)
-                .nested(true)
-                .default_open(default_open)
-                .draw(ui, add_rows)
-        });
+        let (open, header) = indented(ui, by, |ui| group.nested(true).draw(ui, add_rows));
         self.ends.push(Pos2::new(header.left(), header.center().y));
         open
     }

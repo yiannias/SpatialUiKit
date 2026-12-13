@@ -189,15 +189,8 @@ impl<'a> PropertyRow<'a> {
         }
 
         let mark_centre = Pos2::new(cols.mark, centre_y);
-        let mut reset = false;
-        match self.mark {
-            PropertyMark::None => {}
-            PropertyMark::Set { reset_to } => {
-                let id = ui.scope_id().with(("property_mark", self.label));
-                reset = settings::changed_mark(ui, id, mark_centre, row, reset_to).clicked();
-            }
-            PropertyMark::Locked => settings::paint_changed_dot(ui, mark_centre),
-        }
+        let id = ui.scope_id().with(("property_mark", self.label));
+        let reset = draw_mark(ui, self.mark, id, mark_centre, row);
 
         // A one-line label sits by its lowercase middle, like the control
         // beside it; a two-line label is centred on the row's centre line.
@@ -234,15 +227,38 @@ impl<'a> PropertyRow<'a> {
     }
 }
 
+/// Draws a row's mark: the one rule for Properties rows and manager setting
+/// rows. A set value shows the dot, which becomes the reset arrow while the
+/// pointer is on `row`; a locked one a still dot. Returns whether the mark was
+/// clicked (the value should go back to its default).
+pub(crate) fn draw_mark(
+    ui: &mut Ui,
+    mark: PropertyMark<'_>,
+    id: Id,
+    centre: Pos2,
+    row: Rect,
+) -> bool {
+    match mark {
+        PropertyMark::None => false,
+        PropertyMark::Set { reset_to } => {
+            settings::changed_mark(ui, id, centre, row, reset_to).clicked()
+        }
+        PropertyMark::Locked => {
+            settings::paint_changed_dot(ui, centre);
+            false
+        }
+    }
+}
+
 /// The label's colour: the one [`form::label_job`] gives form labels.
-fn label_colour(ui: &Ui, label: &str) -> Color32 {
+pub(crate) fn label_colour(ui: &Ui, label: &str) -> Color32 {
     let job = form::label_job(ui, label, &form::FormMetrics::for_ui(ui));
     job.sections
         .first()
         .map_or_else(|| ui.visuals().text_color(), |s| s.format.color)
 }
 
-fn text_width(ui: &Ui, text: &str, font: &FontId, colour: Color32) -> f32 {
+pub(crate) fn text_width(ui: &Ui, text: &str, font: &FontId, colour: Color32) -> f32 {
     ui.painter()
         .layout_no_wrap(text.to_owned(), font.clone(), colour)
         .size()
@@ -250,7 +266,7 @@ fn text_width(ui: &Ui, text: &str, font: &FontId, colour: Color32) -> f32 {
 }
 
 /// Cuts `text` with an ellipsis so it fits in `room`.
-fn ellipsize(ui: &Ui, text: &str, room: f32, font: &FontId, colour: Color32) -> String {
+pub(crate) fn ellipsize(ui: &Ui, text: &str, room: f32, font: &FontId, colour: Color32) -> String {
     if text_width(ui, text, font, colour) <= room {
         return text.to_owned();
     }

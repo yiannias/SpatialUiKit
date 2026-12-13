@@ -65,6 +65,7 @@ pub mod row_button;
 pub mod runtime_fonts;
 pub mod search;
 pub mod selection;
+pub mod setting_rows;
 pub mod settings;
 pub mod sketch;
 pub mod slide_choice;
