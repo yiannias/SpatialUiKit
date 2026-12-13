@@ -898,7 +898,14 @@ fn a_press_outside_the_list_takes_the_keyboard_away() {
     let mut lists = many_rows(5);
     take_the_keyboard(&mut rig, &mut lists);
     let outside = Pos2::new(WINDOW.x - 20.0, WINDOW.y / 2.0);
-    click(&mut rig, 1.0, &mut lists, outside, PointerButton::Primary, 1);
+    click(
+        &mut rig,
+        1.0,
+        &mut lists,
+        outside,
+        PointerButton::Primary,
+        1,
+    );
     assert!(press(&mut rig, &mut lists, Key::ArrowDown).is_empty());
 }
 
@@ -994,5 +1001,8 @@ fn a_wheel_scroll_is_not_pulled_back_to_the_pick() {
         }],
     );
     let (first, _) = settled(&mut rig, &mut lists).expect("rows shown");
-    assert!(first > 5, "the list went back to the pick: first row {first}");
+    assert!(
+        first > 5,
+        "the list went back to the pick: first row {first}"
+    );
 }

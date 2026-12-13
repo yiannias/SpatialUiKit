@@ -1047,16 +1047,16 @@ fn a_text_box_with_the_keyboard_keeps_the_arrows() {
             Pos2::new(500.0, 100.0),
             Vec2::new(200.0, 30.0),
         )));
-        area.add(egui::TextEdit::singleline(&mut text).id(egui::Id::new("beside")));
+        area.add(egui::TextEdit::singleline(&mut text).id(egui::Id::unique("beside")));
     };
     h.settle(2, &mut |ui| show(ui, &mut f));
     h.click(row_pos(0), &mut |ui| show(ui, &mut f));
     // The box takes the focus without a press, so the list still has the
     // last press: only the box's own claim on the keys stops the list.
     h.ctx
-        .memory_mut(|m| m.request_focus(egui::Id::new("beside")));
+        .memory_mut(|m| m.request_focus(egui::Id::unique("beside")));
     h.settle(2, &mut |ui| show(ui, &mut f));
-    assert!(h.ctx.memory(|m| m.has_focus(egui::Id::new("beside"))));
+    assert!(h.ctx.memory(|m| m.has_focus(egui::Id::unique("beside"))));
     h.key(Key::ArrowDown, &mut |ui| show(ui, &mut f));
     h.key(Key::End, &mut |ui| show(ui, &mut f));
     assert_eq!(f.selected, Some(0), "the text box owns the keys");

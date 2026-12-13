@@ -529,7 +529,7 @@ pub type MenuExtra<'a> = &'a mut dyn FnMut(&mut egui::Ui, &str) -> bool;
 
 /// The row the keys asked the list to scroll to, for the frame it is drawn in.
 fn reveal_id() -> egui::Id {
-    egui::Id::new("style_list_reveal_row")
+    egui::Id::unique("style_list_reveal_row")
 }
 
 /// Called by a list's row loop for every row, seen or not: scrolls the row
@@ -556,7 +556,10 @@ fn move_pick(
         .memory(|m| m.data.get_temp::<String>(last_pressed_id()))
         .is_some_and(|k| k == key);
     let menu_open = ui
-        .memory(|m| m.data.get_temp::<Option<(String, Pos2)>>(rename_menu_id(key)))
+        .memory(|m| {
+            m.data
+                .get_temp::<Option<(String, Pos2)>>(rename_menu_id(key))
+        })
         .flatten()
         .is_some();
     if !mine || menu_open || nav.is_empty() || ui.ctx().egui_wants_keyboard_input() {
