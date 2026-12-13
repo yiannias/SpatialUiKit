@@ -1834,3 +1834,51 @@ fn a_list_open_in_a_dialog_is_opaque_from_its_first_frame() {
         .expect("a row");
     assert!(row.contains("FF false"), "the row text is solid: {row}");
 }
+
+/// Chris's pictures, 2026-12-13: dropdown text sat about 2 points too high at
+/// Text Size 150%. Its lowercase middle lands within 1 pixel of the control's
+/// middle at every Text Size.
+#[test]
+fn dropdown_text_is_within_a_pixel_of_the_middle_at_every_text_size() {
+    for percent in [100_u16, 125, 150] {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
+        let control = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(200.0, 40.0));
+        let mut fx = Fx::new(control);
+        let mut found = None;
+        for frame in 0..4 {
+            let mut middle = 0.0;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64 * 0.05),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    fx.show(ui);
+                    let font = crate::spacing::row_text_font(ui);
+                    middle = crate::text_centre::lowercase_middle(ui, &font);
+                },
+            );
+            out.textures_delta.clear();
+            let drawn: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == NAMES[1] => Some(t.pos.y),
+                    _ => None,
+                })
+                .collect();
+            if let Some(&y) = drawn.first() {
+                found = Some((y, middle));
+            }
+        }
+        let (top, middle) = found.expect("the face text is painted");
+        let got = top + middle;
+        assert!(
+            (got - control.center().y).abs() <= 1.0,
+            "at {percent}% the lowercase middle is at {got}, the control's middle is {} (control {control:?})",
+            control.center().y
+        );
+    }
+}

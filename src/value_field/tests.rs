@@ -1104,3 +1104,121 @@ fn a_focused_field_keeps_its_shift_while_typing_and_settles_on_leaving() {
     let settled = run(&ctx, &mut text);
     assert_ne!(before, settled, "the field did not settle on leaving");
 }
+
+/// NaN or infinity must never leave a field (SDB-wt-cx4-managers, 2026-12-13:
+/// 25 tests panicked on `max_rect is NaN: [[-inf 324] - [NaN 344]]`). A field's
+/// rectangle is finite and exactly its own row height, whatever layout, parent
+/// size, text, or frame it is drawn in.
+mod finite_rect_tests {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Where {
+        TopDown,
+        RightToLeft,
+        CentredHorizontal,
+        PutInTallRect,
+        InfiniteScrollArea,
+    }
+
+    fn texts() -> Vec<(&'static str, bool, bool)> {
+        // (text, digits, multiline)
+        vec![
+            ("", false, false),
+            ("   ", false, false),
+            ("\u{200b}", false, false),
+            ("Name", false, false),
+            ("0.25", true, false),
+            ("<>", false, false),
+            ("line one\nline two", false, true),
+        ]
+    }
+
+    fn run(place: Where, text: &str, digits: bool, multiline: bool, password: bool, ppp: f32) {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        let mut buffer = text.to_owned();
+        for frame in 0..3 {
+            let mut seen = None;
+            let mut out = ctx.run_ui(
+                RawInput {
+                    time: Some(frame as f64 * 0.05),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut draw = |ui: &mut egui::Ui| {
+                        let mut field = if multiline {
+                            ValueField::multiline(&mut buffer)
+                        } else {
+                            ValueField::singleline(&mut buffer)
+                        };
+                        if digits {
+                            field = field.digits(true);
+                        }
+                        let shown = field
+                            .with(|e| {
+                                let e = e.id(egui::Id::new("f")).desired_width(120.0);
+                                if password {
+                                    e.password(true)
+                                } else {
+                                    e
+                                }
+                            })
+                            .show(ui);
+                        seen = Some(shown.response.response.rect);
+                    };
+                    match place {
+                        Where::TopDown => draw(ui),
+                        Where::RightToLeft => {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), draw);
+                        }
+                        Where::CentredHorizontal => {
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Center), draw);
+                        }
+                        Where::PutInTallRect => {
+                            let r =
+                                Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(200.0, 500.0));
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| draw(ui));
+                        }
+                        Where::InfiniteScrollArea => {
+                            egui::ScrollArea::horizontal().show(ui, |ui| draw(ui));
+                        }
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            if let Some(rect) = seen {
+                assert!(
+                    rect.is_finite() && !rect.any_nan(),
+                    "{place:?} {text:?} digits {digits} multi {multiline} pw {password} at {ppp}x: {rect:?}"
+                );
+                if !multiline {
+                    assert!(
+                        rect.height() < 80.0,
+                        "{place:?} {text:?}: height {} is not the row height",
+                        rect.height()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_rect_is_always_finite_and_one_row_tall() {
+        for place in [
+            Where::TopDown,
+            Where::RightToLeft,
+            Where::CentredHorizontal,
+            Where::PutInTallRect,
+            Where::InfiniteScrollArea,
+        ] {
+            for (text, digits, multi) in texts() {
+                for ppp in [1.0, 1.5] {
+                    run(place, text, digits, multi, false, ppp);
+                }
+            }
+            run(place, "secret", false, false, true, 1.0);
+        }
+    }
+}

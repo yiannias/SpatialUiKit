@@ -929,6 +929,7 @@ struct ButtonRig {
     ctx: egui::Context,
     id: Id,
     time: f64,
+    natural: bool,
 }
 
 impl ButtonRig {
@@ -939,6 +940,7 @@ impl ButtonRig {
             ctx,
             id: Id::unique("button_rig"),
             time: 0.0,
+            natural: false,
         }
     }
 
@@ -973,7 +975,11 @@ impl ButtonRig {
                             column,
                             |_| {},
                             |ui| {
-                                clicked = equal_buttons(ui, buttons);
+                                clicked = if self.natural {
+                                    natural_buttons(ui, buttons)
+                                } else {
+                                    equal_buttons(ui, buttons)
+                                };
                             },
                         );
                         b.name(ui, "Default");
@@ -1178,4 +1184,53 @@ fn tab_reaches_each_enabled_equal_button_and_skips_a_disabled_one() {
         enabled_only + 1,
         "an enabled one is a stop"
     );
+}
+
+#[test]
+fn natural_buttons_sit_at_their_own_text_widths_8_apart_in_one_row_when_they_fit() {
+    let labels = ["New", "Edit", "Copy", "Delete"];
+    let buttons: Vec<ListButton> = labels.iter().map(|l| ListButton::new(l)).collect();
+    let size = Vec2::new(1400.0, 700.0);
+    for percent in [100_u16, 150] {
+        let scale = percent as f32 / 100.0;
+        let mut rig = ButtonRig::new(percent);
+        rig.natural = true;
+        let shapes = rig.settle(size, &buttons);
+        let (l, rects) = button_rects(&shapes, size, scale);
+        assert_eq!(rects.len(), 4, "{percent}%: {rects:?}");
+        assert!(near(rects[0].left(), l.list.left()), "{percent}%: left");
+        assert!(
+            (rects[0].width() - rects[3].width()).abs() > 1.0,
+            "{percent}%: New and Delete differ in width"
+        );
+        for pair in rects.windows(2) {
+            assert!(
+                (pair[1].left() - pair[0].right() - 8.0 * scale).abs() < 0.6,
+                "{percent}%: 8 apart"
+            );
+            assert!(near(pair[0].top(), pair[1].top()), "{percent}%: one row");
+        }
+    }
+}
+
+#[test]
+fn natural_buttons_fall_back_to_equal_widths_when_one_row_does_not_fit() {
+    let labels = ["New", "Edit", "Copy", "Delete"];
+    let buttons: Vec<ListButton> = labels.iter().map(|l| ListButton::new(l)).collect();
+    let size = Vec2::new(420.0, 700.0);
+    let mut rig = ButtonRig::new(150);
+    rig.natural = true;
+    let shapes = rig.settle(size, &buttons);
+    let (l, rects) = button_rects(&shapes, size, 1.5);
+    assert_eq!(rects.len(), 4, "{rects:?}");
+    let mut by_row: Vec<&Rect> = rects.iter().collect();
+    by_row.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert!(
+        by_row[0].top() < by_row[3].top() - 1.0,
+        "they wrap: {rects:?}"
+    );
+    for r in &rects {
+        assert!(near(r.width(), rects[0].width()), "equal widths: {rects:?}");
+        assert!(r.right() <= l.list.right() + 0.5, "{r:?} past the list");
+    }
 }

@@ -1002,6 +1002,47 @@ pub fn equal_buttons(ui: &mut Ui, buttons: &[ListButton<'_>]) -> Option<usize> {
     if buttons.is_empty() {
         return None;
     }
+    equal_buttons_wrapped(ui, buttons)
+}
+
+/// Like [`equal_buttons`], but when every button fits one row at its own text
+/// width (8 points apart, scaled), they are drawn that way, each as wide as its
+/// label asks. When they do not all fit, it falls back to [`equal_buttons`]
+/// (equal widths, wrapping to fewer per row). Returns the index clicked.
+pub fn natural_buttons(ui: &mut Ui, buttons: &[ListButton<'_>]) -> Option<usize> {
+    if buttons.is_empty() {
+        return None;
+    }
+    let gap = 8.0 * crate::theme::current_text_scale(ui);
+    let natural: f32 = buttons
+        .iter()
+        .map(|b| crate::row_button::row_button_size(ui, b.label).x)
+        .sum::<f32>()
+        + gap * (buttons.len() as f32 - 1.0);
+    if natural > ui.max_rect().width() {
+        return equal_buttons_wrapped(ui, buttons);
+    }
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (i, b) in buttons.iter().enumerate() {
+            let response = ui
+                .add_enabled_ui(b.enabled, |ui| crate::row_button::row_button(ui, b.label))
+                .inner;
+            let response = match (b.hint.is_empty(), b.enabled) {
+                (true, _) => response,
+                (false, true) => response.hover_hint(b.hint),
+                (false, false) => response.disabled_hover_hint(b.hint),
+            };
+            if response.clicked() {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
+}
+
+fn equal_buttons_wrapped(ui: &mut Ui, buttons: &[ListButton<'_>]) -> Option<usize> {
     let s = crate::theme::current_text_scale(ui);
     let gap = 8.0 * s;
     let total = ui.max_rect().width();

@@ -11,20 +11,39 @@ use egui::{Color32, FontId, Ui};
 /// points below the top of the line box (its galley row). Measured from the
 /// ink of a lowercase `x`, the letter whose middle is the x-height's.
 pub fn lowercase_middle(ui: &Ui, font: &FontId) -> f32 {
+    glyph_middle(ui, font, "x", Color32::WHITE)
+}
+
+/// The middle of the ink of the first glyph of `sample`, points below the top
+/// of its line box. When the font has no glyph for it yet (a font not loaded,
+/// a zero-height font) or the numbers are not finite, the middle of the line
+/// box itself: a shift of zero. Never NaN or infinity.
+fn glyph_middle(ui: &Ui, font: &FontId, sample: &str, color: Color32) -> f32 {
     let galley = ui
         .painter()
-        .layout_no_wrap("x".to_owned(), font.clone(), Color32::WHITE);
-    let glyph = galley
-        .rows
-        .first()
-        .and_then(|row| row.glyphs.first())
-        .expect("an x has a glyph");
+        .layout_no_wrap(sample.to_owned(), font.clone(), color);
+    let box_middle = finite_or(galley.size().y / 2.0, 0.0);
+    let Some(glyph) = galley.rows.first().and_then(|row| row.glyphs.first()) else {
+        return box_middle;
+    };
     let uv = glyph.uv_rect;
     // The glyph's baseline is `pos.y` below the row's top; the ink runs from
     // `uv.offset.y` to the bottom of the glyph's own size, both measured
-    // from that baseline. The lowercase middle is halfway up the ink.
-    let ink_top = glyph.pos.y + uv.offset.y;
-    ink_top + uv.size.y / 2.0
+    // from that baseline. The middle is halfway up the ink.
+    let middle = glyph.pos.y + uv.offset.y + uv.size.y / 2.0;
+    if middle.is_finite() {
+        middle
+    } else {
+        box_middle
+    }
+}
+
+fn finite_or(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
 }
 
 /// How far a centred line box (the way egui centres text) must move so its
@@ -37,7 +56,7 @@ pub fn lowercase_shift(ui: &Ui, font: &FontId) -> f32 {
         .layout_no_wrap("x".to_owned(), font.clone(), Color32::WHITE)
         .size()
         .y;
-    row_height / 2.0 - lowercase_middle(ui, font)
+    finite_or(row_height / 2.0 - lowercase_middle(ui, font), 0.0)
 }
 
 /// Where the middle of the digits sits in one line of `font`: points below the
@@ -45,16 +64,7 @@ pub fn lowercase_shift(ui: &Ui, font: &FontId) -> f32 {
 /// is the figures' middle (digits are taller than the lowercase letters, so
 /// their middle sits higher than the lowercase middle).
 pub fn digit_middle(ui: &Ui, font: &FontId) -> f32 {
-    let galley =
-        ui.painter()
-            .layout_no_wrap("0".to_owned(), font.clone(), ui.visuals().text_color());
-    let glyph = galley
-        .rows
-        .first()
-        .and_then(|row| row.glyphs.first())
-        .expect("a 0 has a glyph");
-    let uv = glyph.uv_rect;
-    glyph.pos.y + uv.offset.y + uv.size.y / 2.0
+    glyph_middle(ui, font, "0", ui.visuals().text_color())
 }
 
 /// How far a centred line box must move so the middle of its digits, not its
@@ -66,7 +76,7 @@ pub fn digit_shift(ui: &Ui, font: &FontId) -> f32 {
         .layout_no_wrap("x".to_owned(), font.clone(), ui.visuals().text_color())
         .size()
         .y;
-    row_height / 2.0 - digit_middle(ui, font)
+    finite_or(row_height / 2.0 - digit_middle(ui, font), 0.0)
 }
 
 /// What a line of text is centred by.
@@ -112,7 +122,7 @@ pub fn mark_middle(ui: &Ui, font: &FontId, text: &str) -> f32 {
             bottom = bottom.max(t + size.y);
         }
     }
-    if top > bottom {
+    if !(top <= bottom) || !top.is_finite() || !bottom.is_finite() {
         return lowercase_middle(ui, font);
     }
     (top + bottom) / 2.0
@@ -136,17 +146,17 @@ pub fn shift_for(ui: &Ui, font: &FontId, text: &str) -> f32 {
         .layout_no_wrap("x".to_owned(), font.clone(), Color32::WHITE)
         .size()
         .y;
-    row_height / 2.0 - middle_of(ui, font, text)
+    finite_or(row_height / 2.0 - middle_of(ui, font, text), 0.0)
 }
 
 /// The top of a line box, in points, whose middle for `text` lands on `centre_y`.
 pub fn line_top_for_text(ui: &Ui, font: &FontId, text: &str, centre_y: f32) -> f32 {
-    centre_y - middle_of(ui, font, text)
+    finite_or(centre_y - middle_of(ui, font, text), centre_y)
 }
 
 /// The top of a line box, in points, whose lowercase middle lands on `centre_y`.
 pub fn line_top_for_lowercase_middle(ui: &Ui, font: &FontId, centre_y: f32) -> f32 {
-    centre_y - lowercase_middle(ui, font)
+    finite_or(centre_y - lowercase_middle(ui, font), centre_y)
 }
 
 #[cfg(test)]
@@ -397,5 +407,67 @@ mod kind_tests {
         assert_eq!(middle_kind("<>"), Middle::Mark);
         assert_eq!(middle_kind("ABC"), Middle::Mark);
         assert_eq!(middle_kind(""), Middle::Mark);
+    }
+}
+
+#[cfg(test)]
+mod finite_tests {
+    use super::*;
+
+    /// NaN or infinity never leaves the centring rules, for any text or font,
+    /// on the very first frame (the font atlas empty) as well as later.
+    #[test]
+    fn every_centring_rule_is_finite_for_odd_text_and_fonts() {
+        let texts = [
+            "",
+            "   ",
+            "\u{200b}",
+            "\u{2022}\u{2022}\u{2022}",
+            "line one\nline two",
+            "\n",
+            "<>",
+            "0.25 mm",
+            "Continuous",
+            "\u{fffd}",
+        ];
+        let fonts = [
+            FontId::proportional(14.0),
+            FontId::proportional(1.0),
+            FontId::proportional(2.0),
+            FontId::monospace(14.0),
+            FontId::new(14.0, egui::FontFamily::Name("not loaded".into())),
+        ];
+        for ppp in [1.0, 1.5] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            for frame in 0..3 {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    for font in &fonts {
+                        let all = [
+                            lowercase_middle(ui, font),
+                            lowercase_shift(ui, font),
+                            digit_middle(ui, font),
+                            digit_shift(ui, font),
+                            line_top_for_lowercase_middle(ui, font, 30.0),
+                        ];
+                        for v in all {
+                            assert!(v.is_finite(), "{font:?} frame {frame}: {all:?}");
+                        }
+                        for text in texts {
+                            let all = [
+                                mark_middle(ui, font, text),
+                                middle_of(ui, font, text),
+                                shift_for(ui, font, text),
+                                line_top_for_text(ui, font, text, 30.0),
+                            ];
+                            for v in all {
+                                assert!(v.is_finite(), "{font:?} {text:?} frame {frame}: {all:?}");
+                            }
+                        }
+                    }
+                });
+                out.textures_delta.clear();
+            }
+        }
     }
 }

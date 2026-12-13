@@ -1250,7 +1250,7 @@ impl<'a> Dropdown<'a> {
                 color: if enabled {
                     self.text_color.unwrap_or(followed_text)
                 } else {
-                    style.text.gamma_multiply(0.45)
+                    style.text.gamma_multiply(0.6)
                 },
                 thumb: header_thumb,
                 sample: self.control_sample.as_ref(),

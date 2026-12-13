@@ -163,7 +163,13 @@ impl<'t> ValueField<'t> {
                     crate::text_centre::shift_for(ui, &font, &self.sample)
                 }
             });
-            let outer = ui.cursor();
+            // The room the layout has left, not `ui.cursor()`: a right-to-left
+            // layout's cursor runs to -inf, and a child built from it panicked
+            // on a NaN rectangle. The field is one row tall, whatever height
+            // the parent gives it (inside `ui.put` it used to take it all).
+            let shift = if shift.is_finite() { shift } else { 0.0 };
+            let mut outer = ui.available_rect_before_wrap();
+            outer.max.y = outer.min.y + height;
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(outer.translate(egui::vec2(0.0, shift)))
