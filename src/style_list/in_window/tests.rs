@@ -1147,3 +1147,70 @@ fn the_current_word_reads_on_the_picked_rows_fill_in_every_theme() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The changed dot's reset works inside a manager window: a row in the side,
+/// in a folding group, inside the scroll area. Hover, then press and release.
+#[test]
+fn clicking_the_changed_dot_in_a_manager_window_resets() {
+    use crate::folding_group::FoldingGroup;
+    use crate::property_rows::PropertyMark;
+    use crate::setting_rows::{SettingColumns, SettingRow};
+    for percent in [100_u16, 150] {
+        let mut rig = Rig::new(percent);
+        let s = f32::from(percent) / 100.0;
+        let found: Rc<Cell<Option<(Pos2, bool)>>> = Rc::new(Cell::new(None));
+        let mut run = |rig: &mut Rig, events: Vec<Event>| {
+            let slot = Rc::clone(&found);
+            rig.frame_with(1.0, events, move |ui, b| {
+                b.side(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let cols = SettingColumns::for_ui(ui);
+                    FoldingGroup::new(Id::new("g"), "Group")
+                        .default_open(true)
+                        .show(ui, |rows, ui| {
+                            for label in ["First", "Left size"] {
+                                rows.row(ui, |ui| {
+                                    let out = SettingRow::new(label)
+                                        .mark(PropertyMark::Set {
+                                            reset_to: Some("0.4"),
+                                        })
+                                        .show(ui, &cols, |ui| ui.add(egui::Button::new("x")));
+                                    if label == "Left size" {
+                                        let at = Pos2::new(
+                                            cols.control - 8.0 * s,
+                                            out.inner.rect.center().y,
+                                        );
+                                        let prior = slot.get().map_or(false, |p| p.1);
+                                        slot.set(Some((at, prior | out.reset)));
+                                    }
+                                });
+                            }
+                        });
+                });
+                None
+            });
+        };
+        for _ in 0..3 {
+            run(&mut rig, Vec::new());
+        }
+        let (dot, _) = found.get().expect("the row ran");
+        run(&mut rig, vec![Event::PointerMoved(dot)]);
+        run(&mut rig, Vec::new());
+        found.set(Some((dot, false)));
+        for pressed in [true, false] {
+            run(
+                &mut rig,
+                vec![Event::PointerButton {
+                    pos: dot,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+        assert!(
+            found.get().unwrap().1,
+            "{percent}%: the click on the dot resets"
+        );
+    }
+}
