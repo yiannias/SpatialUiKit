@@ -170,13 +170,15 @@ impl<'t> ValueField<'t> {
             let shift = if shift.is_finite() { shift } else { 0.0 };
             let mut outer = ui.available_rect_before_wrap();
             if outer.height() > height {
-                // Centred in the room when the layout centres vertically
-                // (`ui.put`), else at the top.
+                // Centred in the room only when the layout is the centred,
+                // justified one `ui.put` uses (the rect is the field's slot);
+                // in any other layout the room is the rest of the panel, and
+                // the field sits at the top of it.
                 let layout = ui.layout();
-                let align = if layout.is_horizontal() {
-                    layout.cross_align
+                let align = if layout.main_justify && layout.cross_justify {
+                    Align::Center
                 } else {
-                    layout.main_align
+                    Align::Min
                 };
                 let top = if align == Align::Center {
                     outer.center().y - height / 2.0
