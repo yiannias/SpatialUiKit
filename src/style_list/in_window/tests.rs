@@ -1006,3 +1006,86 @@ fn a_wheel_scroll_is_not_pulled_back_to_the_pick() {
         "the list went back to the pick: first row {first}"
     );
 }
+
+/// The text drawn for a row's name: the shape that starts with `start`.
+fn name_starting<'a>(shapes: &'a [Shape], start: &str) -> Option<&'a TextShape> {
+    text_shapes(shapes)
+        .into_iter()
+        .find(|t| t.galley.text().starts_with(start))
+}
+
+/// The list at 100% in a window just wide enough for the narrowest list.
+fn narrow_rig() -> Rig {
+    let mut rig = Rig::new(100);
+    rig.size = Vec2::new(520.0, 600.0);
+    rig
+}
+
+#[test]
+fn a_name_uses_the_whole_row_until_the_pill_shows() {
+    let mut rig = narrow_rig();
+    let mut lists = Lists {
+        names: vec!["Default".to_owned(), "Benchmark".to_owned()],
+        view: Some(StyleListMode::List),
+        current: Some(Some("Default".to_owned())),
+        ..Default::default()
+    };
+    rig.list(1.0, &mut lists, Vec::new());
+    let idle = rig.list(1.0, &mut lists, Vec::new());
+    assert!(
+        name_text(&idle.shapes, "Benchmark").is_some(),
+        "idle: the whole name, not cut for a pill that is not there"
+    );
+    let rows = row_rects(&mut rig, 1.0, &mut lists);
+    let frame = hovering(&mut rig, 1.0, &mut lists, rows[1].center());
+    let pill = name_text(&frame.shapes, "Set Current").expect("pill").0;
+    let name = name_starting(&frame.shapes, "Ben").expect("the name");
+    let shown = name.galley.text().to_owned();
+    assert!(
+        shown.trim_end_matches('\u{2026}').len() <= "Benchmark".len()
+            && "Benchmark".starts_with(shown.trim_end_matches('\u{2026}')),
+        "while the pill shows the name is cut at its right end, not in the middle: {shown:?}"
+    );
+    assert!(name.pos.x + name.galley.size().x <= pill.x, "ends before the pill");
+}
+
+#[test]
+fn a_long_name_only_loses_its_right_end_when_the_pill_shows() {
+    let long = "A Very Long Dimension Style Name That Cannot Fit";
+    let mut rig = narrow_rig();
+    let mut lists = Lists {
+        names: vec!["Default".to_owned(), long.to_owned()],
+        view: Some(StyleListMode::List),
+        current: Some(Some("Default".to_owned())),
+        ..Default::default()
+    };
+    rig.list(1.0, &mut lists, Vec::new());
+    let idle = rig.list(1.0, &mut lists, Vec::new());
+    let idle_text = name_starting(&idle.shapes, "A Very").expect("idle name").galley.text().to_owned();
+    assert!(idle_text.contains('\u{2026}') && !idle_text.ends_with('\u{2026}'), "cut in the middle: {idle_text:?}");
+    let rows = row_rects(&mut rig, 1.0, &mut lists);
+    let frame = hovering(&mut rig, 1.0, &mut lists, rows[1].center());
+    let hot = name_starting(&frame.shapes, "A Very").expect("hot name").galley.text().to_owned();
+    let hot_core = hot.trim_end_matches('\u{2026}');
+    assert!(
+        idle_text.starts_with(hot_core) && hot.len() <= idle_text.len() + 3,
+        "the name may only be cut shorter at its right end: {idle_text:?} then {hot:?}"
+    );
+}
+
+#[test]
+fn the_current_row_keeps_room_for_the_word_only() {
+    let mut rig = narrow_rig();
+    let mut lists = Lists {
+        names: vec!["Benchmark".to_owned(), "Other".to_owned()],
+        view: Some(StyleListMode::List),
+        current: Some(Some("Benchmark".to_owned())),
+        ..Default::default()
+    };
+    rig.list(1.0, &mut lists, Vec::new());
+    let frame = rig.list(1.0, &mut lists, Vec::new());
+    assert!(name_text(&frame.shapes, "Benchmark").is_some(), "whole name beside Current");
+    let word = name_text(&frame.shapes, "Current").expect("word");
+    let name = name_starting(&frame.shapes, "Benchmark").unwrap();
+    assert!(name.pos.x + name.galley.size().x < word.0.x);
+}

@@ -14,6 +14,7 @@ use crate::sketch::{
     colors, control_line, field_fill, style_list_thumbnail_cell, truncate_middle,
     StyleListResponse, StyleListRow,
 };
+use crate::property_rows::text_width;
 use crate::tooltips::ResponseTooltipExt as _;
 
 /// Where a window's list is drawn: the room its rows fill, the scroll area's id,
@@ -158,6 +159,7 @@ pub(super) fn rows(
     let s = space.scale;
     let font = FontId::proportional(LIST_TEXT * s);
     let pill_w = manager_window::pill_width(ui, s);
+    let current_w = text_width(ui, "Current", &FontId::proportional(12.0 * s), Color32::WHITE);
     let mut editor = editor;
     let mut found = false;
     ui.scope_builder(UiBuilder::new().max_rect(space.room), |ui| {
@@ -183,10 +185,15 @@ pub(super) fn rows(
                 let right = name_right(rect, samples, s);
                 let marked = marks.as_deref().filter(|m| m.has(index));
                 let is_current = marked.is_some_and(|m| m.current == Some(index));
-                // A named row keeps the pill's room, so a name never moves when
-                // the pill comes and goes.
-                let name_limit = if marked.is_some() {
-                    right - pill_w - PAD * s
+                // Only the current row (room for its word) and the row that shows
+                // the pill keep room on the right; every other name has the row.
+                let pill_id = response.id.with("set_current");
+                let show_pill = !editing
+                    && marked.is_some()
+                    && !is_current
+                    && pill_wanted(ui, rect, &response, pill_id);
+                let name_limit = if is_current {
+                    right - current_w - PAD * s
                 } else {
                     right
                 };
@@ -219,7 +226,12 @@ pub(super) fn rows(
                 let sample = samples.then(|| sample_area(rect, s));
                 let text_left = rect.left() + PAD * s;
                 let shown = truncate_middle(ui, row.name, &font, name_limit - text_left);
-                let cut = shown != row.name;
+                // The pill takes the right end of the name, which is cut
+                // shorter there; the rest of it stays where it was.
+                let pill_left = manager_window::pill_rect(rect, s, pill_w).left() - PAD * s;
+                let trimmed = show_pill
+                    && text_left + text_width(ui, &shown, &font, Color32::WHITE) > pill_left;
+                let cut = shown != row.name || trimmed;
                 let response = if cut {
                     response.hover_hint(row.name)
                 } else {
@@ -227,11 +239,8 @@ pub(super) fn rows(
                 };
                 let name = NameStyle {
                     italic: row.italic,
-                    right_limit: Some(right),
+                    right_limit: Some(if show_pill { pill_left } else { right }),
                 };
-                let pill_id = response.id.with("set_current");
-                let show_pill =
-                    marked.is_some() && !is_current && pill_wanted(ui, rect, &response, pill_id);
                 manager_window::paint_row(
                     ui,
                     rect,
