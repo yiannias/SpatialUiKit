@@ -151,11 +151,18 @@ impl<'t> ValueField<'t> {
             // moves the edit's own area instead: the edit is laid out from
             // the cursor, moved down by the shift, and the box (painted
             // below) stays where the cursor was.
-            let shift = if self.digits {
-                crate::text_centre::digit_shift(ui, &font)
-            } else {
-                crate::text_centre::shift_for(ui, &font, &self.sample)
-            };
+            // While the field has the keyboard it keeps the shift it had when
+            // editing began, so the first digit typed does not move the text.
+            let held = ui
+                .memory(|m| m.focused())
+                .and_then(|f| ui.data(|d| d.get_temp::<f32>(f.with("value_field_held_shift"))));
+            let shift = held.unwrap_or_else(|| {
+                if self.digits {
+                    crate::text_centre::digit_shift(ui, &font)
+                } else {
+                    crate::text_centre::shift_for(ui, &font, &self.sample)
+                }
+            });
             let outer = ui.cursor();
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
@@ -163,6 +170,12 @@ impl<'t> ValueField<'t> {
                     .layout(ui.layout().clone()),
             );
             let mut output = edit.show(&mut child);
+            let held_key = output.response.id.with("value_field_held_shift");
+            if output.response.has_focus() {
+                ui.data_mut(|d| d.insert_temp(held_key, shift));
+            } else {
+                ui.data_mut(|d| d.remove_temp::<f32>(held_key));
+            }
             let rect = output
                 .response
                 .response

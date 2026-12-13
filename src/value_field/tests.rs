@@ -1055,3 +1055,52 @@ fn a_fields_text_is_readable_in_the_light_theme() {
         assert!(contrast >= 4.5, "{ink:?} on {fill:?} is {contrast}");
     }
 }
+
+/// A field centres by what it holds, but while it has the keyboard it keeps the
+/// shift it had when editing began, so the first digit typed does not move the
+/// text; it settles when the keyboard leaves.
+#[test]
+fn a_focused_field_keeps_its_shift_while_typing_and_settles_on_leaving() {
+    let ctx = egui::Context::default();
+    let id = Id::unique("held_shift_field");
+    let mut text = "abc".to_owned();
+    let mut frame_no = 0;
+    let mut run = |ctx: &egui::Context, text: &mut String| -> f32 {
+        frame_no += 1;
+        let mut y = 0.0;
+        let mut out = ctx.run_ui(
+            RawInput {
+                time: Some(frame_no as f64 * 0.05),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let at = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(160.0, FIELD_HEIGHT));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                    let shown = ValueField::singleline(text)
+                        .with(|e| e.id(id).desired_width(160.0))
+                        .show(ui);
+                    y = shown.galley_pos.y;
+                });
+            },
+        );
+        out.textures_delta.clear();
+        y
+    };
+    run(&ctx, &mut text);
+    ctx.memory_mut(|m| m.request_focus(id));
+    run(&ctx, &mut text);
+    let before = run(&ctx, &mut text);
+    text.push('1');
+    let typing = run(&ctx, &mut text);
+    let still = run(&ctx, &mut text);
+    assert_eq!(
+        before, typing,
+        "the text moved when the first digit was typed"
+    );
+    assert_eq!(before, still);
+    ctx.memory_mut(|m| m.surrender_focus(id));
+    run(&ctx, &mut text);
+    let settled = run(&ctx, &mut text);
+    assert_ne!(before, settled, "the field did not settle on leaving");
+}
