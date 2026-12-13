@@ -794,3 +794,205 @@ fn thumbnails_mark_the_current_tile_and_a_pointed_tile_sets_it() {
     let events = click(&mut rig, 1.0, &mut lists, at, PointerButton::Primary, 1);
     assert_eq!(events, vec![ListEvent::SetCurrent("Interiors".to_owned())]);
 }
+
+// ---------------------------------------------------------------------------
+// Keys: Up, Down, Home, End (and Left, Right in Thumbnails) move the picked
+// row while the list has the keyboard.
+// ---------------------------------------------------------------------------
+
+fn many_rows(count: usize) -> Lists {
+    Lists {
+        names: (0..count).map(|i| format!("Style {i:02}")).collect(),
+        view: Some(StyleListMode::List),
+        ..Default::default()
+    }
+}
+
+/// A key press and the frame after it, with the host following the picks.
+fn press(rig: &mut Rig, lists: &mut Lists, k: Key) -> Vec<ListEvent> {
+    let mut events = key(rig, 1.0, lists, k);
+    events.extend(rig.list(1.0, lists, Vec::new()).events());
+    for event in &events {
+        if let ListEvent::Select(i) = event {
+            lists.selected = Some(*i);
+        }
+    }
+    events
+}
+
+/// Clicks the first row so the list has the keyboard; the host follows.
+fn take_the_keyboard(rig: &mut Rig, lists: &mut Lists) {
+    let room = rig.room(1.0);
+    let at = Pos2::new(room.left() + 40.0, room.top() + 5.0);
+    let events = click(rig, 1.0, lists, at, PointerButton::Primary, 1);
+    assert_eq!(events, vec![ListEvent::Select(0)]);
+    lists.selected = Some(0);
+}
+
+#[test]
+fn down_up_home_and_end_move_the_pick_and_stop_at_the_ends() {
+    let mut rig = Rig::new(100);
+    let mut lists = many_rows(5);
+    take_the_keyboard(&mut rig, &mut lists);
+    assert_eq!(
+        press(&mut rig, &mut lists, Key::ArrowDown),
+        vec![ListEvent::Select(1)]
+    );
+    assert_eq!(
+        press(&mut rig, &mut lists, Key::ArrowDown),
+        vec![ListEvent::Select(2)]
+    );
+    assert_eq!(
+        press(&mut rig, &mut lists, Key::ArrowUp),
+        vec![ListEvent::Select(1)]
+    );
+    assert_eq!(
+        press(&mut rig, &mut lists, Key::End),
+        vec![ListEvent::Select(4)]
+    );
+    assert!(press(&mut rig, &mut lists, Key::ArrowDown).is_empty());
+    assert!(press(&mut rig, &mut lists, Key::End).is_empty());
+    assert_eq!(
+        press(&mut rig, &mut lists, Key::Home),
+        vec![ListEvent::Select(0)]
+    );
+    assert!(press(&mut rig, &mut lists, Key::ArrowUp).is_empty());
+}
+
+#[test]
+fn left_and_right_move_only_in_thumbnails() {
+    let mut rig = Rig::new(100);
+    let mut lists = many_rows(5);
+    take_the_keyboard(&mut rig, &mut lists);
+    assert!(press(&mut rig, &mut lists, Key::ArrowRight).is_empty());
+    lists.view = Some(StyleListMode::Thumbnails);
+    rig.list(1.0, &mut lists, Vec::new());
+    assert_eq!(
+        press(&mut rig, &mut lists, Key::ArrowRight),
+        vec![ListEvent::Select(1)]
+    );
+    assert_eq!(
+        press(&mut rig, &mut lists, Key::ArrowLeft),
+        vec![ListEvent::Select(0)]
+    );
+    assert_eq!(
+        press(&mut rig, &mut lists, Key::ArrowDown),
+        vec![ListEvent::Select(1)]
+    );
+}
+
+#[test]
+fn a_list_nobody_pressed_in_ignores_the_keys() {
+    let mut rig = Rig::new(100);
+    let mut lists = many_rows(5);
+    lists.selected = Some(2);
+    rig.list(1.0, &mut lists, Vec::new());
+    for k in [Key::ArrowDown, Key::ArrowUp, Key::Home, Key::End] {
+        assert!(press(&mut rig, &mut lists, k).is_empty(), "{k:?}");
+    }
+}
+
+#[test]
+fn a_press_outside_the_list_takes_the_keyboard_away() {
+    let mut rig = Rig::new(100);
+    let mut lists = many_rows(5);
+    take_the_keyboard(&mut rig, &mut lists);
+    let outside = Pos2::new(WINDOW.x - 20.0, WINDOW.y / 2.0);
+    click(&mut rig, 1.0, &mut lists, outside, PointerButton::Primary, 1);
+    assert!(press(&mut rig, &mut lists, Key::ArrowDown).is_empty());
+}
+
+#[test]
+fn enter_on_a_list_with_the_keyboard_starts_nothing() {
+    let mut rig = Rig::new(100);
+    let mut lists = many_rows(5);
+    take_the_keyboard(&mut rig, &mut lists);
+    assert!(press(&mut rig, &mut lists, Key::Enter).is_empty());
+    assert!(!crate::style_list::rename_is_open(&rig.ctx, KEY));
+}
+
+#[test]
+fn the_rename_box_keeps_its_keys() {
+    let mut rig = Rig::new(100);
+    let mut lists = many_rows(5);
+    let room = rig.room(1.0);
+    let at = Pos2::new(room.left() + 40.0, room.top() + 5.0);
+    click(&mut rig, 1.0, &mut lists, at, PointerButton::Primary, 2);
+    assert!(crate::style_list::rename_is_open(&rig.ctx, KEY));
+    lists.selected = Some(0);
+    for _ in 0..4 {
+        rig.list(1.0, &mut lists, Vec::new());
+    }
+    for k in [
+        Key::ArrowDown,
+        Key::ArrowUp,
+        Key::Home,
+        Key::End,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+    ] {
+        let events = press(&mut rig, &mut lists, k);
+        assert!(
+            !events.iter().any(|e| matches!(e, ListEvent::Select(_))),
+            "{k:?} moved the pick under the rename box: {events:?}"
+        );
+        assert!(
+            crate::style_list::rename_is_open(&rig.ctx, KEY),
+            "{k:?} closed the rename"
+        );
+    }
+}
+
+/// The rows shown once the scroll has come to rest.
+fn settled(rig: &mut Rig, lists: &mut Lists) -> Option<(usize, usize)> {
+    let mut shown = None;
+    for _ in 0..40 {
+        shown = rig.list(1.0, lists, Vec::new()).list.unwrap().shown;
+    }
+    shown
+}
+
+#[test]
+fn the_list_scrolls_to_the_pick() {
+    let mut rig = Rig::new(100);
+    let mut lists = many_rows(60);
+    take_the_keyboard(&mut rig, &mut lists);
+    assert_eq!(
+        press(&mut rig, &mut lists, Key::End),
+        vec![ListEvent::Select(59)]
+    );
+    let shown = settled(&mut rig, &mut lists);
+    assert_eq!(shown.map(|(_, last)| last), Some(59), "{shown:?}");
+    press(&mut rig, &mut lists, Key::Home);
+    let shown = settled(&mut rig, &mut lists);
+    assert_eq!(shown.map(|(first, _)| first), Some(0), "{shown:?}");
+    // Stepping down one row at a time keeps the pick on screen.
+    for _ in 0..40 {
+        press(&mut rig, &mut lists, Key::ArrowDown);
+    }
+    let (first, last) = settled(&mut rig, &mut lists).expect("rows shown");
+    assert!((first..=last).contains(&40), "40 not in {first}..={last}");
+}
+
+#[test]
+fn a_wheel_scroll_is_not_pulled_back_to_the_pick() {
+    let mut rig = Rig::new(100);
+    let mut lists = many_rows(60);
+    take_the_keyboard(&mut rig, &mut lists);
+    press(&mut rig, &mut lists, Key::ArrowDown);
+    let room = rig.room(1.0);
+    rig.list(1.0, &mut lists, pointer(room.center()));
+    rig.list(
+        1.0,
+        &mut lists,
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -600.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        }],
+    );
+    let (first, _) = settled(&mut rig, &mut lists).expect("rows shown");
+    assert!(first > 5, "the list went back to the pick: first row {first}");
+}

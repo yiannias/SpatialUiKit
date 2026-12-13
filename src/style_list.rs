@@ -527,6 +527,69 @@ impl Place<'_> {
 /// returns true to close the menu.
 pub type MenuExtra<'a> = &'a mut dyn FnMut(&mut egui::Ui, &str) -> bool;
 
+/// The row the keys asked the list to scroll to, for the frame it is drawn in.
+fn reveal_id() -> egui::Id {
+    egui::Id::new("style_list_reveal_row")
+}
+
+/// Called by a list's row loop for every row, seen or not: scrolls the row
+/// into view when the keys just moved the pick to it.
+pub(crate) fn reveal(ui: &egui::Ui, index: usize, rect: Rect) {
+    if ui.memory(|m| m.data.get_temp::<usize>(reveal_id())) == Some(index) {
+        ui.scroll_to_rect(rect, None);
+    }
+}
+
+/// Moves the pick by the keys pressed this frame, if the list `key` has the
+/// keyboard: Up and Down, Home and End, and Left and Right when the rows are
+/// tiles. Returns the new pick when it changed. The keys are taken only while
+/// the user last pressed in this list, no text box or menu has the keyboard,
+/// and there is something to pick; a rename box keeps its own keys.
+fn move_pick(
+    ui: &egui::Ui,
+    key: &str,
+    nav: &[usize],
+    picked: Option<usize>,
+    tiles: bool,
+) -> Option<usize> {
+    let mine = ui
+        .memory(|m| m.data.get_temp::<String>(last_pressed_id()))
+        .is_some_and(|k| k == key);
+    let menu_open = ui
+        .memory(|m| m.data.get_temp::<Option<(String, Pos2)>>(rename_menu_id(key)))
+        .flatten()
+        .is_some();
+    if !mine || menu_open || nav.is_empty() || ui.ctx().egui_wants_keyboard_input() {
+        return None;
+    }
+    let keys = ui.input_mut(|i| {
+        let m = egui::Modifiers::NONE;
+        let (left, right) = if tiles {
+            (
+                i.consume_key(m, egui::Key::ArrowLeft),
+                i.consume_key(m, egui::Key::ArrowRight),
+            )
+        } else {
+            (false, false)
+        };
+        crate::list_nav::NavKeys {
+            down: i.consume_key(m, egui::Key::ArrowDown) | right,
+            up: i.consume_key(m, egui::Key::ArrowUp) | left,
+            home: i.consume_key(m, egui::Key::Home),
+            end: i.consume_key(m, egui::Key::End),
+            ..Default::default()
+        }
+    });
+    if !keys.any() {
+        return None;
+    }
+    crate::list_nav::apply(nav, picked, keys, 1).filter(|next| Some(*next) != picked)
+}
+
+fn last_pressed_id() -> egui::Id {
+    egui::Id::unique("style_list_last_pressed")
+}
+
 /// The style list with in-place rename, right-click menu and the
 /// List / Thumbnails switch. Build it with [`StyleList::new`], adjust it with
 /// the builder methods, then call [`StyleList::show`].
@@ -746,6 +809,20 @@ impl<'a> StyleList<'a> {
         });
         let editor_open = edit.as_ref().is_some_and(|e| e.seen);
 
+        // The keys: Up, Down, Home and End (and Left and Right in Thumbnails)
+        // move the pick while this list has the keyboard.
+        let mut selected = selected;
+        let keyed = if editor_open {
+            None
+        } else {
+            let nav: Vec<usize> = (0..names.len()).filter(|&i| names[i].is_some()).collect();
+            move_pick(ui, key, &nav, selected, *mode == StyleListMode::Thumbnails)
+        };
+        if let Some(index) = keyed {
+            selected = Some(index);
+            ui.memory_mut(|m| m.data.insert_temp(reveal_id(), index));
+        }
+
         let mut renamed: Option<(String, String)> = None;
         let mut raw = StyleListResponse::default();
         // The rows as the kit's plain list wants them.
@@ -870,6 +947,7 @@ impl<'a> StyleList<'a> {
             }
         }
         out.shown = raw.shown;
+        ui.memory_mut(|m| m.data.remove::<usize>(reveal_id()));
 
         // Triggers that open the editor.
         let mut start: Option<String> = None;
@@ -884,7 +962,7 @@ impl<'a> StyleList<'a> {
         // neither a second open list nor a global F2 (rename the active sheet)
         // also reacts to the same keystroke.
         let pointer_over = ui.rect_contains_pointer(area);
-        let last_pressed_id = egui::Id::unique("style_list_last_pressed");
+        let last_pressed_id = last_pressed_id();
         if ui.input(|i| i.pointer.any_pressed()) {
             let mine = ui
                 .memory(|m| m.data.get_temp::<String>(last_pressed_id))
@@ -997,6 +1075,8 @@ impl<'a> StyleList<'a> {
             out.events.push(ListEvent::RenameRefused(old, new));
         }
         if let Some(i) = raw.clicked {
+            out.events.push(ListEvent::Select(i));
+        } else if let Some(i) = keyed {
             out.events.push(ListEvent::Select(i));
         }
         if let Some(event) = context {
@@ -1143,6 +1223,7 @@ fn draw_list_rows(
                 for (index, row) in rows.iter().enumerate() {
                     let (rect, response) =
                         ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
+                    reveal(ui, index, rect);
                     let visible = ui.is_rect_visible(rect);
                     if samples && visible {
                         let first = out.shown.map_or(index, |(first, _)| first);
@@ -1275,6 +1356,7 @@ fn draw_thumbnails_with_editor(
                     for (offset, row) in rows[chunk_start..].iter().take(count).enumerate() {
                         let index = chunk_start + offset;
                         let cell_rect = style_list_thumbnail_cell(band, layout.cell, offset, count);
+                        reveal(ui, index, cell_rect);
                         let editing_row = !found && is_edited(index, &edit.original);
                         if !editing_row && !ui.is_rect_visible(cell_rect) {
                             continue;
@@ -1417,6 +1499,13 @@ fn rename_field(
                     .font(look.font.clone())
                     .text_color(look.ink)
                     .frame(egui::Frame::NONE)
+                    // The arrows belong to the text: egui would otherwise move
+                    // the focus on Up or Down and end the rename.
+                    .event_filter(egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        ..Default::default()
+                    })
                     .desired_width(f32::INFINITY);
                 if center {
                     e.align(egui::Align2::CENTER_CENTER)

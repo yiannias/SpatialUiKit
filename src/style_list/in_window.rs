@@ -171,6 +171,7 @@ pub(super) fn rows(
                         .is_some_and(|e| (e.is_edited)(index, &e.edit.original));
                 let picked = selected == Some(index) || editing;
                 let (rect, response) = manager_window::allocate_row(ui, row_h, row.name, picked);
+                crate::style_list::reveal(ui, index, rect);
                 let visible = ui.is_rect_visible(rect);
                 if visible {
                     note_visible(out, index);
@@ -335,6 +336,7 @@ pub(super) fn tiles(
                     let index = chunk_start + offset;
                     let cell =
                         style_list_thumbnail_cell(band, Vec2::new(cell_w, cell_h), offset, count);
+                    crate::style_list::reveal(ui, index, cell);
                     let editing = !found
                         && editor
                             .as_ref()

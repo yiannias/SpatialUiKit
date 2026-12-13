@@ -384,6 +384,7 @@ pub fn style_list(
                         for (index, row) in rows.iter().enumerate() {
                             let (rect, response) =
                                 ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
+                            crate::style_list::reveal(ui, index, rect);
                             if ui.is_rect_visible(rect) {
                                 note_visible(index);
                             }
@@ -462,6 +463,7 @@ pub fn style_list(
                                 let index = chunk_start + offset;
                                 let cell_rect =
                                     style_list_thumbnail_cell(band, layout.cell, offset, count);
+                                crate::style_list::reveal(ui, index, cell_rect);
                                 // Rows the scroll viewport does not show are skipped
                                 // whole -- no cell, no interact, no thumbnail
                                 // closure. The ScrollArea would clip the output

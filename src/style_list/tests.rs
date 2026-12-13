@@ -1013,3 +1013,67 @@ fn the_close_caption_is_centred_in_any_layout() {
         );
     }
 }
+
+#[test]
+fn the_sketch_list_takes_the_arrows_once_pressed_in_and_skips_the_placeholder() {
+    let mut h = Harness::new();
+    let mut f = Fixture::new();
+    h.settle(2, &mut |ui| f.show(ui));
+    h.key(Key::ArrowDown, &mut |ui| f.show(ui));
+    assert_eq!(f.selected, None, "nobody pressed in the list yet");
+    h.click(row_pos(0), &mut |ui| f.show(ui));
+    assert_eq!(f.selected, Some(0));
+    h.key(Key::ArrowDown, &mut |ui| f.show(ui));
+    assert_eq!(f.selected, Some(1));
+    h.key(Key::End, &mut |ui| f.show(ui));
+    assert_eq!(f.selected, Some(2), "the ...new row is never picked");
+    h.key(Key::ArrowDown, &mut |ui| f.show(ui));
+    assert_eq!(f.selected, Some(2));
+    h.key(Key::Home, &mut |ui| f.show(ui));
+    assert_eq!(f.selected, Some(0));
+    f.events.clear();
+    h.key(Key::Enter, &mut |ui| f.show(ui));
+    assert!(f.events.is_empty(), "Enter starts nothing: {:?}", f.events);
+}
+
+#[test]
+fn a_text_box_with_the_keyboard_keeps_the_arrows() {
+    let mut h = Harness::new();
+    let mut f = Fixture::new();
+    let mut text = "abc".to_owned();
+    let mut show = |ui: &mut egui::Ui, f: &mut Fixture| {
+        f.show(ui);
+        let mut area = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
+            Pos2::new(500.0, 100.0),
+            Vec2::new(200.0, 30.0),
+        )));
+        area.add(egui::TextEdit::singleline(&mut text).id(egui::Id::new("beside")));
+    };
+    h.settle(2, &mut |ui| show(ui, &mut f));
+    h.click(row_pos(0), &mut |ui| show(ui, &mut f));
+    // The box takes the focus without a press, so the list still has the
+    // last press: only the box's own claim on the keys stops the list.
+    h.ctx
+        .memory_mut(|m| m.request_focus(egui::Id::new("beside")));
+    h.settle(2, &mut |ui| show(ui, &mut f));
+    assert!(h.ctx.memory(|m| m.has_focus(egui::Id::new("beside"))));
+    h.key(Key::ArrowDown, &mut |ui| show(ui, &mut f));
+    h.key(Key::End, &mut |ui| show(ui, &mut f));
+    assert_eq!(f.selected, Some(0), "the text box owns the keys");
+}
+
+#[test]
+fn thumbnails_in_the_sketch_list_move_with_left_and_right() {
+    let mut h = Harness::new();
+    let mut f = Fixture::new();
+    f.mode = StyleListMode::Thumbnails;
+    h.settle(2, &mut |ui| f.show(ui));
+    f.selected = Some(0);
+    // A press anywhere in the list gives it the keyboard.
+    h.click(Pos2::new(300.0, 300.0), &mut |ui| f.show(ui));
+    f.selected = Some(0);
+    h.key(Key::ArrowRight, &mut |ui| f.show(ui));
+    assert_eq!(f.selected, Some(1));
+    h.key(Key::ArrowLeft, &mut |ui| f.show(ui));
+    assert_eq!(f.selected, Some(0));
+}
