@@ -78,6 +78,15 @@ impl GroupRows {
         inner.inner
     }
 
+    /// Adds one row indented like [`Self::row`] but with no branch of its own:
+    /// it hangs under the row above it (a second line of that row's control,
+    /// a button that belongs to it). The trunk still runs to the last row that
+    /// has a branch.
+    pub fn row_without_branch<R>(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let by = ROW_INDENT * current_text_scale(ui);
+        indented(ui, by, |ui| ui.horizontal(add)).inner
+    }
+
     /// Adds a row of one horizontal `line`, with a wrapped, muted `note` under
     /// it at the line's left edge. The branch meets the middle of `line`, not
     /// of the pair.
@@ -422,6 +431,26 @@ mod tests {
     fn each_row_of_two_or_more_gets_a_branch_from_one_trunk() {
         let (trunks, ends) = branches(&draw(true, 3));
         assert_eq!((trunks.len(), ends.len()), (1, 3));
+    }
+
+    #[test]
+    fn a_row_without_a_branch_keeps_its_indent_and_draws_no_elbow() {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        let mut lefts = Vec::new();
+        let mut body = |ui: &mut Ui| {
+            lefts.clear();
+            folding_group(ui, Id::unique("g"), "Layers", None, true, |rows, ui| {
+                lefts.push(rows.row(ui, |ui| ui.label("A")).rect.left());
+                lefts.push(rows.row_without_branch(ui, |ui| ui.label("B")).rect.left());
+                lefts.push(rows.row(ui, |ui| ui.label("C")).rect.left());
+            });
+        };
+        frame(&ctx, Vec::new(), &mut body);
+        let out = frame(&ctx, Vec::new(), &mut body);
+        let (trunks, ends) = branches(&out);
+        assert_eq!((trunks.len(), ends.len()), (1, 2), "two elbows, one trunk");
+        assert!(lefts.iter().all(|l| (l - lefts[0]).abs() < 0.01), "{lefts:?}");
     }
 
     #[test]
