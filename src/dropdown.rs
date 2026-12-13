@@ -528,6 +528,7 @@ pub struct Dropdown<'a> {
     text: Option<String>,
     italic_text: bool,
     text_color: Option<Color32>,
+    followed: bool,
     control_thumb: Option<ThumbPaint<'a>>,
     control_sample: Option<ControlSample<'a>>,
     options: Vec<DropdownOption<'a>>,
@@ -558,6 +559,7 @@ impl<'a> Dropdown<'a> {
             text: None,
             italic_text: false,
             text_color: None,
+            followed: false,
             control_thumb: None,
             control_sample: None,
             options: Vec::new(),
@@ -593,6 +595,14 @@ impl<'a> Dropdown<'a> {
     /// Colour of the control row's text (state colour, e.g. an active mode).
     pub fn text_color(mut self, color: Color32) -> Self {
         self.text_color = Some(color);
+        self
+    }
+    /// The value follows its category or style: the control's text is the
+    /// theme's followed gray (see [`crate::followed`]), at least 4.5 to 1 on
+    /// the control's fill at rest, hovered, and open. A `text_color` set on
+    /// the dropdown wins. Clear it when the value is set on its own.
+    pub fn followed(mut self, followed: bool) -> Self {
+        self.followed = followed;
         self
     }
     /// Thumbnail for the control row (closed and open) when it should differ
@@ -1216,6 +1226,18 @@ impl<'a> Dropdown<'a> {
 
         // The closed face is always painted; when open the box covers it.
         let focus = response.has_focus();
+        let followed_text = if self.followed {
+            crate::followed::followed_ink_over(
+                ui,
+                &[
+                    style.control_fill,
+                    style.control_fill_hovered,
+                    style.selected_fill,
+                ],
+            )
+        } else {
+            style.text
+        };
         {
             let fill = if response.hovered() && enabled {
                 style.control_fill_hovered
@@ -1229,7 +1251,7 @@ impl<'a> Dropdown<'a> {
                 italic: self.italic_text,
                 font: &font,
                 color: if enabled {
-                    self.text_color.unwrap_or(style.text)
+                    self.text_color.unwrap_or(followed_text)
                 } else {
                     style.text.gamma_multiply(0.45)
                 },
@@ -1328,7 +1350,7 @@ impl<'a> Dropdown<'a> {
                         text: &text,
                         italic: self.italic_text,
                         font: &font,
-                        color: self.text_color.unwrap_or(style.text),
+                        color: self.text_color.unwrap_or(followed_text),
                         thumb: header_thumb,
                         sample: self.control_sample.as_ref(),
                         scale: text_scale,

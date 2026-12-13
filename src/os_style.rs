@@ -164,7 +164,7 @@ pub fn dropdown_well_scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)
 }
 
 /// WCAG relative luminance of an opaque sRGB colour.
-fn relative_luminance(c: egui::Color32) -> f32 {
+pub(crate) fn relative_luminance(c: egui::Color32) -> f32 {
     let channel = |v: u8| {
         let v = v as f32 / 255.0;
         if v <= 0.03928 {

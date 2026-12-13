@@ -11,6 +11,7 @@ pub mod cursor_card;
 pub mod dock;
 pub mod dropdown;
 pub mod folding_group;
+pub mod followed;
 pub mod font_picker;
 pub mod fonts;
 pub mod form;

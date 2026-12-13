@@ -39,6 +39,7 @@ pub struct ValueField<'t> {
     singleline: bool,
     bare: bool,
     digits: bool,
+    followed: bool,
 }
 
 /// The height of every one-line field: the one box the app's fields and
@@ -57,7 +58,16 @@ impl<'t> ValueField<'t> {
             singleline: true,
             bare: false,
             digits: false,
+            followed: false,
         }
+    }
+
+    /// The value follows its category or style: the text is the theme's
+    /// followed gray (see [`crate::followed`]), at least 4.5 to 1 on the
+    /// field's own fill. Clear it when the value is set on its own.
+    pub fn followed(mut self, followed: bool) -> Self {
+        self.followed = followed;
+        self
     }
 
     /// A one-line field with no box of its own: the caller paints the frame
@@ -83,6 +93,7 @@ impl<'t> ValueField<'t> {
             singleline: false,
             bare: false,
             digits: false,
+            followed: false,
         }
     }
 
@@ -94,7 +105,11 @@ impl<'t> ValueField<'t> {
 
     /// Draws the field and returns egui's full output. A one-line field keeps
     /// its text clear of the capsule's rounded ends (see [`FIELD_EDGE_POINTS`]).
-    pub fn show(self, ui: &mut Ui) -> TextEditOutput {
+    pub fn show(mut self, ui: &mut Ui) -> TextEditOutput {
+        if self.followed {
+            let ink = crate::followed::followed_ink(ui, crate::sketch::field_fill(ui));
+            self.edit = self.edit.text_color(ink);
+        }
         if !self.singleline || self.bare {
             let edit = if self.singleline {
                 self.edit.margin(field_margin(ui))
@@ -415,7 +430,7 @@ pub(crate) fn draft_text(
     align: Option<Align2>,
     hint: Option<&str>,
 ) -> (Response, DraftEdit) {
-    draft_text_with(ui, id, shown, width, align, hint, false)
+    draft_text_with(ui, id, shown, width, align, hint, false, false)
 }
 
 /// [`draft_text`] for a box whose text is `digits` (a number field).
@@ -427,6 +442,7 @@ pub(crate) fn draft_text_with(
     align: Option<Align2>,
     hint: Option<&str>,
     digits: bool,
+    followed: bool,
 ) -> (Response, DraftEdit) {
     let draft_key = Id::unique(("spatial_ui_kit_value_field_draft", id));
     let pass = ui.ctx().cumulative_pass_nr();
@@ -442,17 +458,24 @@ pub(crate) fn draft_text_with(
         Some(held) => (held.text.clone(), held.original.clone(), held.touched),
         None => (shown.to_owned(), shown.to_owned(), false),
     };
-    let mut response = ui.add(ValueField::singleline(&mut text).digits(digits).with(|e| {
-        let e = e.id(id).desired_width(width);
-        let e = match align {
-            Some(align) => e.align(align),
-            None => e,
-        };
-        match hint {
-            Some(hint) => e.hint_text(hint),
-            None => e,
-        }
-    }));
+    // A followed value turns to full color while it is being edited.
+    let followed = followed && !ui.memory(|m| m.has_focus(id));
+    let mut response = ui.add(
+        ValueField::singleline(&mut text)
+            .digits(digits)
+            .followed(followed)
+            .with(|e| {
+                let e = e.id(id).desired_width(width);
+                let e = match align {
+                    Some(align) => e.align(align),
+                    None => e,
+                };
+                match hint {
+                    Some(hint) => e.hint_text(hint),
+                    None => e,
+                }
+            }),
+    );
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     // Typing changes the text, not the value: `changed()` means a commit.
     response.flags.set(egui::response::Flags::CHANGED, false);
@@ -580,6 +603,7 @@ pub struct NumberField<'a> {
     hint: Option<String>,
     formatter: Option<Box<dyn Fn(f64) -> String + 'a>>,
     parser: Option<Parser<'a>>,
+    followed: bool,
 }
 
 impl<'a> NumberField<'a> {
@@ -600,7 +624,16 @@ impl<'a> NumberField<'a> {
             hint: None,
             formatter: None,
             parser: None,
+            followed: false,
         }
+    }
+
+    /// The value follows its category or style: the number is the theme's
+    /// followed gray, at least 4.5 to 1 on the field's fill. It turns to full
+    /// color while the field is being edited; clear it once the value is set.
+    pub fn followed(mut self, followed: bool) -> Self {
+        self.followed = followed;
+        self
     }
 
     /// Snaps a committed value to multiples of `step` (as a slider's step).
@@ -764,6 +797,7 @@ impl<'a> NumberField<'a> {
             Some(Align2([self.align, Align::Center])),
             self.hint.as_deref(),
             true,
+            self.followed,
         );
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let mut edit = NumberEdit::None;
