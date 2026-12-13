@@ -539,6 +539,13 @@ pub trait SettingsHost {
     fn row_mark(&self, _ctx: &egui::Context, _key: &'static str) -> Option<RowMark> {
         None
     }
+
+    /// The page is drawn as a tree like the list beside it (default: no).
+    /// `one_value_column` and `label_column_units` are then not used, because
+    /// the tree has one control column of its own.
+    fn page_as_tree(&self) -> bool {
+        false
+    }
 }
 
 /// Compatibility re-exports. New code should use the shared search module.
@@ -1117,6 +1124,10 @@ pub fn render_content<A: Clone, Ctx>(
     scroll_to: Option<&'static str>,
     actions: &mut Vec<A>,
 ) {
+    if host.page_as_tree() {
+        tree_page::render(ui, ctx, host, tree, scroll_to, actions);
+        return;
+    }
     // Fold state lives in ctx memory (session-only), keyed by section id.
     let mut collapsed: Collapsed = ui
         .ctx()
@@ -1477,6 +1488,215 @@ fn reset_arrow_points(center: egui::Pos2, radius: f32) -> (Vec<egui::Pos2>, Vec<
     (points, head)
 }
 
+/// The widths one control draws at: the old page passes [`ControlSizes::old_page`],
+/// the tree page its own scaled sizes.
+#[derive(Clone, Copy)]
+pub(crate) struct ControlSizes {
+    pub width: f32,
+    pub slider_track: f32,
+    pub slider_box: f32,
+    pub path_field: f32,
+    /// The "..." button's size; `None` keeps the button's natural size.
+    pub browse: Option<egui::Vec2>,
+}
+
+impl ControlSizes {
+    /// The sizes the flow-layout page has always drawn controls at.
+    pub(crate) fn old_page() -> Self {
+        Self {
+            width: CONTROL_WIDGET_WIDTH,
+            slider_track: CONTROL_WIDGET_WIDTH - 70.0,
+            slider_box: 56.0,
+            path_field: CONTROL_WIDGET_WIDTH - 28.0,
+            browse: None,
+        }
+    }
+}
+
+/// Draws one field's control (the widget itself, no label or help) into `ui`.
+fn draw_control<A: Clone, Ctx>(
+    ui: &mut egui::Ui,
+    ctx: &Ctx,
+    host: &impl SettingsHost,
+    field: &Field<A, Ctx>,
+    sizes: &ControlSizes,
+    label_col: egui::Color32,
+    actions: &mut Vec<A>,
+) {
+    match &field.control {
+        FieldControl::Toggle { value, on_change } => {
+            let mut val = value(ctx);
+            let changed = if host.toggles_as_switches() {
+                crate::off_on_switch::off_on_switch(ui, &mut val, field.label)
+                    .changed()
+            } else {
+                ui.checkbox(&mut val, "").changed()
+            };
+            if changed {
+                actions.push(on_change(val));
+            }
+        }
+        FieldControl::Text { value, on_change } => {
+            let current = value(ctx);
+            if field.commit_text {
+                let id = text_commit_id(ui, field.id);
+                let (_, edit) = crate::value_field::draft_text(
+                    ui,
+                    id,
+                    &current,
+                    sizes.width,
+                    None,
+                    None,
+                );
+                if let crate::value_field::DraftEdit::Commit(text) = edit {
+                    // Only text that differs from what the
+                    // setting says now is worth an action.
+                    if text != current {
+                        actions.push(on_change(text));
+                    }
+                }
+            } else {
+                let mut val = current;
+                if ui
+                    .add(
+                        crate::value_field::ValueField::singleline(&mut val)
+                            .with(|e| e.desired_width(sizes.width)),
+                    )
+                    .changed()
+                {
+                    actions.push(on_change(val));
+                }
+            }
+        }
+        FieldControl::Dropdown {
+            value,
+            options,
+            on_change,
+        } => {
+            let current = value(ctx);
+            if let Some(opt) = crate::dropdown::Dropdown::new(field.id)
+                .selected_text(current)
+                .width(sizes.width)
+                .show_items(
+                    ui,
+                    options.iter().copied(),
+                    |o| o.to_string(),
+                    |o| current == *o,
+                )
+            {
+                actions.push(on_change(opt));
+            }
+        }
+        FieldControl::DynamicDropdown {
+            value,
+            options,
+            on_change,
+        } => {
+            let current = value(ctx);
+            let opts = options(ctx);
+            if let Some(opt) = crate::dropdown::Dropdown::new(field.id)
+                .selected_text(current.clone())
+                .width(sizes.width)
+                .show_items(
+                    ui,
+                    opts.iter().cloned(),
+                    |o| o.clone(),
+                    |o| &current == o,
+                )
+            {
+                actions.push(on_change(&opt, ctx));
+            }
+        }
+        FieldControl::Static { value } => {
+            // Unlike an editable control, a read-only value is
+            // allowed to actually use the full (wide) column -- it's
+            // exactly the kind of content [`ColumnWidths::control`]
+            // exists for.
+            ui.add(
+                egui::Label::new(egui::RichText::new(value(ctx)).color(label_col))
+                    .wrap(),
+            );
+        }
+        FieldControl::Custom { render } => render(ui, ctx, actions),
+        FieldControl::Path {
+            value,
+            on_change,
+            on_browse,
+        } => {
+            ui.horizontal(|ui| {
+                if sizes.browse.is_some() {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                }
+                let mut val = value(ctx);
+                if ui
+                    .add(
+                        crate::value_field::ValueField::singleline(&mut val)
+                            .with(|e| e.desired_width(sizes.path_field)),
+                    )
+                    .changed()
+                {
+                    actions.push(on_change(val));
+                }
+                // `browse_path` opens a blocking native file dialog --
+                // must only fire on an actual "..." button click, not
+                // every frame this field renders (a bug this fixed:
+                // the dialog previously reopened continuously the
+                // instant the field was on screen, since there was no
+                // button here gating the call at all).
+                let browse = match sizes.browse {
+                    Some(size) => ui.add_sized(size, egui::Button::new("...")),
+                    None => ui.button("..."),
+                };
+                if browse.clicked() {
+                    if let Some(picked) = host.browse_path(ui, &value(ctx)) {
+                        actions.push(on_browse(picked));
+                    }
+                }
+            });
+        }
+        FieldControl::Action {
+            button_label,
+            on_click,
+        } => {
+            if ui.button(*button_label).clicked() {
+                actions.push(on_click(ctx));
+            }
+        }
+        FieldControl::Slider {
+            value,
+            range,
+            step,
+            suffix,
+            on_change,
+        } => {
+            // The kit's NumberSlider: egui's track with a typed
+            // NumberField beside it, not egui's own value box
+            // (DragValue), which committed and clamped on every
+            // keystroke, so typing 120 into Interface Scale applied 1
+            // (clamped to 75%), re-zoomed, and ended at 200%
+            // (TASK-800). It holds a drag's value itself, so applying
+            // Interface Scale only on Done does not rescale the UI
+            // under the cursor. The suffix (e.g. "110%") draws past
+            // the track, so the track is narrower than the full width.
+            let mut val = value(ctx) as f64;
+            let out = crate::number_slider::NumberSlider::new(
+                &mut val,
+                *range.start() as f64..=*range.end() as f64,
+            )
+            .step(*step as f64)
+            .suffix(suffix)
+            .slider_width(sizes.slider_track)
+            .box_width(sizes.slider_box)
+            .id(egui::Id::unique(("settings_slider_drag", field.id)))
+            .box_id(egui::Id::unique(("settings_slider_value", field.id)))
+            .show_edit(ui);
+            if out.edit == crate::value_field::NumberEdit::Done {
+                actions.push(on_change(val as f32));
+            }
+        }
+    }
+}
+
 fn render_field_row<A: Clone, Ctx>(
     ui: &mut egui::Ui,
     ctx: &Ctx,
@@ -1551,171 +1771,15 @@ fn render_field_row<A: Clone, Ctx>(
                     // `ColumnWidths::control`'s doc comment) -- only help text and a
                     // `Static` value actually use the full column.
                     ui.set_width(content_width);
-                    match &field.control {
-                        FieldControl::Toggle { value, on_change } => {
-                            let mut val = value(ctx);
-                            let changed = if host.toggles_as_switches() {
-                                crate::off_on_switch::off_on_switch(ui, &mut val, field.label)
-                                    .changed()
-                            } else {
-                                ui.checkbox(&mut val, "").changed()
-                            };
-                            if changed {
-                                actions.push(on_change(val));
-                            }
-                        }
-                        FieldControl::Text { value, on_change } => {
-                            let current = value(ctx);
-                            if field.commit_text {
-                                let id = text_commit_id(ui, field.id);
-                                let (_, edit) = crate::value_field::draft_text(
-                                    ui,
-                                    id,
-                                    &current,
-                                    CONTROL_WIDGET_WIDTH,
-                                    None,
-                                    None,
-                                );
-                                if let crate::value_field::DraftEdit::Commit(text) = edit {
-                                    // Only text that differs from what the
-                                    // setting says now is worth an action.
-                                    if text != current {
-                                        actions.push(on_change(text));
-                                    }
-                                }
-                            } else {
-                                let mut val = current;
-                                if ui
-                                    .add(
-                                        crate::value_field::ValueField::singleline(&mut val)
-                                            .with(|e| e.desired_width(CONTROL_WIDGET_WIDTH)),
-                                    )
-                                    .changed()
-                                {
-                                    actions.push(on_change(val));
-                                }
-                            }
-                        }
-                        FieldControl::Dropdown {
-                            value,
-                            options,
-                            on_change,
-                        } => {
-                            let current = value(ctx);
-                            if let Some(opt) = crate::dropdown::Dropdown::new(field.id)
-                                .selected_text(current)
-                                .width(CONTROL_WIDGET_WIDTH)
-                                .show_items(
-                                    ui,
-                                    options.iter().copied(),
-                                    |o| o.to_string(),
-                                    |o| current == *o,
-                                )
-                            {
-                                actions.push(on_change(opt));
-                            }
-                        }
-                        FieldControl::DynamicDropdown {
-                            value,
-                            options,
-                            on_change,
-                        } => {
-                            let current = value(ctx);
-                            let opts = options(ctx);
-                            if let Some(opt) = crate::dropdown::Dropdown::new(field.id)
-                                .selected_text(current.clone())
-                                .width(CONTROL_WIDGET_WIDTH)
-                                .show_items(
-                                    ui,
-                                    opts.iter().cloned(),
-                                    |o| o.clone(),
-                                    |o| &current == o,
-                                )
-                            {
-                                actions.push(on_change(&opt, ctx));
-                            }
-                        }
-                        FieldControl::Static { value } => {
-                            // Unlike an editable control, a read-only value is
-                            // allowed to actually use the full (wide) column -- it's
-                            // exactly the kind of content [`ColumnWidths::control`]
-                            // exists for.
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(value(ctx)).color(label_col))
-                                    .wrap(),
-                            );
-                        }
-                        FieldControl::Custom { render } => render(ui, ctx, actions),
-                        FieldControl::Path {
-                            value,
-                            on_change,
-                            on_browse,
-                        } => {
-                            ui.horizontal(|ui| {
-                                let mut val = value(ctx);
-                                if ui
-                                    .add(
-                                        crate::value_field::ValueField::singleline(&mut val)
-                                            .with(|e| e.desired_width(CONTROL_WIDGET_WIDTH - 28.0)),
-                                    )
-                                    .changed()
-                                {
-                                    actions.push(on_change(val));
-                                }
-                                // `browse_path` opens a blocking native file dialog --
-                                // must only fire on an actual "..." button click, not
-                                // every frame this field renders (a bug this fixed:
-                                // the dialog previously reopened continuously the
-                                // instant the field was on screen, since there was no
-                                // button here gating the call at all).
-                                if ui.button("...").clicked() {
-                                    if let Some(picked) = host.browse_path(ui, &value(ctx)) {
-                                        actions.push(on_browse(picked));
-                                    }
-                                }
-                            });
-                        }
-                        FieldControl::Action {
-                            button_label,
-                            on_click,
-                        } => {
-                            if ui.button(*button_label).clicked() {
-                                actions.push(on_click(ctx));
-                            }
-                        }
-                        FieldControl::Slider {
-                            value,
-                            range,
-                            step,
-                            suffix,
-                            on_change,
-                        } => {
-                            // The kit's NumberSlider: egui's track with a typed
-                            // NumberField beside it, not egui's own value box
-                            // (DragValue), which committed and clamped on every
-                            // keystroke, so typing 120 into Interface Scale applied 1
-                            // (clamped to 75%), re-zoomed, and ended at 200%
-                            // (TASK-800). It holds a drag's value itself, so applying
-                            // Interface Scale only on Done does not rescale the UI
-                            // under the cursor. The suffix (e.g. "110%") draws past
-                            // the track, so the track is narrower than the full width.
-                            let mut val = value(ctx) as f64;
-                            let out = crate::number_slider::NumberSlider::new(
-                                &mut val,
-                                *range.start() as f64..=*range.end() as f64,
-                            )
-                            .step(*step as f64)
-                            .suffix(suffix)
-                            .slider_width(CONTROL_WIDGET_WIDTH - 70.0)
-                            .box_width(56.0)
-                            .id(egui::Id::unique(("settings_slider_drag", field.id)))
-                            .box_id(egui::Id::unique(("settings_slider_value", field.id)))
-                            .show_edit(ui);
-                            if out.edit == crate::value_field::NumberEdit::Done {
-                                actions.push(on_change(val as f32));
-                            }
-                        }
-                    }
+                    draw_control(
+                        ui,
+                        ctx,
+                        host,
+                        field,
+                        &ControlSizes::old_page(),
+                        label_col,
+                        actions,
+                    );
 
                     // Help/disabled-hint text wraps to the narrower of the column's
                     // own width and a comfortable reading measure -- the column can
@@ -2336,3 +2400,8 @@ mod changed_mark_tests;
 
 #[cfg(test)]
 mod text_commit_tests;
+
+mod tree_page;
+
+#[cfg(test)]
+mod tree_page_tests;

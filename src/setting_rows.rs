@@ -27,7 +27,7 @@ pub const ROW_HEIGHT: f32 = 30.0;
 /// What a note under the row adds.
 pub const NOTE_HEIGHT: f32 = 15.0;
 /// The note's text size.
-const NOTE_SIZE: f32 = 11.0;
+pub(crate) const NOTE_SIZE: f32 = 11.0;
 /// A number field's width: one width down the column so the numbers line up.
 pub const NUMBER_WIDTH: f32 = 90.0;
 /// How far the control column starts from the side's left edge.
@@ -36,12 +36,12 @@ const LABEL_COLUMN: f32 = 130.0;
 const CONTROL_MIN: f32 = 100.0;
 /// The room the changed dot takes before the control column, and where its
 /// centre sits in it (from the control's left edge).
-const MARK_ROOM: f32 = 16.0;
-const MARK_CENTRE: f32 = 8.0;
+pub(crate) const MARK_ROOM: f32 = 16.0;
+pub(crate) const MARK_CENTRE: f32 = 8.0;
 /// The label's gap before the control column, in a row with no dot.
 const LABEL_GAP: f32 = 6.0;
 /// Space kept between the reset arrow's painted end and the control.
-const ARROW_CLEAR: f32 = 3.0;
+pub(crate) const ARROW_CLEAR: f32 = 3.0;
 /// The space between a field and its suffix.
 const SUFFIX_GAP: f32 = 6.0;
 

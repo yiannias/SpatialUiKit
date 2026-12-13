@@ -38,7 +38,7 @@ pub const NESTED_TITLE_SIZE: f32 = 12.0;
 pub(crate) const ARROW_SIDE: f32 = 16.0;
 /// Space between a branch's end and the row's contents. 4 points at 100%
 /// text; scaled.
-const BRANCH_GAP: f32 = 4.0;
+pub(crate) const BRANCH_GAP: f32 = 4.0;
 /// Space between the arrow and the title. 4 points at 100% text; scaled.
 const TITLE_GAP: f32 = 4.0;
 /// Size of the trailing count or status. 11 points at 100% text; scaled.
@@ -338,21 +338,29 @@ fn paint_branches(ui: &Ui, header: Rect, ends: &[Pos2]) {
         return;
     };
     let s = current_text_scale(ui);
-    let stroke = branch_stroke(ui);
     let arrow = ARROW_SIDE * s;
-    let radius = BRANCH_RADIUS * s;
     let x = header.left() + arrow / 2.0;
     let top = header.center().y + arrow / 2.0;
-    let bottom = (last.y - radius).max(top);
-    let painter = ui.painter();
-    painter.add(Shape::line_segment(
-        [Pos2::new(x, top), Pos2::new(x, bottom)],
-        stroke,
-    ));
+    let bottom = (last.y - BRANCH_RADIUS * s).max(top);
+    paint_trunk(ui, x, top, bottom);
     for end in ends {
-        let end_x = end.x - BRANCH_GAP * s;
-        crate::tree_branches::paint_elbow(painter, x, end.y, end_x, radius, stroke);
+        paint_branch(ui, x, end.y, end.x - BRANCH_GAP * s);
     }
+}
+
+/// The trunk line at `x` from `top` down to `bottom`.
+pub(crate) fn paint_trunk(ui: &Ui, x: f32, top: f32, bottom: f32) {
+    ui.painter().add(Shape::line_segment(
+        [Pos2::new(x, top), Pos2::new(x, bottom)],
+        branch_stroke(ui),
+    ));
+}
+
+/// One rounded branch from the trunk at `trunk_x` to a row whose first line
+/// is at `y`, ending exactly at `end_x`.
+pub(crate) fn paint_branch(ui: &Ui, trunk_x: f32, y: f32, end_x: f32) {
+    let radius = BRANCH_RADIUS * current_text_scale(ui);
+    crate::tree_branches::paint_elbow(ui.painter(), trunk_x, y, end_x, radius, branch_stroke(ui));
 }
 
 #[cfg(test)]
