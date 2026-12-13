@@ -1387,6 +1387,21 @@ pub fn changed_mark(
     row: egui::Rect,
     default_text: Option<&str>,
 ) -> egui::Response {
+    changed_mark_with_arrow_at(ui, id, center, center, row, default_text)
+}
+
+/// [`changed_mark`] whose reset arrow is centred on `arrow_center`, not on the
+/// dot's `center`: a mark at the edge of a control keeps its dot where it is
+/// and moves only the arrow, so the arrow's right end stays inside (see
+/// [`reset_arrow_reach`]).
+pub fn changed_mark_with_arrow_at(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    center: egui::Pos2,
+    arrow_center: egui::Pos2,
+    row: egui::Rect,
+    default_text: Option<&str>,
+) -> egui::Response {
     use crate::tooltips::ResponseTooltipExt;
 
     let side = row_unit(ui);
@@ -1398,7 +1413,7 @@ pub fn changed_mark(
     let armed = response.hovered() || response.has_focus() || ui.rect_contains_pointer(row);
     let color = changed_mark_color(ui);
     if armed {
-        paint_reset_arrow(ui.painter(), center, side * 0.36, color);
+        paint_reset_arrow(ui.painter(), arrow_center, side * 0.36, color);
     } else {
         paint_changed_dot(ui, center);
     }
@@ -1413,6 +1428,18 @@ pub fn changed_mark(
     response.hover_hint(changed_mark_hint(default_text))
 }
 
+/// How far the painted reset arrow reaches to the right of its centre, stroke
+/// included, in points: what a host keeps clear to the right of the centre.
+pub fn reset_arrow_reach(ui: &egui::Ui) -> f32 {
+    let (arc, head) = reset_arrow_points(egui::Pos2::ZERO, row_unit(ui) * 0.36);
+    let far = arc
+        .iter()
+        .chain(head.iter())
+        .map(|p| p.x)
+        .fold(0.0, f32::max);
+    far + crate::glyphs::stroke::REGULAR / 2.0
+}
+
 /// The reset arrow: a three-quarter circle of `radius` round `center`, with
 /// its head at the open end.
 fn paint_reset_arrow(
@@ -1421,6 +1448,14 @@ fn paint_reset_arrow(
     radius: f32,
     color: egui::Color32,
 ) {
+    let (arc, head) = reset_arrow_points(center, radius);
+    let stroke = egui::Stroke::new(crate::glyphs::stroke::REGULAR, color);
+    painter.add(egui::Shape::line(arc, stroke));
+    painter.add(egui::Shape::line(head, stroke));
+}
+
+/// The arrow's arc and its head, as points.
+fn reset_arrow_points(center: egui::Pos2, radius: f32) -> (Vec<egui::Pos2>, Vec<egui::Pos2>) {
     let points: Vec<egui::Pos2> = (0..=18)
         .map(|i| {
             let angle =
@@ -1429,21 +1464,17 @@ fn paint_reset_arrow(
         })
         .collect();
     let end = *points.last().expect("reset arrow has an arc endpoint");
-    let stroke = egui::Stroke::new(crate::glyphs::stroke::REGULAR, color);
-    painter.add(egui::Shape::line(points, stroke));
     let angle = -std::f32::consts::FRAC_PI_2 - std::f32::consts::TAU * 0.78;
     let tangent = egui::vec2(angle.sin(), -angle.cos());
     let normal = egui::vec2(-tangent.y, tangent.x);
     let tip = end + tangent * (radius * 0.35);
     let back = end - tangent * (radius * 0.25);
-    painter.add(egui::Shape::line(
-        vec![
-            back + normal * (radius * 0.5),
-            tip,
-            back - normal * (radius * 0.5),
-        ],
-        stroke,
-    ));
+    let head = vec![
+        back + normal * (radius * 0.5),
+        tip,
+        back - normal * (radius * 0.5),
+    ];
+    (points, head)
 }
 
 fn render_field_row<A: Clone, Ctx>(

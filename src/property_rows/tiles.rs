@@ -155,7 +155,21 @@ impl PropertyTiles {
             PropertyMark::None => {}
             PropertyMark::Set { reset_to } => {
                 let id = ui.scope_id().with(("property_tile_mark", tile.label));
-                reset = settings::changed_mark(ui, id, mark_centre, rect, reset_to).clicked();
+                // The dot stays where the study draws it; the arrow's right end,
+                // as painted, stays inside the control's edge.
+                let arrow_x = mark_centre
+                    .x
+                    .min(control_rect.right() - settings::reset_arrow_reach(ui));
+                let arrow_centre = Pos2::new(arrow_x, mark_centre.y);
+                reset = settings::changed_mark_with_arrow_at(
+                    ui,
+                    id,
+                    mark_centre,
+                    arrow_centre,
+                    rect,
+                    reset_to,
+                )
+                .clicked();
             }
             PropertyMark::Locked => settings::paint_changed_dot(ui, mark_centre),
         }

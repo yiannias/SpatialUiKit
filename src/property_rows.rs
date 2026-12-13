@@ -79,6 +79,7 @@ pub struct PropertyRow<'a> {
     label: &'a str,
     mark: PropertyMark<'a>,
     nested: bool,
+    at_edge: bool,
     hint: Option<&'a str>,
 }
 
@@ -100,6 +101,7 @@ impl<'a> PropertyRow<'a> {
             label,
             mark: PropertyMark::None,
             nested: false,
+            at_edge: false,
             hint: None,
         }
     }
@@ -115,6 +117,14 @@ impl<'a> PropertyRow<'a> {
         self
     }
 
+    /// A row outside a foldable group (Category, ID): its label starts at the
+    /// panel's left edge, not in the indented label column. The control stays
+    /// in the control column.
+    pub fn label_at_edge(mut self, at_edge: bool) -> Self {
+        self.at_edge = at_edge;
+        self
+    }
+
     /// A hover hint on the label.
     pub fn hint(mut self, hint: &'a str) -> Self {
         self.hint = Some(hint);
@@ -127,7 +137,9 @@ impl<'a> PropertyRow<'a> {
         let cols = PropertyColumns::for_ui(ui);
         let font = spacing::row_text_font(ui);
         let colour = label_colour(ui, self.label);
-        let label_x = if self.nested {
+        let label_x = if self.at_edge {
+            cols.left
+        } else if self.nested {
             cols.nested_label
         } else {
             cols.label
@@ -419,6 +431,8 @@ pub fn property_heading(ui: &mut Ui, id: Id, title: &str, default_open: bool) ->
 mod tiles;
 pub use tiles::{property_tiles, PropertyTile, PropertyTileOutput, PropertyTiles, TWO_COLUMN_MIN};
 
+#[cfg(test)]
+mod slip_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
