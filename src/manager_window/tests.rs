@@ -922,3 +922,260 @@ fn the_pill_caption_keeps_4_5_to_1_on_its_fill() {
         assert!(ratio >= 4.5, "{ratio} for {ink:?} on {fill:?}");
     }
 }
+
+/// A list of one row with `buttons` under it, drawn in a fixed context at
+/// `percent` Text Size, one frame per call (the buttons' height is learned).
+struct ButtonRig {
+    ctx: egui::Context,
+    id: Id,
+    time: f64,
+}
+
+impl ButtonRig {
+    fn new(percent: u16) -> Self {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
+        Self {
+            ctx,
+            id: Id::unique("button_rig"),
+            time: 0.0,
+        }
+    }
+
+    /// One frame: the clicked index, and the shapes painted.
+    fn frame(
+        &mut self,
+        size: Vec2,
+        buttons: &[ListButton<'_>],
+        events: Vec<Event>,
+    ) -> (Option<usize>, Vec<Shape>) {
+        self.time += 0.05;
+        let mut clicked = None;
+        let out = crate::layout_output(self.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ManagerWindow::new(self.id, 1.0)
+                    .footer(Footer::default())
+                    .show(ui, |ui, b| {
+                        let column = ListColumn {
+                            heading: "Dimension Styles",
+                            search: None,
+                            view: None,
+                            button_rows: 1,
+                        };
+                        b.list(
+                            ui,
+                            column,
+                            |_| {},
+                            |ui| {
+                                clicked = equal_buttons(ui, buttons);
+                            },
+                        );
+                        b.name(ui, "Default");
+                        BodyState::default()
+                    });
+            },
+        ));
+        (clicked, out.shapes.into_iter().map(|s| s.shape).collect())
+    }
+
+    /// Settles the layout over a few frames and returns the last shapes.
+    fn settle(&mut self, size: Vec2, buttons: &[ListButton<'_>]) -> Vec<Shape> {
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = self.frame(size, buttons, Vec::new()).1;
+        }
+        shapes
+    }
+
+    /// Presses and releases at `at`, returning what the release reports.
+    fn click(&mut self, size: Vec2, buttons: &[ListButton<'_>], at: Pos2) -> Option<usize> {
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(size, buttons, pointer(at));
+        self.frame(size, buttons, vec![press(true)]);
+        self.frame(size, buttons, vec![press(false)]).0
+    }
+}
+
+/// The button outlines under the list's frame, in paint order.
+fn button_rects(shapes: &[Shape], size: Vec2, scale: f32) -> (ManagerLayout, Vec<Rect>) {
+    let window = Rect::from_min_size(Pos2::ZERO, size);
+    let l = layout(window, scale);
+    let frame = outlines(shapes, 1.0)
+        .into_iter()
+        .find(|r| near(r.left(), l.list.left()) && near(r.top(), l.list.top()))
+        .expect("list frame");
+    let rects = outlines(shapes, 1.0)
+        .into_iter()
+        .filter(|r| {
+            r.top() >= frame.bottom() - 0.5
+                && r.left() >= l.list.left() - 0.5
+                && r.right() <= l.list.right() + 0.5
+                && r.bottom() <= l.list.bottom() + 0.5
+        })
+        .collect();
+    (l, rects)
+}
+
+#[test]
+fn equal_buttons_span_the_list_width_equally_and_8_apart_at_100_and_150() {
+    let labels = ["New", "Copy", "Delete"];
+    let buttons: Vec<ListButton> = labels.iter().map(|l| ListButton::new(l)).collect();
+    let size = Vec2::new(1400.0, 700.0);
+    for percent in [100_u16, 150] {
+        let scale = percent as f32 / 100.0;
+        let mut rig = ButtonRig::new(percent);
+        let shapes = rig.settle(size, &buttons);
+        let (l, rects) = button_rects(&shapes, size, scale);
+        assert_eq!(rects.len(), 3, "{percent}%: {rects:?}");
+        assert!(near(rects[0].left(), l.list.left()), "{percent}%: left");
+        assert!(near(rects[2].right(), l.list.right()), "{percent}%: right");
+        for pair in rects.windows(2) {
+            assert!(
+                near(pair[0].width(), pair[1].width()),
+                "{percent}%: equal widths"
+            );
+            assert!(
+                (pair[1].left() - pair[0].right() - 8.0 * scale).abs() < 0.6,
+                "{percent}%: 8 apart at {scale}"
+            );
+            assert!(near(pair[0].top(), pair[1].top()), "{percent}%: one row");
+        }
+    }
+}
+
+#[test]
+fn equal_buttons_wrap_in_a_narrow_list_without_overlap_or_reaching_the_footer() {
+    let labels = ["New", "Copy", "Delete Every Style"];
+    let buttons: Vec<ListButton> = labels.iter().map(|l| ListButton::new(l)).collect();
+    let size = Vec2::new(420.0, 700.0);
+    let mut rig = ButtonRig::new(150);
+    let shapes = rig.settle(size, &buttons);
+    let (l, rects) = button_rects(&shapes, size, 1.5);
+    assert_eq!(rects.len(), 3, "{rects:?}");
+    let rows: Vec<f32> = rects.iter().map(|r| r.top()).collect();
+    assert!(rows[0] < rows[rows.len() - 1] - 1.0, "they wrap: {rows:?}");
+    for (i, a) in rects.iter().enumerate() {
+        assert!(a.bottom() <= l.footer.top(), "{a:?} reaches the footer");
+        for b in &rects[i + 1..] {
+            let apart = a.right() <= b.left() + 0.5
+                || b.right() <= a.left() + 0.5
+                || a.bottom() <= b.top() + 0.5
+                || b.bottom() <= a.top() + 0.5;
+            assert!(apart, "{a:?} overlaps {b:?}");
+        }
+    }
+    let top = rects.iter().map(|r| r.top()).fold(f32::MAX, f32::min);
+    let gap = 8.0 * 1.5;
+    let frame = outlines(&shapes, 1.0)
+        .into_iter()
+        .find(|r| near(r.left(), l.list.left()) && near(r.top(), l.list.top()))
+        .expect("list frame");
+    assert!(
+        (top - gap - frame.bottom()).abs() < 0.6,
+        "the frame ends 8 (times the scale) above the buttons: frame {frame:?}, top {top}"
+    );
+}
+
+#[test]
+fn a_disabled_equal_button_takes_no_click_and_shows_its_hint() {
+    let hint = "Pick a style first";
+    let buttons = [
+        ListButton::new("New"),
+        ListButton::new("Apply").enabled(false).hint(hint),
+    ];
+    let size = Vec2::new(900.0, 700.0);
+    let mut rig = ButtonRig::new(100);
+    let shapes = rig.settle(size, &buttons);
+    let (_, rects) = button_rects(&shapes, size, 1.0);
+    let at = rects[1].center();
+    // One move, then idle frames: the tooltip waits out its delay. Hover
+    // first, since egui hides a tooltip after a click until the pointer moves.
+    let mut shown = false;
+    for i in 0..60 {
+        let events = if i == 0 { pointer(at) } else { Vec::new() };
+        let (_, shapes) = rig.frame(size, &buttons, events);
+        if text(&shapes, hint).is_some() {
+            shown = true;
+            break;
+        }
+    }
+    assert!(shown, "the disabled button shows its hint on hover");
+    assert_eq!(
+        rig.click(size, &buttons, at),
+        None,
+        "disabled takes no click"
+    );
+}
+
+#[test]
+fn a_click_on_an_equal_button_returns_its_index() {
+    let buttons = [
+        ListButton::new("New"),
+        ListButton::new("Copy").hint("Copy this style"),
+        ListButton::new("Delete"),
+    ];
+    let size = Vec2::new(900.0, 700.0);
+    let mut rig = ButtonRig::new(100);
+    let shapes = rig.settle(size, &buttons);
+    let (_, rects) = button_rects(&shapes, size, 1.0);
+    assert_eq!(rig.click(size, &buttons, rects[1].center()), Some(1));
+    assert_eq!(rig.click(size, &buttons, rects[2].center()), Some(2));
+}
+
+/// How many Tab presses it takes to come back to the first stop, with
+/// `buttons` in a fresh rig. The footer's buttons are stops too, so compare
+/// two lists rather than count from zero.
+fn tab_cycle(buttons: &[ListButton<'_>]) -> usize {
+    let size = Vec2::new(900.0, 700.0);
+    let mut rig = ButtonRig::new(100);
+    rig.settle(size, buttons);
+    let mut start: Option<Id> = None;
+    for n in 1..=12 {
+        rig.frame(size, buttons, vec![key(Key::Tab, Modifiers::NONE)]);
+        rig.frame(size, buttons, Vec::new());
+        let focus = rig.ctx.memory(|m| m.focused());
+        match start {
+            None => start = focus,
+            Some(first) if focus == Some(first) => return n,
+            Some(_) => {}
+        }
+    }
+    panic!("the focus never came back to its first stop");
+}
+
+#[test]
+fn tab_reaches_each_enabled_equal_button_and_skips_a_disabled_one() {
+    let two = [ListButton::new("New"), ListButton::new("Delete")];
+    let with_disabled = [
+        ListButton::new("New"),
+        ListButton::new("Apply").enabled(false),
+        ListButton::new("Delete"),
+    ];
+    let all = [
+        ListButton::new("New"),
+        ListButton::new("Apply"),
+        ListButton::new("Delete"),
+    ];
+    let enabled_only = tab_cycle(&two);
+    assert_eq!(
+        tab_cycle(&with_disabled),
+        enabled_only,
+        "disabled is skipped"
+    );
+    assert_eq!(
+        tab_cycle(&all),
+        enabled_only + 1,
+        "an enabled one is a stop"
+    );
+}

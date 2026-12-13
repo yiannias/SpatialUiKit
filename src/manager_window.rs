@@ -900,6 +900,89 @@ pub fn sideways<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// One button in [`equal_buttons`]: its `label`, whether it can be pressed,
+/// and a hover `hint` (none when empty).
+#[derive(Clone, Copy, Debug)]
+pub struct ListButton<'a> {
+    pub label: &'a str,
+    pub enabled: bool,
+    pub hint: &'a str,
+}
+
+impl<'a> ListButton<'a> {
+    /// An enabled button with no hint.
+    pub fn new(label: &'a str) -> Self {
+        Self {
+            label,
+            enabled: true,
+            hint: "",
+        }
+    }
+
+    /// Sets whether the button can be pressed.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Sets the hover hint.
+    pub fn hint(mut self, hint: &'a str) -> Self {
+        self.hint = hint;
+        self
+    }
+}
+
+/// Draws `buttons` as [`crate::row_button`]s that share the width of the list
+/// (the room `ui` has), 8 points apart, and returns the index of the one
+/// clicked. As many as fit with every label's natural width go to a row; when
+/// they do not all fit, fewer go to a row (3 becomes 2 and 1), every button
+/// keeping the same width. Call it inside the buttons of [`ManagerBody::list`]
+/// or [`ManagerBody::list_buttons`].
+pub fn equal_buttons(ui: &mut Ui, buttons: &[ListButton<'_>]) -> Option<usize> {
+    if buttons.is_empty() {
+        return None;
+    }
+    let s = crate::theme::current_text_scale(ui);
+    let gap = 8.0 * s;
+    let total = ui.max_rect().width();
+    let widest = buttons
+        .iter()
+        .map(|b| crate::row_button::row_button_size(ui, b.label).x)
+        .fold(0.0_f32, f32::max);
+    let shared = |k: usize| (total - (k as f32 - 1.0) * gap) / k as f32;
+    let per_row = (1..=buttons.len())
+        .rev()
+        .find(|&k| widest <= shared(k))
+        .unwrap_or(1);
+    let width = shared(per_row).max(0.0);
+
+    let mut clicked = None;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+        for (row, chunk) in buttons.chunks(per_row).enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (i, b) in chunk.iter().enumerate() {
+                    let response = ui
+                        .add_enabled_ui(b.enabled, |ui| {
+                            crate::row_button::row_button_wide(ui, b.label, width)
+                        })
+                        .inner;
+                    let response = match (b.hint.is_empty(), b.enabled) {
+                        (true, _) => response,
+                        (false, true) => response.hover_hint(b.hint),
+                        (false, false) => response.disabled_hover_hint(b.hint),
+                    };
+                    if response.clicked() {
+                        clicked = Some(row * per_row + i);
+                    }
+                }
+            });
+        }
+    });
+    clicked
+}
+
 /// A list's heading line: 12 muted, in the list's own column (for example
 /// "Built in" over one group of styles, and "Yours" over the next).
 pub fn list_heading(ui: &mut Ui, text: &str) {

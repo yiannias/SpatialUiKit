@@ -36,16 +36,30 @@ pub fn row_button_size(ui: &Ui, label: &str) -> Vec2 {
 /// A row button labelled `label`. Its response is `clicked()` on a click, and
 /// it takes no clicks while disabled.
 pub fn row_button(ui: &mut Ui, label: &str) -> Response {
-    let size = row_button_size(ui, label);
-    let sense = if ui.is_enabled() {
+    let width = row_button_size(ui, label).x;
+    paint(ui, label, width, ui.is_enabled())
+}
+
+/// A row button labelled `label`, `width` points wide (never narrower than
+/// [`row_button_size`]). The label stays centred. Same look and clicks as
+/// [`row_button`].
+pub fn row_button_wide(ui: &mut Ui, label: &str, width: f32) -> Response {
+    let natural = row_button_size(ui, label).x;
+    paint(ui, label, width.max(natural), ui.is_enabled())
+}
+
+/// The row button at `width`, drawn enabled or not.
+fn paint(ui: &mut Ui, label: &str, width: f32, enabled: bool) -> Response {
+    let height = row_button_size(ui, label).y;
+    let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
     if ui.is_rect_visible(rect) {
         let visuals = ui.visuals();
-        let state = if !ui.is_enabled() {
+        let state = if !enabled {
             &visuals.widgets.noninteractive
         } else if response.is_pointer_button_down_on() {
             &visuals.widgets.active
@@ -58,7 +72,7 @@ pub fn row_button(ui: &mut Ui, label: &str) -> Response {
             (ROW_BUTTON_RADIUS * crate::theme::current_text_scale(ui)).round() as u8,
         );
         ui.painter().rect_filled(rect, radius, state.weak_bg_fill);
-        let ink = if ui.is_enabled() {
+        let ink = if enabled {
             state.fg_stroke.color
         } else {
             visuals.weak_text_color()
