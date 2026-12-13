@@ -34,6 +34,11 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
+mod bottom_line;
+mod edges;
+pub use bottom_line::*;
+pub use edges::*;
+
 /// What kind of feed entry -- controls the text color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedKind {

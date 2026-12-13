@@ -20,8 +20,8 @@ Sheets are in `SpatialDrawingBoard/docs/design/`.
 - Not checked: that Graphite's followed gray equals the study's 166,167,175 exactly.
 - Bare fields (`.bare()`) keep the old whole-point margin.
 
-### 2. Command & Status (TASK-921)
-`2026-12-12_second-look.md`, the "Command & Status" row and "the rest", and `2026-12-12_second-look-answers.md`, item 2. Option A with Chris's four changes. Code: `src/command_status_panel.rs`. **Do not remove `resize_grip` until dragging the panel's edges works, in the same change.** SketchPad uses `resize_grip` too, in its own `ssp-ui/src/chrome/command_status_panel.rs`.
+### 2. Command & Status (TASK-921): built in `kk-status`, awaiting the Coordinator's review
+Kit parts, all in `src/command_status_panel/`: `resize_edges` (right edge, free top or bottom edge, and corner, 6 deep, corner 12; takes `anchor_bottom`; call it where `resize_grip` was called, same `dragged()` and `drag_stopped()`), `bottom_line` (prompt, coordinates, scale, fold; coordinates are `Option<&str>`, `None` is the User Setting off), `fold_button`, `scale_dropdown`, `command_prompt`. `resize_grip` stays public (SketchPad uses it); SDB removes its call and its corner glyph in the same change that calls `resize_edges`. Pictures: `pictures::command_status`, `docs/render/command-status-pictures.py`, output `docs/render/2026-12-12_command-status-*.png`. Open: at narrow widths the readout drops out (the prompt keeps 120 points); Chris has not ruled on that.
 
 ### 3. Search Box
 The request: the Clear button is gray or gone when the box is empty. **By the code it already goes:** `src/search.rs`, `render_field`, draws it only when the box has text (`active`, line 172). So find the window where it was seen first. That window may draw its own Clear, or be on an older kit. Ask the Coordinator before changing the kit.
@@ -69,6 +69,7 @@ The request: the Clear button is gray or gone when the box is empty. **By the co
 - Adding a field to a public struct breaks apps that build it by hand. Add a method instead.
 - Files use Windows line endings. Golden paint records must keep them.
 - Moving pictures: save lossless WebP with `method=4` and `minimize_size=True`. That took one from 11 MB to 0.6.
+- **Never leave `kit-work` between two states.** UiKit and HatchKit must match at every moment, because coders build from both. Merge UiKit and repin HatchKit in one sitting, with nothing else running against them, and check both before walking away.
 - A request can clash with something Chris already decided. Check the answers sheets first, and ask.
 
 ## Picture Tools
@@ -80,6 +81,7 @@ Each has an ignored test that writes the shapes and a script in `docs/render/` t
 | `pictures::sliding` | `SLIDING_PICTURE_DIR` | `sliding-pods-pictures.py` |
 | `pictures::main_ribbon` | `MAIN_RIBBON_PICTURE_DIR` | `main-ribbon-pictures.py` |
 | `pictures::manager_lists` | `PICTURE_DIR` | `manager-lists-pictures.py` |
+| `pictures::command_status` | `CSP_PICTURE_DIR` | `command-status-pictures.py` (also takes the proposal picture) |
 
 Run: `cargo test --lib pictures::manager_lists -- --ignored`, then the script with the dump folder, `docs/render`, and the date (`manager-lists` also takes the target picture).
 
