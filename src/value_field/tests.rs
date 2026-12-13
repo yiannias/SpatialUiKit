@@ -1222,3 +1222,89 @@ mod finite_rect_tests {
         }
     }
 }
+
+/// In `ui.put` (a centred, justified layout) the text still sits within 1
+/// point of the box's middle, for text read by its digits, its lowercase
+/// letters, or its mark.
+#[test]
+fn a_field_put_in_a_rect_centres_its_text_by_the_rule() {
+    for (text, which) in [("0.20", 0), ("BEHDA", 1), ("bdfhklt", 2), ("continuous", 2)] {
+        for ppp in [1.0, 1.25] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            let mut buffer = text.to_owned();
+            let mut last = (Rect::NOTHING, Pos2::ZERO, 0.0_f32);
+            for frame in 0..3 {
+                let mut out = ctx.run_ui(
+                    RawInput {
+                        time: Some(frame as f64 * 0.05),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let rect =
+                            Rect::from_min_size(Pos2::new(12.0, 40.0), Vec2::new(150.0, 22.0));
+                        let shown = ui.put(
+                            rect,
+                            ValueField::singleline(&mut buffer)
+                                .with(|e| e.id(egui::Id::new("p")).desired_width(150.0)),
+                        );
+                        let font = crate::spacing::row_text_font(ui);
+                        let middle = match which {
+                            0 => crate::text_centre::digit_middle(ui, &font),
+                            1 => crate::text_centre::mark_middle(ui, &font, text),
+                            _ => crate::text_centre::lowercase_middle(ui, &font),
+                        };
+                        last = (shown.rect, Pos2::ZERO, middle);
+                    },
+                );
+                out.textures_delta.clear();
+                // The text's own top, from the paint list.
+                if let Some(y) = out.shapes.iter().find_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text() == text => Some(t.pos.y),
+                    _ => None,
+                }) {
+                    last.1 = Pos2::new(0.0, y);
+                }
+            }
+            let (rect, top, middle) = last;
+            let got = top.y + middle;
+            assert!(
+                (got - rect.center().y).abs() <= 1.0,
+                "{text:?} at {ppp}x: ink middle {got}, field middle {} (rect {rect:?})",
+                rect.center().y
+            );
+        }
+    }
+}
+
+/// Chris's coder, 2026-12-13: a field drawn in `ui.put` into a rectangle taller
+/// than a row stretched to fill it. It is one row tall and centred in the rect.
+#[test]
+fn a_field_put_in_a_tall_rect_is_one_row_tall_and_centred() {
+    let ctx = egui::Context::default();
+    let mut buffer = "name".to_owned();
+    let mut got = Rect::NOTHING;
+    let slot = Rect::from_min_size(Pos2::new(12.0, 40.0), Vec2::new(150.0, 60.0));
+    for frame in 0..3 {
+        let mut out = ctx.run_ui(
+            RawInput {
+                time: Some(frame as f64 * 0.05),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                got = ui
+                    .put(
+                        slot,
+                        ValueField::singleline(&mut buffer)
+                            .with(|e| e.id(egui::Id::new("tall")).desired_width(150.0)),
+                    )
+                    .rect;
+            },
+        );
+        out.textures_delta.clear();
+    }
+    assert!((got.height() - FIELD_HEIGHT).abs() < 0.6, "{got:?}");
+    assert!((got.center().y - slot.center().y).abs() < 0.6, "{got:?}");
+}

@@ -169,7 +169,25 @@ impl<'t> ValueField<'t> {
             // the parent gives it (inside `ui.put` it used to take it all).
             let shift = if shift.is_finite() { shift } else { 0.0 };
             let mut outer = ui.available_rect_before_wrap();
-            outer.max.y = outer.min.y + height;
+            if outer.height() > height {
+                // Centred in the room when the layout centres vertically
+                // (`ui.put`), else at the top.
+                let layout = ui.layout();
+                let align = if layout.is_horizontal() {
+                    layout.cross_align
+                } else {
+                    layout.main_align
+                };
+                let top = if align == Align::Center {
+                    outer.center().y - height / 2.0
+                } else {
+                    outer.min.y
+                };
+                outer = egui::Rect::from_min_max(
+                    egui::pos2(outer.min.x, top),
+                    egui::pos2(outer.max.x, top + height),
+                );
+            }
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(outer.translate(egui::vec2(0.0, shift)))
