@@ -1338,7 +1338,9 @@ fn rename_field(
             .max_rect(field.shrink2(Vec2::new(look.inset, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            let text = crate::value_field::ValueField::singleline(&mut edit.text).with(|e| {
+            // Bare: the box is the one painted above, not a second one inside it.
+            let field = crate::value_field::ValueField::singleline(&mut edit.text).bare();
+            let text = field.with(|e| {
                 let e = e
                     .id(id)
                     .font(look.font.clone())
@@ -1346,7 +1348,7 @@ fn rename_field(
                     .frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY);
                 if center {
-                    e.align(egui::Align2::CENTER_TOP)
+                    e.align(egui::Align2::CENTER_CENTER)
                 } else {
                     e
                 }

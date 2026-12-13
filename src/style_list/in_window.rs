@@ -34,7 +34,8 @@ const SAMPLE_START: f32 = 0.52;
 /// A row's text inset, and the gap between two rows.
 const PAD: f32 = 8.0;
 const ROW_GAP: f32 = 2.0;
-/// The rename field's inset from the row's left edge, and its height.
+/// A tile's rename field, in from the cell's sides, and any rename field's height.
+/// In a row the field starts at the row's edge, so its text stays where the name was.
 const FIELD_EDGE: f32 = 2.0;
 const FIELD_HEIGHT: f32 = 22.0;
 /// The rename field's and a row's corner radius.
@@ -88,9 +89,17 @@ fn field_look(ui: &Ui, scale: f32, text: f32) -> FieldLook {
         fill: field_fill(ui),
         outline: Stroke::new(1.0, strong_ink(ui)),
         radius: CornerRadius::same((RADIUS * scale).round().clamp(0.0, 255.0) as u8),
-        inset: 6.0 * scale,
+        inset: PAD * scale,
         ink: strong_ink(ui),
     }
+}
+
+/// A child of `ui` that draws only inside `area`, so a host's thumbnail never
+/// runs over the next one.
+fn clipped(ui: &mut Ui, area: Rect) -> Ui {
+    let mut child = ui.new_child(UiBuilder::new().max_rect(area));
+    child.set_clip_rect(area.intersect(ui.clip_rect()));
+    child
 }
 
 /// Records a visible row in `out.shown`, the first and last row shown.
@@ -153,10 +162,7 @@ pub(super) fn rows(
                         |_, _| {},
                     );
                     let field = Rect::from_min_max(
-                        Pos2::new(
-                            rect.left() + FIELD_EDGE * s,
-                            rect.center().y - FIELD_HEIGHT * s / 2.0,
-                        ),
+                        Pos2::new(rect.left(), rect.center().y - FIELD_HEIGHT * s / 2.0),
                         Pos2::new(right, rect.center().y + FIELD_HEIGHT * s / 2.0),
                     );
                     let look = field_look(ui, s, LIST_TEXT);
@@ -192,7 +198,7 @@ pub(super) fn rows(
                     |_, _| {},
                 );
                 if let (Some(area), Some(paint)) = (sample, &row.thumbnail) {
-                    paint(ui, area);
+                    paint(&clipped(ui, area), area);
                 }
                 if response.clicked() {
                     out.clicked = Some(index);
@@ -265,7 +271,7 @@ pub(super) fn tiles(
                             TILE_RADIUS * s,
                             manager_window::well_fill(ui),
                         );
-                        paint(ui, square);
+                        paint(&clipped(ui, square), square);
                     }
                     let picked = selected == Some(index) || editing;
                     let outline = if picked {

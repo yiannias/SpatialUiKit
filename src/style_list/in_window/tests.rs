@@ -230,12 +230,14 @@ fn filled(shapes: &[Shape], window: Rect) -> Vec<Rect> {
         .collect()
 }
 
-/// The unfilled rects: outlines of frames, tiles and buttons.
+/// The unfilled rects with a line: outlines of frames, tiles and buttons.
 fn outlines(shapes: &[Shape]) -> Vec<Rect> {
     shapes
         .iter()
         .filter_map(|s| match s {
-            Shape::Rect(r) if r.fill == Color32::TRANSPARENT => Some(r.rect),
+            Shape::Rect(r) if r.fill == Color32::TRANSPARENT && !r.stroke.is_empty() => {
+                Some(r.rect)
+            }
             _ => None,
         })
         .collect()
@@ -513,5 +515,28 @@ fn tiles_stay_inside_the_list_from_180_to_248_wide_and_at_150_percent() {
                 );
             }
         }
+    }
+}
+
+/// Renaming swaps the name for one box, with the text where the name was.
+#[test]
+fn a_rename_shows_one_box_and_its_text_stays_where_the_name_was() {
+    for percent in [100, 150] {
+        let mut rig = Rig::new(percent);
+        let mut lists = two_rows();
+        let room = rig.room(1.0);
+        let at = Pos2::new(room.left() + 20.0, room.top() + 5.0);
+        let before = rig.list(1.0, &mut lists, Vec::new());
+        let (name, _) = name_text(&before.shapes, "Default").expect("the name");
+        let resting = outlines(&before.shapes).len();
+        click(&mut rig, 1.0, &mut lists, at, PointerButton::Primary, 2);
+        rig.list(1.0, &mut lists, Vec::new());
+        let open = rig.list(1.0, &mut lists, Vec::new());
+        let (field, _) = name_text(&open.shapes, "Default").expect("the field's text");
+        assert!(
+            (field - name).length() <= 1.0,
+            "{percent}%: the text moved from {name:?} to {field:?}"
+        );
+        assert_eq!(outlines(&open.shapes).len(), resting + 1, "{percent}%");
     }
 }

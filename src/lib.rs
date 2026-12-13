@@ -32,6 +32,9 @@ pub mod os_style;
 #[cfg(test)]
 mod pictures {
     mod tests;
+    mod manager_lists {
+        mod tests;
+    }
     mod sliding {
         mod tests;
     }
