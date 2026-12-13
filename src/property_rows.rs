@@ -423,5 +423,10 @@ pub fn property_heading(ui: &mut Ui, id: Id, title: &str, default_open: bool) ->
     open
 }
 
+mod tiles;
+pub use tiles::{property_tiles, PropertyTile, PropertyTileOutput, PropertyTiles, TWO_COLUMN_MIN};
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tile_tests;

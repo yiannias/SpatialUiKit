@@ -2,17 +2,17 @@ use super::*;
 use egui::{Event, Id, PointerButton, RawInput, Shape as S};
 use std::cell::RefCell;
 
-const TOP: f32 = 10.0;
-const LEFT: f32 = 10.0;
+pub(super) const TOP: f32 = 10.0;
+pub(super) const LEFT: f32 = 10.0;
 
-fn ctx_at(percent: u16) -> egui::Context {
+pub(super) fn ctx_at(percent: u16) -> egui::Context {
     let ctx = egui::Context::default();
     crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
     ctx
 }
 
 /// One frame with contents `width` wide, starting at (LEFT, TOP).
-fn frame(
+pub(super) fn frame(
     ctx: &egui::Context,
     width: f32,
     events: Vec<Event>,
@@ -36,7 +36,7 @@ fn frame(
     ))
 }
 
-fn press(pos: Pos2, pressed: bool) -> Event {
+pub(super) fn press(pos: Pos2, pressed: bool) -> Event {
     Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -55,7 +55,7 @@ fn key(key: Key) -> Event {
     }
 }
 
-fn circles(out: &egui::FullOutput) -> Vec<Pos2> {
+pub(super) fn circles(out: &egui::FullOutput) -> Vec<Pos2> {
     fn walk(shape: &S, found: &mut Vec<Pos2>) {
         match shape {
             S::Circle(c) => found.push(c.center),
@@ -88,7 +88,7 @@ fn branches(out: &egui::FullOutput) -> (usize, usize) {
 }
 
 /// The text of the label painted at `label_x`, with its top-left position.
-fn texts(out: &egui::FullOutput) -> Vec<(String, Pos2)> {
+pub(super) fn texts(out: &egui::FullOutput) -> Vec<(String, Pos2)> {
     fn walk(shape: &S, found: &mut Vec<(String, Pos2)>) {
         match shape {
             S::Text(t) => found.push((t.galley.text().to_owned(), t.pos)),
@@ -103,7 +103,7 @@ fn texts(out: &egui::FullOutput) -> Vec<(String, Pos2)> {
     found
 }
 
-fn control_height(s: f32) -> f32 {
+pub(super) fn control_height(s: f32) -> f32 {
     22.0 * s
 }
 
