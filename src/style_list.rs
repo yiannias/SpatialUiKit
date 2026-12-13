@@ -303,6 +303,10 @@ pub enum ListEvent {
     /// The List / Thumbnails mode changed (by the switch, or because a rename
     /// needs List rows). The `mode` passed in already holds the new value.
     ViewModeChanged(StyleListMode),
+    /// "Set Current" was pressed on a row's pill or chosen from its menu, with
+    /// the entry's name. Only a list built with [`StyleList::current_style`]
+    /// reports it. It never comes with a [`ListEvent::Select`] of that press.
+    SetCurrent(String),
 }
 
 /// The result of [`StyleList::show`].
@@ -348,6 +352,13 @@ impl ListOutput {
     pub fn delete(&self) -> Option<&str> {
         self.events.iter().find_map(|e| match e {
             ListEvent::Delete(n) => Some(n.as_str()),
+            _ => None,
+        })
+    }
+    /// Name of the entry whose "Set Current" was pressed.
+    pub fn set_current(&self) -> Option<&str> {
+        self.events.iter().find_map(|e| match e {
+            ListEvent::SetCurrent(n) => Some(n.as_str()),
             _ => None,
         })
     }
@@ -529,6 +540,7 @@ pub struct StyleList<'a> {
     extra_menu: Option<MenuExtra<'a>>,
     switch: bool,
     wide_samples: bool,
+    current: Option<Option<&'a str>>,
 }
 
 impl<'a> StyleList<'a> {
@@ -545,6 +557,7 @@ impl<'a> StyleList<'a> {
             extra_menu: None,
             switch: true,
             wide_samples: false,
+            current: None,
         }
     }
 
@@ -585,6 +598,20 @@ impl<'a> StyleList<'a> {
     /// its squares.
     pub fn wide_samples(mut self) -> Self {
         self.wide_samples = true;
+        self
+    }
+
+    /// Turn on the current style, in a manager window's list (Dimension, Text,
+    /// Leader, and Point Styles; Table Styles leaves it off). `current` is the
+    /// name of the current style, if any. Its row says "Current" at the right,
+    /// muted; another row shows the blue "Set Current" pill there while the
+    /// pointer or the keyboard is on it, and the row's menu offers Set Current.
+    /// Pressing either reports [`ListEvent::SetCurrent`]. In Thumbnails the
+    /// current tile wears a "Current" tag over the bottom of its square, and a
+    /// pointed tile the pill in its place. A name is cut short of the pill. Not
+    /// drawn in a sketch's list, nor in wide samples.
+    pub fn current_style(mut self, current: Option<&'a str>) -> Self {
+        self.current = Some(current);
         self
     }
 
@@ -632,6 +659,7 @@ impl<'a> StyleList<'a> {
             extra_menu: mut extra,
             switch,
             wide_samples,
+            current,
         } = self;
         let mode_before = *mode;
         let mut out = ListOutput::default();
@@ -653,6 +681,20 @@ impl<'a> StyleList<'a> {
                 .find(|&i| row_kinds[i] != RowKind::Placeholder && row_names[i] == name)
                 .map(|i| row_kinds[i])
         };
+
+        // The "Set Current" option: in a window's list only, and not with wide
+        // samples, which fill the row's right end.
+        let mut marks = match (&place, current) {
+            (Place::Window { .. }, Some(name)) if !wide_samples => Some(in_window::Marks {
+                current: name.and_then(|n| {
+                    (0..row_names.len()).find(|&i| names[i].is_some() && row_names[i] == n)
+                }),
+                pressed: None,
+                named: names.iter().map(Option::is_some).collect(),
+            }),
+            _ => None,
+        };
+        let current_name = current.flatten();
 
         let mut switch_changed = false;
         if let (Place::Sketch { sk, frame }, true) = (&place, switch) {
@@ -760,10 +802,17 @@ impl<'a> StyleList<'a> {
                     wide_samples,
                     Some(editor),
                     &mut raw,
+                    marks.as_mut(),
                 ),
-                (Place::Window { space }, StyleListMode::Thumbnails) => {
-                    in_window::tiles(ui, space, &plain, selected, Some(editor), &mut raw)
-                }
+                (Place::Window { space }, StyleListMode::Thumbnails) => in_window::tiles(
+                    ui,
+                    space,
+                    &plain,
+                    selected,
+                    Some(editor),
+                    &mut raw,
+                    marks.as_mut(),
+                ),
             }
             match result {
                 EditResult::Cancel => edit = None,
@@ -805,11 +854,18 @@ impl<'a> StyleList<'a> {
                 (Place::Sketch { sk, frame }, _) => {
                     raw = crate::sketch::style_list(ui, sk, *frame, &plain, selected, *mode)
                 }
-                (Place::Window { space }, StyleListMode::List) => {
-                    in_window::rows(ui, space, &plain, selected, wide_samples, None, &mut raw)
-                }
+                (Place::Window { space }, StyleListMode::List) => in_window::rows(
+                    ui,
+                    space,
+                    &plain,
+                    selected,
+                    wide_samples,
+                    None,
+                    &mut raw,
+                    marks.as_mut(),
+                ),
                 (Place::Window { space }, StyleListMode::Thumbnails) => {
-                    in_window::tiles(ui, space, &plain, selected, None, &mut raw)
+                    in_window::tiles(ui, space, &plain, selected, None, &mut raw, marks.as_mut())
                 }
             }
         }
@@ -903,6 +959,16 @@ impl<'a> StyleList<'a> {
                                 close = true;
                             }
                         }
+                        if marks.is_some() {
+                            let ok = current_name != Some(name.as_str());
+                            if ui
+                                .add_enabled(ok, egui::Button::new("Set Current"))
+                                .clicked()
+                            {
+                                context = Some(ListEvent::SetCurrent(name.clone()));
+                                close = true;
+                            }
+                        }
                         if let Some(extra) = extra.as_mut() {
                             if extra(ui, &name) {
                                 close = true;
@@ -935,6 +1001,11 @@ impl<'a> StyleList<'a> {
         }
         if let Some(event) = context {
             out.events.push(event);
+        }
+        if let Some(i) = marks.as_ref().and_then(|m| m.pressed) {
+            if let Some(name) = names.get(i).copied().flatten() {
+                out.events.push(ListEvent::SetCurrent(name.to_owned()));
+            }
         }
 
         if let Some(name) = start {

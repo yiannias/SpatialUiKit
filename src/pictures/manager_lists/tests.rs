@@ -46,6 +46,9 @@ enum Pick {
     RenameThumbnails,
     Narrow,
     Samples,
+    /// A Dimension Styles list with Set Current on, the pointer on "Interiors".
+    CurrentList,
+    CurrentThumbnails,
 }
 
 fn accept(_: &str, _: &str) -> Result<(), String> {
@@ -167,7 +170,9 @@ fn dashed(ui: &Ui, room: Rect, dash: f32, gap: f32) {
 /// buttons, the preview, and the side. `pick` chooses the scene's list.
 fn manage(ui: &mut Ui, v: &mut Values, pick: Pick) {
     v.icons = match pick {
-        Pick::Thumbnails | Pick::RenameThumbnails => StyleListMode::Thumbnails,
+        Pick::Thumbnails | Pick::RenameThumbnails | Pick::CurrentThumbnails => {
+            StyleListMode::Thumbnails
+        }
         _ => StyleListMode::List,
     };
     let window =
@@ -207,6 +212,15 @@ fn manage(ui: &mut Ui, v: &mut Values, pick: Pick) {
                     .with_thumbnail(move |ui: &Ui, r: Rect| dashed(ui, r, dash, gap))
             })
             .collect(),
+            Pick::CurrentList | Pick::CurrentThumbnails => [
+                "Default",
+                "Interiors",
+                "Site Plan",
+                "A Very Long Dimension Style Name For Testing",
+            ]
+            .into_iter()
+            .map(|name| ListRow::style(name).with_thumbnail(tile))
+            .collect(),
             _ => vec![
                 ListRow::style("Project Notes").with_thumbnail(tile),
                 ListRow::style("Legend").with_thumbnail(tile),
@@ -219,8 +233,18 @@ fn manage(ui: &mut Ui, v: &mut Values, pick: Pick) {
         } else {
             StyleList::new(KEY, accept_all)
         };
+        let current = matches!(pick, Pick::CurrentList | Pick::CurrentThumbnails);
+        let list = if current {
+            list.current_style(Some("Default"))
+        } else {
+            list
+        };
         let column = ListColumn {
-            heading: "Table Styles",
+            heading: if current {
+                "Dimension Styles"
+            } else {
+                "Table Styles"
+            },
             search: None,
             view: Some(&mut v.icons),
             button_rows: 1,
@@ -344,16 +368,46 @@ fn samples(ui: &mut Ui, v: &mut Values) {
     manage(ui, v, Pick::Samples);
 }
 
-type Scene = (&'static str, Vec2, fn(&mut Ui, &mut Values));
+fn current_list(ui: &mut Ui, v: &mut Values) {
+    manage(ui, v, Pick::CurrentList);
+}
+fn current_thumbnails(ui: &mut Ui, v: &mut Values) {
+    manage(ui, v, Pick::CurrentThumbnails);
+}
 
-const SCENES: [Scene; 6] = [
-    ("1-list", WINDOW, list_view),
-    ("2-thumbnails", WINDOW, thumbnails_view),
-    ("3-rename-list", WINDOW, rename_list),
-    ("4-rename-thumbnails", WINDOW, rename_thumbnails),
-    ("5-narrow", NARROW, narrow),
-    ("6-wide-samples", WINDOW, samples),
+/// A scene: its name, its size, what draws it, and the row whose name the
+/// pointer rests on for the last frames (a pill shows there).
+type Scene = (
+    &'static str,
+    Vec2,
+    fn(&mut Ui, &mut Values),
+    Option<&'static str>,
+);
+
+const SCENES: [Scene; 8] = [
+    ("1-list", WINDOW, list_view, None),
+    ("2-thumbnails", WINDOW, thumbnails_view, None),
+    ("3-rename-list", WINDOW, rename_list, None),
+    ("4-rename-thumbnails", WINDOW, rename_thumbnails, None),
+    ("5-narrow", NARROW, narrow, None),
+    ("6-wide-samples", WINDOW, samples, None),
+    ("7-current-list", WINDOW, current_list, Some("Interiors")),
+    (
+        "8-current-thumbnails",
+        WINDOW,
+        current_thumbnails,
+        Some("Interiors"),
+    ),
 ];
+
+/// Where a text shape inside `shape` that reads `name` is drawn.
+fn text_at(shape: &egui::Shape, name: &str) -> Option<Pos2> {
+    match shape {
+        egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + t.galley.size() / 2.0),
+        egui::Shape::Vec(all) => all.iter().find_map(|s| text_at(s, name)),
+        _ => None,
+    }
+}
 
 /// Draws `scene` until it settles; returns its shapes and the font atlas.
 fn draw(
@@ -361,7 +415,7 @@ fn draw(
     scene: &Scene,
     canvas: f32,
 ) -> (Vec<ClippedShape>, egui::epaint::ColorImage) {
-    let (_, size, add) = scene;
+    let (_, size, add, hover) = scene;
     let size = *size * canvas;
     let mut values = Values {
         icons: StyleListMode::List,
@@ -373,8 +427,24 @@ fn draw(
     };
     let mut atlas: Option<egui::epaint::ColorImage> = None;
     let mut shapes = Vec::new();
-    for frame in 0..8 {
+    let mut pointer: Option<Pos2> = None;
+    for frame in 0..10 {
+        if let (Some(name), 6) = (hover, frame) {
+            pointer = shapes.iter().find_map(|clipped: &ClippedShape| {
+                text_at(&clipped.shape, name).map(|at| {
+                    // On the name's row, or over its tile.
+                    let above = if scene.0.contains("thumbnails") {
+                        40.0
+                    } else {
+                        0.0
+                    };
+                    at + Vec2::new(8.0, -above)
+                })
+            });
+        }
+        let events = pointer.map(egui::Event::PointerMoved).into_iter().collect();
         let input = egui::RawInput {
+            events,
             time: Some(f64::from(frame) * 0.1),
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             ..Default::default()

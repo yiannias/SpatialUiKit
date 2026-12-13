@@ -31,6 +31,9 @@ struct Lists {
     selected: Option<usize>,
     view: Option<StyleListMode>,
     wide: bool,
+    /// The "Set Current" option: `None` is off, `Some(None)` is on with no
+    /// current style, `Some(Some(name))` is on with that one current.
+    current: Option<Option<String>>,
     /// Sample rects the thumbnail painter was asked to fill.
     samples: Rc<RefCell<Vec<Rect>>>,
 }
@@ -102,6 +105,7 @@ impl Rig {
             selected,
             view,
             wide,
+            current,
             samples,
         } = lists;
         let samples = Rc::clone(samples);
@@ -111,6 +115,9 @@ impl Rig {
             let mut list = StyleList::new(KEY, &validate).duplicate();
             if wide {
                 list = list.wide_samples();
+            }
+            if let Some(name) = current.as_ref() {
+                list = list.current_style(name.as_deref());
             }
             let rows: Vec<ListRow<'_>> = names
                 .iter()
@@ -539,4 +546,251 @@ fn a_rename_shows_one_box_and_its_text_stays_where_the_name_was() {
         );
         assert_eq!(outlines(&open.shapes).len(), resting + 1, "{percent}%");
     }
+}
+
+/// A list with the "Set Current" option on and "Default" current.
+fn current_rows() -> Lists {
+    Lists {
+        current: Some(Some("Default".to_owned())),
+        ..two_rows()
+    }
+}
+
+/// The shapes of a frame with the pointer over `at`, after one settling frame
+/// (the pill is drawn from the frame after the pointer arrives).
+fn hovering(rig: &mut Rig, zoom: f32, lists: &mut Lists, at: Pos2) -> Frame {
+    rig.list(zoom, lists, pointer(at));
+    rig.list(zoom, lists, pointer(at))
+}
+
+/// The row rects of a list at `zoom`, found by hovering each row in turn.
+fn row_rects(rig: &mut Rig, zoom: f32, lists: &mut Lists) -> Vec<Rect> {
+    let room = rig.room(zoom);
+    let window = Rect::from_min_size(Pos2::ZERO, WINDOW);
+    let scale = rig.percent * zoom;
+    (0..lists.names.len())
+        .map(|i| {
+            let y = room.top() + (i as f32 + 0.5) * LIST_ROW * scale;
+            let at = Pos2::new(room.left() + 40.0 * scale, y);
+            let frame = hovering(rig, zoom, lists, at);
+            filled(&frame.shapes, window)
+                .into_iter()
+                .find(|r| r.contains(at) && r.height() < 40.0 * scale)
+                .expect("the hovered row is filled")
+        })
+        .collect()
+}
+
+#[test]
+fn rows_touch_at_every_size_and_the_pitch_is_the_scaled_row() {
+    for (percent, zoom) in [(100, 1.0), (100, 1.25), (150, 1.0)] {
+        let scale = f32::from(percent) / 100.0 * zoom;
+        let mut rig = Rig::new(percent);
+        let mut lists = two_rows();
+        rig.list(zoom, &mut lists, Vec::new());
+        let rows = row_rects(&mut rig, zoom, &mut lists);
+        assert!(
+            (rows[1].top() - rows[0].bottom()).abs() < 0.01,
+            "rows touch at {percent}%/{zoom}: {rows:?}"
+        );
+        assert!(
+            (rows[1].top() - rows[0].top() - LIST_ROW * scale).abs() < 0.01,
+            "pitch at {percent}%/{zoom}: {rows:?}"
+        );
+    }
+}
+
+#[test]
+fn a_plain_manager_list_has_touching_rows_too() {
+    let mut rig = Rig::new(100);
+    plain_list(&mut rig, 1.0);
+    let window = Rect::from_min_size(Pos2::ZERO, WINDOW);
+    // No switch row here, so the list's room starts higher than `room` says.
+    let list = layout(window, 1.0).list;
+    let second = Pos2::new(list.left() + 40.0, list.top() + 40.0);
+    let draw = |rig: &mut Rig| {
+        rig.frame_with(1.0, pointer(second), |ui, b| {
+            let column = ListColumn {
+                heading: "Dimension Styles",
+                search: None,
+                view: None,
+                button_rows: 0,
+            };
+            b.list(
+                ui,
+                column,
+                |ui| {
+                    list_row(ui, "Default", "", true);
+                    list_row(ui, "Interiors", "", false);
+                },
+                |_| {},
+            );
+            None
+        })
+    };
+    draw(&mut rig);
+    let frame = draw(&mut rig);
+    let rows: Vec<Rect> = filled(&frame.shapes, window)
+        .into_iter()
+        .filter(|r| list.contains_rect(*r) && r.height() < 30.0)
+        .collect();
+    assert!((rows[1].top() - rows[0].bottom()).abs() < 0.01, "{rows:?}");
+}
+
+#[test]
+fn the_current_row_says_current_and_a_pointed_row_shows_the_pill() {
+    let mut rig = Rig::new(100);
+    let mut lists = current_rows();
+    rig.list(1.0, &mut lists, Vec::new());
+    let frame = rig.list(1.0, &mut lists, Vec::new());
+    assert!(
+        name_text(&frame.shapes, "Current").is_some(),
+        "Current word"
+    );
+    assert!(
+        name_text(&frame.shapes, "Set Current").is_none(),
+        "no pill idle"
+    );
+    let rows = row_rects(&mut rig, 1.0, &mut lists);
+    let frame = hovering(&mut rig, 1.0, &mut lists, rows[1].center());
+    assert!(
+        name_text(&frame.shapes, "Set Current").is_some(),
+        "pill on hover"
+    );
+    let frame = hovering(&mut rig, 1.0, &mut lists, rows[0].center());
+    assert!(
+        name_text(&frame.shapes, "Set Current").is_none(),
+        "none on the current row"
+    );
+}
+
+#[test]
+fn a_list_without_the_option_draws_no_current_word_or_pill() {
+    let mut rig = Rig::new(100);
+    let mut lists = two_rows();
+    rig.list(1.0, &mut lists, Vec::new());
+    let rows = row_rects(&mut rig, 1.0, &mut lists);
+    let frame = hovering(&mut rig, 1.0, &mut lists, rows[1].center());
+    assert!(name_text(&frame.shapes, "Current").is_none());
+    assert!(name_text(&frame.shapes, "Set Current").is_none());
+}
+
+/// Where the pill of row `row` is, found from its caption.
+fn pill_centre(rig: &mut Rig, lists: &mut Lists, row: usize) -> Pos2 {
+    let rows = row_rects(rig, 1.0, lists);
+    let frame = hovering(rig, 1.0, lists, rows[row].center());
+    let (pos, _) = name_text(&frame.shapes, "Set Current").expect("pill shown");
+    let width = text_shapes(&frame.shapes)
+        .into_iter()
+        .find(|t| t.galley.text() == "Set Current")
+        .expect("caption")
+        .galley
+        .size()
+        .x;
+    Pos2::new(pos.x + width / 2.0, rows[row].center().y)
+}
+
+#[test]
+fn a_click_on_the_pill_sets_current_and_neither_selects_nor_renames() {
+    let mut rig = Rig::new(100);
+    let mut lists = current_rows();
+    lists.selected = Some(0);
+    rig.list(1.0, &mut lists, Vec::new());
+    let at = pill_centre(&mut rig, &mut lists, 1);
+    let events = click(&mut rig, 1.0, &mut lists, at, PointerButton::Primary, 1);
+    assert_eq!(events, vec![ListEvent::SetCurrent("Interiors".to_owned())]);
+    // A double click on the pill is two sets, never a rename.
+    let events = click(&mut rig, 1.0, &mut lists, at, PointerButton::Primary, 2);
+    assert!(
+        events.iter().all(|e| matches!(e, ListEvent::SetCurrent(_))),
+        "{events:?}"
+    );
+    assert!(!crate::style_list::rename_is_open(&rig.ctx, KEY));
+}
+
+#[test]
+fn a_click_on_the_rest_of_the_row_selects_without_setting_current() {
+    let mut rig = Rig::new(100);
+    let mut lists = current_rows();
+    rig.list(1.0, &mut lists, Vec::new());
+    let rows = row_rects(&mut rig, 1.0, &mut lists);
+    let at = Pos2::new(rows[1].left() + 20.0, rows[1].center().y);
+    let events = click(&mut rig, 1.0, &mut lists, at, PointerButton::Primary, 1);
+    assert_eq!(events, vec![ListEvent::Select(1)]);
+}
+
+#[test]
+fn a_long_name_is_cut_before_the_pill_and_the_hint_has_it_whole() {
+    let long = "A Very Long Dimension Style Name That Cannot Fit";
+    let mut rig = Rig::new(100);
+    let mut lists = Lists {
+        names: vec!["Default".to_owned(), long.to_owned()],
+        view: Some(StyleListMode::List),
+        current: Some(Some("Default".to_owned())),
+        ..Default::default()
+    };
+    rig.list(1.0, &mut lists, Vec::new());
+    let rows = row_rects(&mut rig, 1.0, &mut lists);
+    let frame = hovering(&mut rig, 1.0, &mut lists, rows[1].center());
+    let pill = text_shapes(&frame.shapes)
+        .into_iter()
+        .find(|t| t.galley.text() == "Set Current")
+        .expect("pill");
+    let pill_left = pill.pos.x - 10.0;
+    let name = text_shapes(&frame.shapes)
+        .into_iter()
+        .find(|t| t.galley.text().starts_with("A Very") || t.galley.text().contains('\u{2026}'))
+        .expect("the cut name");
+    assert_ne!(name.galley.text(), long, "the name is cut");
+    assert!(
+        name.pos.x + name.galley.size().x <= pill_left,
+        "ends before the pill"
+    );
+}
+
+#[test]
+fn the_context_menu_offers_set_current_and_it_reports() {
+    let mut rig = Rig::new(100);
+    let mut lists = current_rows();
+    rig.list(1.0, &mut lists, Vec::new());
+    let rows = row_rects(&mut rig, 1.0, &mut lists);
+    let at = Pos2::new(rows[1].left() + 20.0, rows[1].center().y);
+    click(&mut rig, 1.0, &mut lists, at, PointerButton::Secondary, 1);
+    assert!(crate::style_list::menu_is_open(&rig.ctx, KEY));
+    let frame = rig.list(1.0, &mut lists, Vec::new());
+    let (item, _) = name_text(&frame.shapes, "Set Current").expect("menu item");
+    let events = click(
+        &mut rig,
+        1.0,
+        &mut lists,
+        item + Vec2::new(10.0, 6.0),
+        PointerButton::Primary,
+        1,
+    );
+    assert!(
+        events.contains(&ListEvent::SetCurrent("Interiors".to_owned())),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn thumbnails_mark_the_current_tile_and_a_pointed_tile_sets_it() {
+    let mut rig = Rig::new(100);
+    let mut lists = current_rows();
+    lists.view = Some(StyleListMode::Thumbnails);
+    rig.list(1.0, &mut lists, Vec::new());
+    let idle = rig.list(1.0, &mut lists, Vec::new());
+    assert!(
+        name_text(&idle.shapes, "Current").is_some(),
+        "the current tile says so"
+    );
+    assert!(name_text(&idle.shapes, "Set Current").is_none());
+    // The second tile is the second cell: find it by its name.
+    let (name, _) = name_text(&idle.shapes, "Interiors").expect("tile name");
+    let tile = Pos2::new(name.x + 10.0, name.y - 40.0);
+    let shown = hovering(&mut rig, 1.0, &mut lists, tile);
+    let (pos, _) = name_text(&shown.shapes, "Set Current").expect("pill on the pointed tile");
+    let at = Pos2::new(pos.x + 20.0, pos.y + 6.0);
+    let events = click(&mut rig, 1.0, &mut lists, at, PointerButton::Primary, 1);
+    assert_eq!(events, vec![ListEvent::SetCurrent("Interiors".to_owned())]);
 }
