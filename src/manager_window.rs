@@ -27,6 +27,8 @@ use egui::{
 };
 
 use crate::sketch::{colors, StyleListMode};
+use crate::style_list::in_window::Space;
+use crate::style_list::{ListEvent, ListOutput, ListRow, StyleList};
 use crate::tooltips::ResponseTooltipExt as _;
 use crate::window_zoom;
 
@@ -653,6 +655,52 @@ impl ManagerBody {
         )
     }
 
+    /// The left column with a [`StyleList`] in it: the frame, heading, search
+    /// and view switch (see [`Self::list_frame`]), then the list's rows or
+    /// thumbnails in the room the frame leaves, then `buttons` (see
+    /// [`Self::list_buttons`]). The list draws no switch of its own. Its mode is
+    /// `column.view`'s value after the switch was drawn (List when there is no
+    /// view), and a change reports [`ListEvent::ViewModeChanged`] last.
+    pub fn style_list(
+        &mut self,
+        ui: &mut Ui,
+        column: ListColumn<'_>,
+        list: StyleList<'_>,
+        rows: Vec<ListRow<'_>>,
+        selected: Option<usize>,
+        buttons: impl FnOnce(&mut Ui),
+    ) -> ListOutput {
+        let ListColumn {
+            heading,
+            search,
+            mut view,
+            button_rows,
+        } = column;
+        let before = view.as_deref().copied();
+        let room = self.list_frame(
+            ui,
+            ListColumn {
+                heading,
+                search,
+                view: view.as_deref_mut(),
+                button_rows,
+            },
+        );
+        let after = view.as_deref().copied();
+        let mut mode = after.unwrap_or_default();
+        let space = Space {
+            scale: self.scale,
+            room,
+            scroll: self.id.with("list"),
+        };
+        let mut out = list.show_in_window(ui, space, rows, selected, &mut mode);
+        self.list_buttons(ui, buttons);
+        if after != before {
+            out.events.push(ListEvent::ViewModeChanged(mode));
+        }
+        out
+    }
+
     /// The buttons under the list's frame, 8 apart, with their bottom level
     /// with the list column's bottom. Their height is remembered for the next
     /// frame (see [`Self::list_frame`]), which asks for a repaint when it changes.
@@ -849,35 +897,47 @@ impl ManagerBody {
     /// Scrolls `add` up and down in `room`. The bar's room is always kept, so
     /// nothing moves sideways when the bar comes or goes.
     fn scroll<R>(&self, ui: &mut Ui, id: Id, room: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let s = self.scale;
-        let plain = ui.style().clone();
-        scroll_style(ui, s);
-        let width = room.width() - (SCROLL_BAR + SCROLL_TO_CONTENTS) * s;
-        ScrollArea::vertical()
-            .id_salt(id)
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                // Only the bar takes the bar's colours.
-                ui.set_style(plain);
-                // In a child of a fixed width, so contents that are too wide
-                // are cut off and never push the bar out of the frame.
-                let mut area = ui.available_rect_before_wrap();
-                area.max.x = area.left() + width.max(0.0);
-                let mut inside = ui.new_child(UiBuilder::new().max_rect(area));
-                let mut clip = ui.clip_rect();
-                clip.max.x = clip.max.x.min(area.right() + 1.0);
-                inside.set_clip_rect(clip);
-                let value = add(&mut inside);
-                let height = inside.min_rect().height();
-                ui.allocate_space(Vec2::new(area.width(), height));
-                value
-            })
-            .inner
+        scroll_in(ui, id, room, self.scale, add)
     }
 }
 
+/// Scrolls `add` up and down in `room` at `scale`, the solid bar inside the frame.
+/// The bar's room is always kept, so nothing moves sideways when the bar comes or goes.
+pub(crate) fn scroll_in<R>(
+    ui: &mut Ui,
+    id: Id,
+    room: Rect,
+    scale: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let s = scale;
+    let plain = ui.style().clone();
+    scroll_style(ui, s);
+    let width = room.width() - (SCROLL_BAR + SCROLL_TO_CONTENTS) * s;
+    ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            // Only the bar takes the bar's colours.
+            ui.set_style(plain);
+            // In a child of a fixed width, so contents that are too wide
+            // are cut off and never push the bar out of the frame.
+            let mut area = ui.available_rect_before_wrap();
+            area.max.x = area.left() + width.max(0.0);
+            let mut inside = ui.new_child(UiBuilder::new().max_rect(area));
+            let mut clip = ui.clip_rect();
+            clip.max.x = clip.max.x.min(area.right() + 1.0);
+            inside.set_clip_rect(clip);
+            let value = add(&mut inside);
+            let height = inside.min_rect().height();
+            ui.allocate_space(Vec2::new(area.width(), height));
+            value
+        })
+        .inner
+}
+
 /// The fill of a framed well: the theme's well, or the built-in one.
-fn well_fill(ui: &Ui) -> Color32 {
+pub(crate) fn well_fill(ui: &Ui) -> Color32 {
     crate::interface_tokens::theme_colors(ui).map_or(ui.visuals().extreme_bg_color, |c| c.well)
 }
 
@@ -1030,6 +1090,7 @@ pub fn list_row(ui: &mut Ui, label: &str, trailing: &str, picked: bool) -> Respo
         picked,
         0.0,
         0.0,
+        NameStyle::default(),
         |_, _| {},
     );
     if cut {
@@ -1061,6 +1122,7 @@ pub fn list_row_with(
         picked,
         lead * scale,
         0.0,
+        NameStyle::default(),
         paint,
     );
     if cut {
@@ -1119,6 +1181,7 @@ pub fn list_row_current(ui: &mut Ui, label: &str, picked: bool, current: bool) -
         picked,
         0.0,
         reserve,
+        NameStyle::default(),
         |_, _| {},
     );
     let mut pressed = false;
@@ -1166,7 +1229,12 @@ pub(crate) fn pill_ink(fill: Color32, strong: Color32, window: Color32) -> Color
 
 /// The shared allocation of a list row of `height`: a click target, and its
 /// name for a screen reader.
-fn allocate_row(ui: &mut Ui, height: f32, label: &str, picked: bool) -> (Rect, Response) {
+pub(crate) fn allocate_row(
+    ui: &mut Ui,
+    height: f32,
+    label: &str,
+    picked: bool,
+) -> (Rect, Response) {
     let size = Vec2::new(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
@@ -1175,11 +1243,21 @@ fn allocate_row(ui: &mut Ui, height: f32, label: &str, picked: bool) -> (Rect, R
     (rect, response)
 }
 
+/// How a row's name is set: in italics, and cut short of `right_limit` (a
+/// sample sits beyond it). The default is the plain list row.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct NameStyle {
+    /// Italic name (a built-in the user cannot change).
+    pub italic: bool,
+    /// The name's right edge, in place of the row's own right padding.
+    pub right_limit: Option<f32>,
+}
+
 /// Paints a row in `rect`: its fill, the `lead` room (for `paint`), the quiet
 /// `trailing` word, and the label cut short of `reserve` on the right. Returns
 /// whether the label was cut.
 #[allow(clippy::too_many_arguments)]
-fn paint_row(
+pub(crate) fn paint_row(
     ui: &Ui,
     rect: Rect,
     response: &Response,
@@ -1188,6 +1266,7 @@ fn paint_row(
     picked: bool,
     lead: f32,
     reserve: f32,
+    name: NameStyle,
     paint: impl FnOnce(&egui::Painter, Rect),
 ) -> bool {
     if !ui.is_rect_visible(rect) {
@@ -1223,7 +1302,7 @@ fn paint_row(
         paint(painter, lead_room);
     }
     let pad = 8.0 * scale;
-    let mut right = rect.right() - pad - reserve;
+    let mut right = name.right_limit.unwrap_or(rect.right() - pad - reserve);
     if !trailing.is_empty() {
         let at = Pos2::new(right, rect.center().y);
         let font = FontId::proportional(12.0 * scale);
@@ -1232,7 +1311,13 @@ fn paint_row(
     }
     let left = rect.left() + pad + lead;
     let font = FontId::proportional(LIST_TEXT * scale);
-    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, ink);
+    let format = egui::TextFormat {
+        font_id: font,
+        color: ink,
+        italics: name.italic,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::single_section(label.to_owned(), format);
     job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
     let galley = painter.layout_job(job);
     let cut = galley.elided;

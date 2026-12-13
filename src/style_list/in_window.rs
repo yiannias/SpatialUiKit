@@ -1,0 +1,324 @@
+//! The List and Thumbnails drawing of a style list inside a manager window
+//! ([`crate::manager_window::ManagerBody::style_list`]). Rename, F2, the menu
+//! and the events are the shared code in the parent module; this file only
+//! draws. Every length is a window measure times the window's scale, once.
+
+use egui::{
+    Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2,
+};
+
+use super::{rename_field, FieldLook, ListEditor};
+use crate::manager_window::{self, NameStyle, LIST_ROW, LIST_TEXT};
+use crate::sketch::{
+    colors, control_line, field_fill, style_list_thumbnail_cell, truncate_middle,
+    StyleListResponse, StyleListRow,
+};
+use crate::tooltips::ResponseTooltipExt as _;
+
+/// Where a window's list is drawn: the room its rows fill, the scroll area's id,
+/// and the window's scale.
+pub(crate) struct Space {
+    pub(crate) scale: f32,
+    pub(crate) room: Rect,
+    pub(crate) scroll: Id,
+}
+
+/// The height of a row with a wide sample.
+const SAMPLE_ROW: f32 = 32.0;
+/// The sample's inset from the row's top and bottom, and from its right edge.
+const SAMPLE_INSET_Y: f32 = 4.0;
+const SAMPLE_INSET_RIGHT: f32 = 8.0;
+/// Where the sample starts, as a share of the row's width.
+const SAMPLE_START: f32 = 0.52;
+/// A row's text inset, and the gap between two rows.
+const PAD: f32 = 8.0;
+const ROW_GAP: f32 = 2.0;
+/// The rename field's inset from the row's left edge, and its height.
+const FIELD_EDGE: f32 = 2.0;
+const FIELD_HEIGHT: f32 = 22.0;
+/// The rename field's and a row's corner radius.
+const RADIUS: f32 = 5.0;
+/// A tile's square, its cell's width, and the gaps that frame the square and name.
+const TILE_SQUARE: f32 = 80.0;
+const TILE_CELL: f32 = 104.0;
+const TILE_TOP: f32 = 8.0;
+const TILE_TO_NAME: f32 = 6.0;
+const TILE_BOTTOM: f32 = 8.0;
+const TILE_TEXT: f32 = 12.0;
+/// A tile square's corner radius, and the picked tile's outline.
+const TILE_RADIUS: f32 = 6.0;
+const TILE_PICKED: f32 = 3.0;
+
+/// Where a row's name is cut: the sample's left edge less a gap, or the row's
+/// right padding.
+fn name_right(rect: Rect, samples: bool, scale: f32) -> f32 {
+    if samples {
+        sample_area(rect, scale).left() - PAD * scale
+    } else {
+        rect.right() - PAD * scale
+    }
+}
+
+/// The wide sample of a row.
+fn sample_area(rect: Rect, scale: f32) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(
+            rect.left() + rect.width() * SAMPLE_START,
+            rect.top() + SAMPLE_INSET_Y * scale,
+        ),
+        Pos2::new(
+            rect.right() - SAMPLE_INSET_RIGHT * scale,
+            rect.bottom() - SAMPLE_INSET_Y * scale,
+        ),
+    )
+}
+
+/// The strong text colour of the theme, or the built-in Light theme's.
+fn strong_ink(ui: &Ui) -> Color32 {
+    crate::interface_tokens::theme_colors(ui)
+        .map_or_else(|| ui.visuals().strong_text_color(), |c| c.text_strong)
+}
+
+/// The rename field's look in a window: `text` size, the field fill, a 1 point
+/// strong outline and the list's corner radius.
+fn field_look(ui: &Ui, scale: f32, text: f32) -> FieldLook {
+    FieldLook {
+        font: FontId::proportional(text * scale),
+        fill: field_fill(ui),
+        outline: Stroke::new(1.0, strong_ink(ui)),
+        radius: CornerRadius::same((RADIUS * scale).round().clamp(0.0, 255.0) as u8),
+        inset: 6.0 * scale,
+        ink: strong_ink(ui),
+    }
+}
+
+/// Records a visible row in `out.shown`, the first and last row shown.
+fn note_visible(out: &mut StyleListResponse, index: usize) {
+    out.shown = Some(match out.shown {
+        Some((first, _)) => (first.min(index), index),
+        None => (index, index),
+    });
+}
+
+/// The rows of a list in a window: one row each, the picked one on the gray
+/// fill, its name cut in the middle with the full name as a hover hint. With
+/// `samples`, each row is 32 tall and its thumbnail is drawn at its right.
+pub(super) fn rows(
+    ui: &mut Ui,
+    space: &Space,
+    rows: &[StyleListRow<'_>],
+    selected: Option<usize>,
+    samples: bool,
+    editor: Option<ListEditor<'_>>,
+    out: &mut StyleListResponse,
+) {
+    let s = space.scale;
+    let font = FontId::proportional(LIST_TEXT * s);
+    let mut editor = editor;
+    let mut found = false;
+    ui.scope_builder(UiBuilder::new().max_rect(space.room), |ui| {
+        manager_window::scroll_in(ui, space.scroll, space.room, s, |ui| {
+            ui.spacing_mut().item_spacing.y = ROW_GAP * s;
+            let row_h = (if samples { SAMPLE_ROW } else { LIST_ROW }) * s;
+            for (index, row) in rows.iter().enumerate() {
+                let editing = !found
+                    && editor
+                        .as_ref()
+                        .is_some_and(|e| (e.is_edited)(index, &e.edit.original));
+                let picked = selected == Some(index) || editing;
+                let (rect, response) = manager_window::allocate_row(ui, row_h, row.name, picked);
+                let visible = ui.is_rect_visible(rect);
+                if visible {
+                    note_visible(out, index);
+                }
+                // A row scrolled out of view costs nothing, unless its editor is open.
+                if !visible && !editing {
+                    continue;
+                }
+                let right = name_right(rect, samples, s);
+                if editing {
+                    found = true;
+                    let e = editor.as_mut().expect("this row is being edited");
+                    manager_window::paint_row(
+                        ui,
+                        rect,
+                        &response,
+                        "",
+                        "",
+                        true,
+                        0.0,
+                        0.0,
+                        NameStyle::default(),
+                        |_, _| {},
+                    );
+                    let field = Rect::from_min_max(
+                        Pos2::new(
+                            rect.left() + FIELD_EDGE * s,
+                            rect.center().y - FIELD_HEIGHT * s / 2.0,
+                        ),
+                        Pos2::new(right, rect.center().y + FIELD_HEIGHT * s / 2.0),
+                    );
+                    let look = field_look(ui, s, LIST_TEXT);
+                    *e.result = rename_field(ui, &look, field, e.key, e.edit, false);
+                    if let Some(error) = &e.edit.error {
+                        *e.message = Some((field, error.clone()));
+                    }
+                    continue;
+                }
+                let sample = samples.then(|| sample_area(rect, s));
+                let text_left = rect.left() + PAD * s;
+                let shown = truncate_middle(ui, row.name, &font, right - text_left);
+                let cut = shown != row.name;
+                let response = if cut {
+                    response.hover_hint(row.name)
+                } else {
+                    response
+                };
+                let name = NameStyle {
+                    italic: row.italic,
+                    right_limit: Some(right),
+                };
+                manager_window::paint_row(
+                    ui,
+                    rect,
+                    &response,
+                    &shown,
+                    "",
+                    selected == Some(index),
+                    0.0,
+                    0.0,
+                    name,
+                    |_, _| {},
+                );
+                if let (Some(area), Some(paint)) = (sample, &row.thumbnail) {
+                    paint(ui, area);
+                }
+                if response.clicked() {
+                    out.clicked = Some(index);
+                }
+                if response.double_clicked() {
+                    out.double_clicked = Some(index);
+                }
+                if response.secondary_clicked() {
+                    out.secondary_clicked = Some(index);
+                }
+            }
+        });
+    });
+}
+
+/// The thumbnails of a list in a window: square tiles with the name under each,
+/// centred in rows. A tile is 104 wide with an 80 square, and both shrink to the
+/// room when it is narrower; there is always one per row.
+pub(super) fn tiles(
+    ui: &mut Ui,
+    space: &Space,
+    rows: &[StyleListRow<'_>],
+    selected: Option<usize>,
+    editor: Option<ListEditor<'_>>,
+    out: &mut StyleListResponse,
+) {
+    let s = space.scale;
+    let name_font = FontId::proportional(TILE_TEXT * s);
+    let mut editor = editor;
+    let mut found = false;
+    ui.scope_builder(UiBuilder::new().max_rect(space.room), |ui| {
+        manager_window::scroll_in(ui, space.scroll, space.room, s, |ui| {
+            ui.spacing_mut().item_spacing.y = ROW_GAP * s;
+            let width = ui.available_width();
+            let cell_w = (TILE_CELL * s).min(width).max(1.0);
+            let side = (TILE_SQUARE * s).min(cell_w);
+            let line = ui.ctx().fonts_mut(|f| f.row_height(&name_font));
+            let cell_h = TILE_TOP * s + side + TILE_TO_NAME * s + line + TILE_BOTTOM * s;
+            let per_row = ((width / cell_w).floor() as usize).max(1);
+            for chunk_start in (0..rows.len()).step_by(per_row) {
+                let count = (rows.len() - chunk_start).min(per_row);
+                let (band, _) = ui.allocate_exact_size(Vec2::new(width, cell_h), Sense::hover());
+                for (offset, row) in rows[chunk_start..].iter().take(count).enumerate() {
+                    let index = chunk_start + offset;
+                    let cell =
+                        style_list_thumbnail_cell(band, Vec2::new(cell_w, cell_h), offset, count);
+                    let editing = !found
+                        && editor
+                            .as_ref()
+                            .is_some_and(|e| (e.is_edited)(index, &e.edit.original));
+                    let visible = ui.is_rect_visible(cell);
+                    if visible {
+                        note_visible(out, index);
+                    }
+                    if !visible && !editing {
+                        continue;
+                    }
+                    let square = Rect::from_center_size(
+                        Pos2::new(cell.center().x, cell.top() + TILE_TOP * s + side / 2.0),
+                        Vec2::splat(side),
+                    );
+                    let response = ui.interact(
+                        cell,
+                        ui.scope_id().with(("style_thumb", index)),
+                        Sense::click(),
+                    );
+                    if let Some(paint) = &row.thumbnail {
+                        ui.painter().rect_filled(
+                            square,
+                            TILE_RADIUS * s,
+                            manager_window::well_fill(ui),
+                        );
+                        paint(ui, square);
+                    }
+                    let picked = selected == Some(index) || editing;
+                    let outline = if picked {
+                        Stroke::new(TILE_PICKED * s, colors(ui).primary)
+                    } else if response.hovered() {
+                        Stroke::new(1.0, strong_ink(ui))
+                    } else {
+                        Stroke::new(1.0, control_line(ui))
+                    };
+                    ui.painter()
+                        .rect_stroke(square, TILE_RADIUS * s, outline, StrokeKind::Inside);
+                    let name_top = square.bottom() + TILE_TO_NAME * s;
+                    if editing {
+                        found = true;
+                        let e = editor.as_mut().expect("this tile is being edited");
+                        let mid = name_top + line / 2.0;
+                        let field = Rect::from_min_size(
+                            Pos2::new(cell.left() + FIELD_EDGE * s, mid - FIELD_HEIGHT * s / 2.0),
+                            Vec2::new(
+                                (cell.width() - 2.0 * FIELD_EDGE * s).max(1.0),
+                                FIELD_HEIGHT * s,
+                            ),
+                        );
+                        let look = field_look(ui, s, TILE_TEXT);
+                        *e.result = rename_field(ui, &look, field, e.key, e.edit, true);
+                        if let Some(error) = &e.edit.error {
+                            *e.message = Some((field, error.clone()));
+                        }
+                        continue;
+                    }
+                    let shown = truncate_middle(ui, row.name, &name_font, cell_w - 4.0 * s);
+                    ui.painter().text(
+                        Pos2::new(cell.center().x, name_top),
+                        Align2::CENTER_TOP,
+                        shown,
+                        name_font.clone(),
+                        manager_window::muted_ink(ui),
+                    );
+                    let response = response.hover_hint(row.name);
+                    if response.clicked() {
+                        out.clicked = Some(index);
+                    }
+                    if response.double_clicked() {
+                        out.double_clicked = Some(index);
+                    }
+                    if response.secondary_clicked() {
+                        out.secondary_clicked = Some(index);
+                    }
+                }
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests;

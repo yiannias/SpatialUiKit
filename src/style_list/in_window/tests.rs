@@ -1,0 +1,517 @@
+use super::*;
+use crate::manager_window::{
+    layout, list_row, BodyState, Footer, ListColumn, ManagerBody, ManagerWindow,
+};
+use crate::manager_window::{SCROLL_BAR, SCROLL_TO_CONTENTS, SCROLL_TO_FRAME};
+use crate::sketch::StyleListMode;
+use crate::style_list::{ListEvent, ListOutput, ListRow, StyleList};
+use egui::epaint::TextShape;
+use egui::{Event, Key, Modifiers, PointerButton, RawInput, Shape};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+const KEY: &str = "in-window-test";
+/// The list room's inset from the frame's left edge, at 100%.
+const ROW_INSET: f32 = 7.0;
+const WINDOW: Vec2 = Vec2::new(900.0, 600.0);
+
+/// A headless manager window. Each call runs one frame.
+struct Rig {
+    ctx: egui::Context,
+    time: f64,
+    id: egui::Id,
+    size: Vec2,
+    percent: f32,
+}
+
+/// The state of the one list in the rig.
+#[derive(Default)]
+struct Lists {
+    names: Vec<String>,
+    selected: Option<usize>,
+    view: Option<StyleListMode>,
+    wide: bool,
+    /// Sample rects the thumbnail painter was asked to fill.
+    samples: Rc<RefCell<Vec<Rect>>>,
+}
+
+/// What one frame produced.
+struct Frame {
+    list: Option<ListOutput>,
+    shapes: Vec<Shape>,
+}
+
+impl Frame {
+    fn events(&self) -> Vec<ListEvent> {
+        self.list
+            .as_ref()
+            .map_or_else(Vec::new, |o| o.events.clone())
+    }
+}
+
+impl Rig {
+    fn new(percent: u16) -> Self {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
+        ctx.set_pixels_per_point(1.0);
+        Self {
+            ctx,
+            time: 0.0,
+            id: egui::Id::unique("in_window_rig"),
+            size: WINDOW,
+            percent: f32::from(percent) / 100.0,
+        }
+    }
+
+    /// Runs one frame of a window at `zoom`, with `body` drawing its contents.
+    fn frame_with(
+        &mut self,
+        zoom: f32,
+        events: Vec<Event>,
+        mut body: impl FnMut(&mut Ui, &mut ManagerBody) -> Option<ListOutput>,
+    ) -> Frame {
+        self.time += 0.05;
+        let (id, size) = (self.id, self.size);
+        let mut list = None;
+        let output = crate::layout_output(self.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ManagerWindow::new(id, zoom)
+                    .footer(Footer::default())
+                    .show(ui, |ui, b| {
+                        list = body(ui, b);
+                        BodyState::default()
+                    });
+            },
+        ));
+        Frame {
+            list,
+            shapes: output.shapes.into_iter().map(|s| s.shape).collect(),
+        }
+    }
+
+    /// One frame of the style list in the window's list column.
+    fn list(&mut self, zoom: f32, lists: &mut Lists, events: Vec<Event>) -> Frame {
+        let Lists {
+            names,
+            selected,
+            view,
+            wide,
+            samples,
+        } = lists;
+        let samples = Rc::clone(samples);
+        let (wide, selected) = (*wide, *selected);
+        self.frame_with(zoom, events, move |ui, b| {
+            let validate = |_: &str, _: &str| -> Result<(), String> { Ok(()) };
+            let mut list = StyleList::new(KEY, &validate).duplicate();
+            if wide {
+                list = list.wide_samples();
+            }
+            let rows: Vec<ListRow<'_>> = names
+                .iter()
+                .map(|n| {
+                    let samples = Rc::clone(&samples);
+                    ListRow::style(n.as_str()).with_thumbnail(move |_, area| {
+                        samples.borrow_mut().push(area);
+                    })
+                })
+                .collect();
+            let column = ListColumn {
+                heading: "Dimension Styles",
+                search: None,
+                view: view.as_mut(),
+                button_rows: 0,
+            };
+            Some(b.style_list(ui, column, list, rows, selected, |_| {}))
+        })
+    }
+
+    /// The room `list_frame` leaves in the list column at `zoom`, with the
+    /// switch drawn as the style list draws it.
+    fn room(&mut self, zoom: f32) -> Rect {
+        let room = Rc::new(Cell::new(Rect::ZERO));
+        let slot = Rc::clone(&room);
+        self.frame_with(zoom, Vec::new(), move |ui, b| {
+            let mut mode = StyleListMode::List;
+            let column = ListColumn {
+                heading: "Dimension Styles",
+                search: None,
+                view: Some(&mut mode),
+                button_rows: 0,
+            };
+            slot.set(b.list_frame(ui, column));
+            None
+        });
+        room.get()
+    }
+}
+
+/// Lists with two named rows, the switch in List mode.
+fn two_rows() -> Lists {
+    Lists {
+        names: vec!["Default".to_owned(), "Interiors".to_owned()],
+        view: Some(StyleListMode::List),
+        ..Default::default()
+    }
+}
+
+fn pointer(at: Pos2) -> Vec<Event> {
+    vec![Event::PointerMoved(at)]
+}
+
+/// Clicks at `at` (twice for a double-click) and returns every event it made.
+fn click(
+    rig: &mut Rig,
+    zoom: f32,
+    lists: &mut Lists,
+    at: Pos2,
+    button: PointerButton,
+    presses: usize,
+) -> Vec<ListEvent> {
+    let mut events = Vec::new();
+    events.extend(rig.list(zoom, lists, pointer(at)).events());
+    for _ in 0..presses {
+        for pressed in [true, false] {
+            let frame = rig.list(
+                zoom,
+                lists,
+                vec![Event::PointerButton {
+                    pos: at,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            events.extend(frame.events());
+        }
+    }
+    events.extend(rig.list(zoom, lists, Vec::new()).events());
+    events
+}
+
+fn key(rig: &mut Rig, zoom: f32, lists: &mut Lists, k: Key) -> Vec<ListEvent> {
+    rig.list(
+        zoom,
+        lists,
+        vec![Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    )
+    .events()
+}
+
+fn text_shapes(shapes: &[Shape]) -> Vec<&TextShape> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The filled rects, not counting the window's own panel.
+fn filled(shapes: &[Shape], window: Rect) -> Vec<Rect> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) if r.fill != Color32::TRANSPARENT && r.rect != window => Some(r.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The unfilled rects: outlines of frames, tiles and buttons.
+fn outlines(shapes: &[Shape]) -> Vec<Rect> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) if r.fill == Color32::TRANSPARENT => Some(r.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The position and font size of the first text painted as `text`.
+fn name_text(shapes: &[Shape], text: &str) -> Option<(Pos2, f32)> {
+    text_shapes(shapes)
+        .into_iter()
+        .find(|t| t.galley.text() == text)
+        .map(|t| (t.pos, t.galley.job.sections[0].format.font_id.size))
+}
+
+/// A plain `ManagerBody::list` with the two rows of `two_rows`, to measure
+/// the style list against.
+fn plain_list(rig: &mut Rig, zoom: f32) -> Frame {
+    rig.frame_with(zoom, Vec::new(), |ui, b| {
+        let column = ListColumn {
+            heading: "Dimension Styles",
+            search: None,
+            view: None,
+            button_rows: 0,
+        };
+        b.list(
+            ui,
+            column,
+            |ui| {
+                list_row(ui, "Default", "", true);
+                list_row(ui, "Interiors", "", false);
+            },
+            |_| {},
+        );
+        None
+    })
+}
+
+#[test]
+fn the_name_and_row_match_a_plain_list_row_at_100_and_150() {
+    for (percent, zoom) in [(100, 1.0), (150, 1.0), (100, 1.25), (150, 1.25)] {
+        let scale = f32::from(percent) / 100.0 * zoom;
+        let window = Rect::from_min_size(Pos2::ZERO, WINDOW);
+
+        let mut rig = Rig::new(percent);
+        let mut lists = Lists {
+            names: vec!["Default".to_owned(), "Interiors".to_owned()],
+            selected: Some(0),
+            ..Default::default()
+        };
+        rig.list(zoom, &mut lists, Vec::new());
+        let styled = rig.list(zoom, &mut lists, Vec::new());
+
+        let mut plain_rig = Rig::new(percent);
+        plain_list(&mut plain_rig, zoom);
+        let plain = plain_list(&mut plain_rig, zoom);
+
+        let styled_row = filled(&styled.shapes, window)[0];
+        let plain_row = filled(&plain.shapes, window)[0];
+        assert_eq!(styled_row, plain_row, "picked row at {percent}%/{zoom}");
+        assert!((styled_row.height() - LIST_ROW * scale).abs() < 0.01);
+
+        let (pos_styled, size_styled) =
+            name_text(&styled.shapes, "Default").expect("styled name painted");
+        let (pos_plain, size_plain) = name_text(&plain.shapes, "Default").expect("plain name");
+        assert_eq!(pos_styled, pos_plain, "name position at {percent}%/{zoom}");
+        assert!(
+            (size_styled - size_plain).abs() < 0.001,
+            "name size at {percent}%/{zoom}"
+        );
+        assert!((size_styled - LIST_TEXT * scale).abs() < 0.01);
+    }
+}
+
+#[test]
+fn the_list_has_one_frame_and_its_first_row_sits_at_the_room_top() {
+    let zoom = 1.0;
+    let mut rig = Rig::new(100);
+    let mut lists = two_rows();
+    lists.selected = Some(0);
+    let frame = rig.list(zoom, &mut lists, Vec::new());
+    let window = Rect::from_min_size(Pos2::ZERO, WINDOW);
+    let list = layout(window, 1.0).list;
+    let count = outlines(&frame.shapes)
+        .iter()
+        .filter(|r| **r == list)
+        .count();
+    assert_eq!(count, 1, "one list frame outline");
+    let room = rig.room(zoom);
+    // The switch's chip is in the header above the room, so only rows count here.
+    let rows: Vec<Rect> = filled(&frame.shapes, window)
+        .into_iter()
+        .filter(|r| room.contains_rect(*r))
+        .collect();
+    assert_eq!(rows[0].top(), room.top());
+}
+
+#[test]
+fn double_click_and_f2_open_the_rename_at_the_name_size() {
+    for zoom in [1.0, 1.25] {
+        let mut rig = Rig::new(150);
+        let mut lists = two_rows();
+        let room = rig.room(zoom);
+        let at = Pos2::new(room.left() + 20.0, room.top() + 5.0);
+        click(&mut rig, zoom, &mut lists, at, PointerButton::Primary, 2);
+        assert!(crate::style_list::rename_is_open(&rig.ctx, KEY));
+        let frame = rig.list(zoom, &mut lists, Vec::new());
+        let (_, painted) = name_text(&frame.shapes, "Default").expect("field text");
+        let expected = LIST_TEXT * 1.5 * zoom;
+        assert!(
+            (painted - expected).abs() < 0.01,
+            "field text {painted}, want {expected}"
+        );
+
+        // Escape cancels the rename.
+        key(&mut rig, zoom, &mut lists, Key::Escape);
+        rig.list(zoom, &mut lists, Vec::new());
+        assert!(!crate::style_list::rename_is_open(&rig.ctx, KEY));
+
+        // F2 on the selected row opens it again.
+        lists.selected = Some(0);
+        rig.list(zoom, &mut lists, pointer(at));
+        key(&mut rig, zoom, &mut lists, Key::F2);
+        rig.list(zoom, &mut lists, Vec::new());
+        assert!(crate::style_list::rename_is_open(&rig.ctx, KEY));
+    }
+}
+
+#[test]
+fn enter_reports_the_rename_and_the_menu_and_view_switch_report_their_events() {
+    // A rename typed over the name, committed with Enter.
+    let mut rig = Rig::new(100);
+    let mut lists = two_rows();
+    let room = rig.room(1.0);
+    let at = Pos2::new(room.left() + 20.0, room.top() + 5.0);
+    click(&mut rig, 1.0, &mut lists, at, PointerButton::Primary, 2);
+    rig.list(1.0, &mut lists, vec![Event::Text("Renamed".to_owned())]);
+    let events = key(&mut rig, 1.0, &mut lists, Key::Enter);
+    assert!(
+        events.contains(&ListEvent::RenameRequested(
+            "Default".to_owned(),
+            "Renamed".to_owned()
+        )),
+        "Enter reports the rename: {events:?}"
+    );
+
+    // Right-click opens the row's menu.
+    let mut rig = Rig::new(100);
+    let mut lists = two_rows();
+    let room = rig.room(1.0);
+    let at = Pos2::new(room.left() + 20.0, room.top() + 5.0);
+    click(&mut rig, 1.0, &mut lists, at, PointerButton::Secondary, 1);
+    assert!(crate::style_list::menu_is_open(&rig.ctx, KEY));
+
+    // The List / Thumbnails switch in the header, at its right segment.
+    let mut rig = Rig::new(100);
+    let mut lists = two_rows();
+    let room = rig.room(1.0);
+    let list = layout(Rect::from_min_size(Pos2::ZERO, WINDOW), 1.0).list;
+    let switch_at = Pos2::new(list.right() - 14.0, room.top() - 17.0);
+    let events = click(
+        &mut rig,
+        1.0,
+        &mut lists,
+        switch_at,
+        PointerButton::Primary,
+        1,
+    );
+    assert_eq!(
+        events.last(),
+        Some(&ListEvent::ViewModeChanged(StyleListMode::Thumbnails))
+    );
+}
+
+#[test]
+fn wide_samples_are_32_tall_and_their_samples_sit_inside_the_row() {
+    let mut rig = Rig::new(100);
+    let mut lists = Lists {
+        names: vec!["Dashed".to_owned(), "Dotted".to_owned()],
+        selected: Some(0),
+        view: Some(StyleListMode::List),
+        wide: true,
+        ..Default::default()
+    };
+    let room = rig.room(1.0);
+    let frame = rig.list(1.0, &mut lists, Vec::new());
+    let window = Rect::from_min_size(Pos2::ZERO, WINDOW);
+    let rows: Vec<Rect> = filled(&frame.shapes, window)
+        .into_iter()
+        .filter(|r| room.contains_rect(*r))
+        .collect();
+    assert!((rows[0].height() - 32.0).abs() < 0.01);
+    let samples = lists.samples.borrow();
+    assert!(!samples.is_empty());
+    for sample in samples.iter() {
+        assert!(
+            room.contains_rect(*sample),
+            "sample {sample:?} outside the room"
+        );
+        assert!(
+            (sample.height() - 24.0).abs() < 0.01,
+            "sample is 24 tall inside 32"
+        );
+    }
+    assert!(samples.len() >= 2, "both rows drew a sample");
+}
+
+#[test]
+fn light_theme_lists_paint_no_dark_fill_in_either_mode() {
+    let window = Rect::from_min_size(Pos2::ZERO, WINDOW);
+    let list = layout(window, 1.0).list;
+    for thumbnails in [false, true] {
+        let mut rig = Rig::new(100);
+        rig.ctx.set_visuals(egui::Visuals::light());
+        let mut lists = two_rows();
+        lists.selected = Some(0);
+        lists.view = Some(if thumbnails {
+            StyleListMode::Thumbnails
+        } else {
+            StyleListMode::List
+        });
+        rig.list(1.0, &mut lists, Vec::new());
+        let frame = rig.list(1.0, &mut lists, Vec::new());
+        for shape in &frame.shapes {
+            let Shape::Rect(r) = shape else { continue };
+            if r.fill == Color32::TRANSPARENT || !list.contains_rect(r.rect) {
+                continue;
+            }
+            let fill = r.fill;
+            let mean = (f32::from(fill.r()) + f32::from(fill.g()) + f32::from(fill.b())) / 3.0;
+            assert!(
+                mean >= 128.0,
+                "dark fill {fill:?} in thumbnails={thumbnails}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tiles_stay_inside_the_list_from_180_to_248_wide_and_at_150_percent() {
+    for (percent, zoom) in [(100, 1.0), (150, 1.0), (100, 1.25)] {
+        for list_width in [180.0_f32, 200.0, 220.0, 248.0] {
+            let mut rig = Rig::new(percent);
+            // The list is 30% of the window, so this window gives that width at 100%.
+            rig.size = Vec2::new(list_width / 0.3, 600.0);
+            let mut lists = Lists {
+                names: vec![
+                    "Default".to_owned(),
+                    "Interiors".to_owned(),
+                    "Bold".to_owned(),
+                ],
+                view: Some(StyleListMode::Thumbnails),
+                ..Default::default()
+            };
+            let room = rig.room(zoom);
+            let frame = rig.list(zoom, &mut lists, Vec::new());
+            let scale = rig.percent * zoom;
+            let window = Rect::from_min_size(Pos2::ZERO, rig.size);
+            let list = layout(window, scale).list;
+            let tiles: Vec<Rect> = outlines(&frame.shapes)
+                .into_iter()
+                .filter(|r| {
+                    (r.width() - r.height()).abs() < 0.01 && r.width() <= TILE_SQUARE * scale + 0.01
+                })
+                // Below the switch: its own glyph squares are in the header.
+                .filter(|r| r.top() >= room.top() - 0.01)
+                .collect();
+            assert!(!tiles.is_empty(), "tiles painted at {list_width}");
+            // Across the room: from its left inset to the scroll bar's room. Rows
+            // scroll up and down, so only the width is fixed here.
+            let left = list.left() + ROW_INSET * scale;
+            let right = list.right() - (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * scale;
+            for tile in tiles {
+                assert!(
+                    tile.left() >= left - 0.01 && tile.right() <= right + 0.01,
+                    "tile {tile:?} outside {left}..{right} at {list_width}"
+                );
+            }
+        }
+    }
+}

@@ -25,7 +25,7 @@ use crate::sketch::{
     palette, style_list_thumbnail_cell, style_list_thumbnail_layout, truncate_middle,
     StyleListMode, StyleListResponse, StyleListRow, ThumbnailPaint,
 };
-use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 // ---------------------------------------------------------------------------
 // The List / Thumbnails icon switch
@@ -494,6 +494,24 @@ fn always(_: &str) -> bool {
 // The widget
 // ---------------------------------------------------------------------------
 
+/// Where a list is drawn: its sketch frame, or a manager window's room.
+enum Place<'p> {
+    /// The sketch's list in `frame`, its switch in the header band.
+    Sketch { sk: &'p SketchFrame, frame: Rect },
+    /// A manager window's list: the room the rows fill, and its scroll area.
+    Window { space: in_window::Space },
+}
+
+impl Place<'_> {
+    /// The area the pointer and F2 belong to.
+    fn area(&self) -> Rect {
+        match self {
+            Place::Sketch { frame, .. } => *frame,
+            Place::Window { space } => space.room,
+        }
+    }
+}
+
 /// Extra items a host adds to the right-click menu: gets the entry name and
 /// returns true to close the menu.
 pub type MenuExtra<'a> = &'a mut dyn FnMut(&mut egui::Ui, &str) -> bool;
@@ -581,6 +599,31 @@ impl<'a> StyleList<'a> {
         selected: Option<usize>,
         mode: &mut StyleListMode,
     ) -> ListOutput {
+        self.show_in(ui, Place::Sketch { sk, frame }, rows, selected, mode)
+    }
+
+    /// [`Self::show`] in a manager window's room, for [`ManagerBody::style_list`]:
+    /// the same rename, F2, menu and events, drawn by [`in_window`].
+    pub(crate) fn show_in_window(
+        self,
+        ui: &mut egui::Ui,
+        space: in_window::Space,
+        rows: Vec<ListRow<'_>>,
+        selected: Option<usize>,
+        mode: &mut StyleListMode,
+    ) -> ListOutput {
+        self.show_in(ui, Place::Window { space }, rows, selected, mode)
+    }
+
+    fn show_in(
+        self,
+        ui: &mut egui::Ui,
+        place: Place<'_>,
+        rows: Vec<ListRow<'_>>,
+        selected: Option<usize>,
+        mode: &mut StyleListMode,
+    ) -> ListOutput {
+        let area = place.area();
         let StyleList {
             key,
             validate,
@@ -612,8 +655,8 @@ impl<'a> StyleList<'a> {
         };
 
         let mut switch_changed = false;
-        if switch {
-            switch_changed = view_mode_switch(ui, sk, view_mode_switch_area(sk, frame), mode);
+        if let (Place::Sketch { sk, frame }, true) = (&place, switch) {
+            switch_changed = view_mode_switch(ui, sk, view_mode_switch_area(sk, *frame), mode);
         }
 
         // An edit whose row is not listed yet (a New whose command has not
@@ -688,36 +731,39 @@ impl<'a> StyleList<'a> {
             let is_edited = |index: usize, original: &str| {
                 row_kinds[index] != RowKind::Placeholder && row_names[index] == original
             };
-            match *mode {
-                StyleListMode::List => draw_list_rows(
+            let editor = ListEditor {
+                key,
+                is_edited: &is_edited,
+                edit: e,
+                result: &mut result,
+                message: &mut message,
+            };
+            match (&place, *mode) {
+                (Place::Sketch { sk, frame }, StyleListMode::List) => draw_list_rows(
                     ui,
                     sk,
-                    frame,
+                    *frame,
                     &plain,
                     selected,
                     wide_samples,
-                    Some(ListEditor {
-                        key,
-                        is_edited: &is_edited,
-                        edit: e,
-                        result: &mut result,
-                        message: &mut message,
-                    }),
+                    Some(editor),
                     &mut raw,
                 ),
-                StyleListMode::Thumbnails => draw_thumbnails_with_editor(
+                (Place::Sketch { sk, frame }, StyleListMode::Thumbnails) => {
+                    draw_thumbnails_with_editor(ui, sk, *frame, &plain, selected, editor, &mut raw)
+                }
+                (Place::Window { space }, StyleListMode::List) => in_window::rows(
                     ui,
-                    sk,
-                    frame,
+                    space,
                     &plain,
                     selected,
-                    key,
-                    &is_edited,
-                    e,
+                    wide_samples,
+                    Some(editor),
                     &mut raw,
-                    &mut result,
-                    &mut message,
                 ),
+                (Place::Window { space }, StyleListMode::Thumbnails) => {
+                    in_window::tiles(ui, space, &plain, selected, Some(editor), &mut raw)
+                }
             }
             match result {
                 EditResult::Cancel => edit = None,
@@ -747,13 +793,25 @@ impl<'a> StyleList<'a> {
             }
             if let (Some(e), Some((field, text))) = (&edit, message) {
                 if e.error.is_some() {
-                    paint_error_bubble(ui, sk, edit_id, field, &text);
+                    let look = BubbleLook::for_place(ui, &place);
+                    paint_error_bubble(ui, look, edit_id, field, &text);
                 }
             }
-        } else if wide_samples && *mode == StyleListMode::List {
-            draw_list_rows(ui, sk, frame, &plain, selected, true, None, &mut raw);
         } else {
-            raw = crate::sketch::style_list(ui, sk, frame, &plain, selected, *mode);
+            match (&place, *mode) {
+                (Place::Sketch { sk, frame }, StyleListMode::List) if wide_samples => {
+                    draw_list_rows(ui, sk, *frame, &plain, selected, true, None, &mut raw)
+                }
+                (Place::Sketch { sk, frame }, _) => {
+                    raw = crate::sketch::style_list(ui, sk, *frame, &plain, selected, *mode)
+                }
+                (Place::Window { space }, StyleListMode::List) => {
+                    in_window::rows(ui, space, &plain, selected, wide_samples, None, &mut raw)
+                }
+                (Place::Window { space }, StyleListMode::Thumbnails) => {
+                    in_window::tiles(ui, space, &plain, selected, None, &mut raw)
+                }
+            }
         }
         out.shown = raw.shown;
 
@@ -769,7 +827,7 @@ impl<'a> StyleList<'a> {
         // pointer is over, or the one they last pressed in. It is consumed, so
         // neither a second open list nor a global F2 (rename the active sheet)
         // also reacts to the same keystroke.
-        let pointer_over = ui.rect_contains_pointer(frame);
+        let pointer_over = ui.rect_contains_pointer(area);
         let last_pressed_id = egui::Id::unique("style_list_last_pressed");
         if ui.input(|i| i.pointer.any_pressed()) {
             let mine = ui
@@ -805,7 +863,7 @@ impl<'a> StyleList<'a> {
         {
             let at = ui
                 .input(|i| i.pointer.interact_pos())
-                .unwrap_or(frame.center());
+                .unwrap_or(area.center());
             menu = Some((name.to_owned(), at));
         }
         let mut context: Option<ListEvent> = None;
@@ -900,25 +958,67 @@ impl<'a> StyleList<'a> {
     }
 }
 
-fn paint_error_bubble(ui: &egui::Ui, sk: &SketchFrame, edit_id: egui::Id, field: Rect, text: &str) {
+/// How an error bubble under a rename field is drawn.
+struct BubbleLook {
+    font: FontId,
+    fill: Color32,
+    error: Color32,
+    pad: Vec2,
+    gap: f32,
+    radius: CornerRadius,
+}
+
+impl BubbleLook {
+    /// The sketch's bubble.
+    fn sketch(ui: &egui::Ui, sk: &SketchFrame) -> Self {
+        Self {
+            font: sk.font(16.0),
+            fill: colors(ui).well,
+            error: colors(ui).error,
+            pad: Vec2::new(sk.len(6.0), sk.len(3.0)),
+            gap: sk.len(3.0),
+            radius: sk.radius(6.0),
+        }
+    }
+
+    /// A manager window's bubble at `scale`: 12 text on the opaque well.
+    fn window(ui: &egui::Ui, scale: f32) -> Self {
+        Self {
+            font: FontId::proportional(12.0 * scale),
+            fill: crate::manager_window::well_fill(ui),
+            error: crate::interface_tokens::theme_colors(ui)
+                .map_or(ui.visuals().error_fg_color, |c| c.error),
+            pad: Vec2::new(6.0 * scale, 3.0 * scale),
+            gap: 3.0 * scale,
+            radius: CornerRadius::same((6.0 * scale).round().clamp(0.0, 255.0) as u8),
+        }
+    }
+
+    fn for_place(ui: &egui::Ui, place: &Place<'_>) -> Self {
+        match place {
+            Place::Sketch { sk, .. } => Self::sketch(ui, sk),
+            Place::Window { space } => Self::window(ui, space.scale),
+        }
+    }
+}
+
+fn paint_error_bubble(ui: &egui::Ui, look: BubbleLook, edit_id: egui::Id, field: Rect, text: &str) {
     let painter = ui
         .ctx()
         .layer_painter(egui::LayerId::new(egui::Order::Tooltip, edit_id));
-    let error = colors(ui).error;
-    let galley = painter.layout_no_wrap(text.to_owned(), sk.font(16.0), error);
-    let pad = Vec2::new(sk.len(6.0), sk.len(3.0));
+    let galley = painter.layout_no_wrap(text.to_owned(), look.font, look.error);
     let bubble = Rect::from_min_size(
-        field.left_bottom() + Vec2::new(0.0, sk.len(3.0)),
-        galley.size() + pad * 2.0,
+        field.left_bottom() + Vec2::new(0.0, look.gap),
+        galley.size() + look.pad * 2.0,
     );
-    painter.rect_filled(bubble, sk.radius(6.0), colors(ui).well);
+    painter.rect_filled(bubble, look.radius, look.fill);
     painter.rect_stroke(
         bubble,
-        sk.radius(6.0),
-        Stroke::new(1.0, error),
+        look.radius,
+        Stroke::new(1.0, look.error),
         StrokeKind::Inside,
     );
-    painter.galley(bubble.min + pad, galley, error);
+    painter.galley(bubble.min + look.pad, galley, look.error);
 }
 
 /// Row height of the plain list and of [`StyleList::wide_samples`] rows, in
@@ -1019,7 +1119,8 @@ fn draw_list_rows(
                             Pos2::new(rect.left() + sk.len(6.0), rect.center().y - height / 2.0),
                             Pos2::new(text_right - sk.len(6.0), rect.center().y + height / 2.0),
                         );
-                        *e.result = rename_field(ui, sk, field, e.key, e.edit, false);
+                        let look = FieldLook::sketch(ui, sk);
+                        *e.result = rename_field(ui, &look, field, e.key, e.edit, false);
                         if let Some(error) = &e.edit.error {
                             *e.message = Some((field, error.clone()));
                         }
@@ -1072,13 +1173,16 @@ fn draw_thumbnails_with_editor(
     frame: Rect,
     rows: &[StyleListRow<'_>],
     selected: Option<usize>,
-    key: &str,
-    is_edited: &dyn Fn(usize, &str) -> bool,
-    edit: &mut RenameEdit,
+    editor: ListEditor<'_>,
     out: &mut StyleListResponse,
-    result: &mut EditResult,
-    message: &mut Option<(Rect, String)>,
 ) {
+    let ListEditor {
+        key,
+        is_edited,
+        edit,
+        result,
+        message,
+    } = editor;
     let inner = Rect::from_min_max(
         frame.min + Vec2::new(sk.len(8.0), sk.len(30.0)),
         frame.max - Vec2::new(sk.len(4.0), sk.len(8.0)),
@@ -1143,7 +1247,8 @@ fn draw_thumbnails_with_editor(
                                 ),
                                 Vec2::new((cell_rect.width() - sk.len(4.0)).max(1.0), sk.len(22.0)),
                             );
-                            *result = rename_field(ui, sk, field, key, edit, true);
+                            let look = FieldLook::sketch(ui, sk);
+                            *result = rename_field(ui, &look, field, key, edit, true);
                             if let Some(error) = &edit.error {
                                 *message = Some((field, error.clone()));
                             }
@@ -1174,25 +1279,45 @@ fn draw_thumbnails_with_editor(
     });
 }
 
+/// How a rename field is drawn: the sketch's, or a manager window's.
+struct FieldLook {
+    font: FontId,
+    fill: Color32,
+    outline: Stroke,
+    radius: CornerRadius,
+    /// Inside the field, at each side, before the text.
+    inset: f32,
+    ink: Color32,
+}
+
+impl FieldLook {
+    /// The sketch's field.
+    fn sketch(ui: &egui::Ui, sk: &SketchFrame) -> Self {
+        Self {
+            font: sk.font(20.0),
+            fill: colors(ui).well,
+            outline: Stroke::new(1.0, colors(ui).text_strong),
+            radius: sk.radius(8.0),
+            inset: sk.len(6.0),
+            ink: colors(ui).text_strong,
+        }
+    }
+}
+
 /// The text field on the renamed row. Takes focus with the name selected,
 /// commits on losing focus (Enter or a click elsewhere), cancels on Esc.
 fn rename_field(
     ui: &mut egui::Ui,
-    sk: &SketchFrame,
+    look: &FieldLook,
     field: Rect,
     key: &str,
     edit: &mut RenameEdit,
     center: bool,
 ) -> EditResult {
     let id = rename_edit_id(key).with("field");
+    ui.painter().rect_filled(field, look.radius, look.fill);
     ui.painter()
-        .rect_filled(field, sk.radius(8.0), colors(ui).well);
-    ui.painter().rect_stroke(
-        field,
-        sk.radius(8.0),
-        Stroke::new(1.0, colors(ui).text_strong),
-        StrokeKind::Inside,
-    );
+        .rect_stroke(field, look.radius, look.outline, StrokeKind::Inside);
     if edit.fresh {
         edit.fresh = false;
         ui.scroll_to_rect(field, None);
@@ -1210,15 +1335,14 @@ fn rename_field(
     let mut response = None;
     ui.scope_builder(
         egui::UiBuilder::new()
-            .max_rect(field.shrink2(Vec2::new(sk.len(6.0), 0.0)))
+            .max_rect(field.shrink2(Vec2::new(look.inset, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            let ink = colors(ui).text_strong;
             let text = crate::value_field::ValueField::singleline(&mut edit.text).with(|e| {
                 let e = e
                     .id(id)
-                    .font(sk.font(20.0))
-                    .text_color(ink)
+                    .font(look.font.clone())
+                    .text_color(look.ink)
                     .frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY);
                 if center {
@@ -1364,6 +1488,8 @@ pub fn close_button(ui: &mut egui::Ui) -> egui::Response {
 /// Copy / Delete rows. The menu entry and the [`ListEvent`] keep the name
 /// Duplicate; the button says Copy because "Duplicate" is too wide for the row.
 pub const COPY_BUTTON_LABEL: &str = "Copy";
+
+pub(crate) mod in_window;
 
 #[cfg(test)]
 mod tests;
