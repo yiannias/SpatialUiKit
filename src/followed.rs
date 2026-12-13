@@ -212,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn a_followed_dropdown_reads_at_4_5_to_1_at_rest_hovered_and_open_with_or_without_a_swatch() {
+    fn a_followed_dropdown_reads_at_4_5_to_1_at_rest_and_hovered_with_or_without_a_swatch() {
         for (name, ctx) in themes() {
             let mut style = None;
             let mut panel = Color32::BLACK;
@@ -236,11 +236,7 @@ mod tests {
             let style = style.expect("the style");
             for word in ["0.25 mm", "By category"] {
                 let ink = ink_of(&out, word);
-                for fill in [
-                    style.control_fill,
-                    style.control_fill_hovered,
-                    style.selected_fill,
-                ] {
+                for fill in [style.control_fill, style.control_fill_hovered] {
                     let fill = over(fill, panel);
                     let ratio = contrast_ratio(ink, fill);
                     assert!(

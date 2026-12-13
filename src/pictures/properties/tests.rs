@@ -77,6 +77,7 @@ const SCENES: [Scene; 4] = [
 ];
 
 fn menu<'a>(salt: &'static str, text: &str, options: &[&'a str], width: f32) -> Dropdown<'a> {
+    // A value that follows its category is gray (`followed`), set by the caller.
     Dropdown::new(salt)
         .selected_text(text)
         .options(options.iter().copied())
@@ -84,45 +85,73 @@ fn menu<'a>(salt: &'static str, text: &str, options: &[&'a str], width: f32) -> 
         .truncate()
 }
 
-fn color_tile(ui: &mut Ui, color: Color32, name: &'static str) {
+/// A color tile: a set color has a swatch and no words; one that follows its
+/// category says "By category" in followed gray beside the swatch.
+fn color_tile(ui: &mut Ui, color: Color32, name: &'static str, followed: bool) {
     let w = ui.available_width();
-    menu(name, "", &["By category", "Choose a color"], w)
+    let text = if followed { "By category" } else { "" };
+    menu(name, text, &["By category", "Choose a color"], w)
         .control_sample(ControlSample::swatch(color))
+        .followed(followed)
         .show(ui);
 }
 
-fn line_tile(ui: &mut Ui, salt: &'static str, text: &str, thickness: f32, options: &[&str]) {
+fn line_tile(
+    ui: &mut Ui,
+    salt: &'static str,
+    text: &str,
+    thickness: f32,
+    options: &[&str],
+    followed: bool,
+) {
     let w = ui.available_width();
     let ink = ui.visuals().text_color();
     menu(salt, text, options, w)
         .control_sample(ControlSample::line(thickness, ink))
+        .followed(followed)
         .show(ui);
 }
 
-fn plain_tile(ui: &mut Ui, salt: &'static str, text: &str, options: &[&str]) {
+fn plain_tile(ui: &mut Ui, salt: &'static str, text: &str, options: &[&str], followed: bool) {
     let w = ui.available_width();
-    menu(salt, text, options, w).show(ui);
+    menu(salt, text, options, w).followed(followed).show(ui);
 }
 
-fn appearance(ui: &mut Ui, count: usize) {
-    let set = PropertyMark::Set {
-        reset_to: Some("0.25 mm"),
+/// Appearance: a line sets its color and lineweight (dots) and follows its
+/// category for the rest (gray); a dimension follows it for all.
+fn appearance(ui: &mut Ui, count: usize, set_here: bool) {
+    let set = if set_here {
+        PropertyMark::Set {
+            reset_to: Some("0.25 mm"),
+        }
+    } else {
+        PropertyMark::None
+    };
+    let (weight, swatch) = if set_here {
+        ("0.50 mm", Color32::from_rgb(196, 92, 60))
+    } else {
+        ("0.25 mm", Color32::BLACK)
     };
     property_tiles(ui, |ui, tiles| {
         tiles.tile(
             ui,
-            PropertyTile::new("Color").mark(PropertyMark::Set {
-                reset_to: Some("By category"),
+            PropertyTile::new("Color").mark(if set_here {
+                PropertyMark::Set {
+                    reset_to: Some("By category"),
+                }
+            } else {
+                PropertyMark::None
             }),
-            |ui| color_tile(ui, Color32::from_rgb(196, 92, 60), "color"),
+            |ui| color_tile(ui, swatch, "color", !set_here),
         );
         tiles.tile(ui, PropertyTile::new("Lineweight").mark(set), |ui| {
             line_tile(
                 ui,
                 "weight",
-                "0.50 mm",
+                weight,
                 1.9,
                 &["By category", "0.25 mm", "0.50 mm"],
+                !set_here,
             )
         });
         if count > 3 {
@@ -133,11 +162,18 @@ fn appearance(ui: &mut Ui, count: usize) {
                     "Continuous",
                     1.1,
                     &["By category", "Continuous", "Dashed"],
+                    true,
                 )
             });
         }
         tiles.tile(ui, PropertyTile::new("Transparency"), |ui| {
-            plain_tile(ui, "transparency", "0%", &["By category", "0%", "50%"])
+            plain_tile(
+                ui,
+                "transparency",
+                "0%",
+                &["By category", "0%", "50%"],
+                true,
+            )
         });
     });
 }
@@ -169,17 +205,24 @@ fn contents(ui: &mut Ui, v: &mut Values, pick: Pick) {
             Stroke::new(1.5 * s, ui.visuals().strong_text_color()),
         );
         ui.add_space(8.0 * s);
-        PropertyRow::new("Category").show(ui, |ui| {
-            plain_tile(ui, "category", "Default", &["Default", "Walls"])
-        });
     }
+    // Category sits outside any group: its label is at the panel's edge.
+    PropertyRow::new("Category")
+        .label_at_edge(true)
+        .show(ui, |ui| {
+            plain_tile(ui, "category", "Default", &["Default", "Walls"], false)
+        });
     if property_heading(
         ui,
         Id::unique(("appearance", pick as u8)),
         "Appearance",
         true,
     ) {
-        appearance(ui, if pick == Pick::Line { 4 } else { 3 });
+        appearance(
+            ui,
+            if pick == Pick::Line { 4 } else { 3 },
+            pick == Pick::Line,
+        );
     }
     if pick == Pick::Line {
         property_heading(ui, Id::unique("geometry"), "Geometry", false);
@@ -189,6 +232,7 @@ fn contents(ui: &mut Ui, v: &mut Values, pick: Pick) {
         PropertyRow::new("Text").show(ui, |ui| {
             let w = ui.available_width();
             ValueField::singleline(&mut v.text)
+                .followed(true)
                 .with(|t| t.desired_width(w))
                 .show(ui);
         });
@@ -202,6 +246,7 @@ fn contents(ui: &mut Ui, v: &mut Values, pick: Pick) {
                     "units",
                     "Custom",
                     &["Project Default", "Custom", "Millimeters"],
+                    false,
                 )
             });
         nested_rows(ui, |ui, rows| {
@@ -221,13 +266,14 @@ fn contents(ui: &mut Ui, v: &mut Values, pick: Pick) {
                 },
             );
             rows.row(ui, PropertyRow::new("Rounding"), |ui| {
-                plain_tile(ui, "rounding", "Nearest", &["Nearest", "Up", "Down"])
+                plain_tile(ui, "rounding", "Nearest", &["Nearest", "Up", "Down"], true)
             });
             rows.row(ui, PropertyRow::new("Rounding increment"), |ui| {
                 let w = ui.available_width();
                 NumberField::new(&mut v.increment, 0.0..=100.0)
                     .decimals(3)
                     .trim_decimals(true)
+                    .followed(true)
                     .width(w)
                     .align(Align::Max)
                     .id(Id::unique("increment"))
@@ -237,6 +283,7 @@ fn contents(ui: &mut Ui, v: &mut Values, pick: Pick) {
                 let w = ui.available_width();
                 let mut none = "None".to_owned();
                 ValueField::singleline(&mut none)
+                    .followed(true)
                     .with(|t| t.desired_width(w))
                     .show(ui);
             });
@@ -246,13 +293,14 @@ fn contents(ui: &mut Ui, v: &mut Values, pick: Pick) {
                 reset_to: Some("Arc"),
             })
             .show(ui, |ui| {
-                plain_tile(ui, "leader", "Arc", &["Arc", "Straight", "None"])
+                plain_tile(ui, "leader", "Arc", &["Arc", "Straight", "None"], false)
             });
         PropertyRow::new("Text rotation").show(ui, |ui| {
             let w = ui.available_width();
             NumberField::new(&mut v.rotation, -360.0..=360.0)
                 .decimals(1)
                 .suffix("°")
+                .followed(true)
                 .width(w)
                 .align(Align::Max)
                 .id(Id::unique("rotation"))

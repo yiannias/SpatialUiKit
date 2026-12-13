@@ -599,8 +599,9 @@ impl<'a> Dropdown<'a> {
     }
     /// The value follows its category or style: the control's text is the
     /// theme's followed gray (see [`crate::followed`]), at least 4.5 to 1 on
-    /// the control's fill at rest, hovered, and open. A `text_color` set on
-    /// the dropdown wins. Clear it when the value is set on its own.
+    /// the closed control's fill, at rest and hovered; open, it is full text
+    /// color. A `text_color` set on the dropdown wins. Clear it when the value
+    /// is set on its own.
     pub fn followed(mut self, followed: bool) -> Self {
         self.followed = followed;
         self
@@ -1229,11 +1230,7 @@ impl<'a> Dropdown<'a> {
         let followed_text = if self.followed {
             crate::followed::followed_ink_over(
                 ui,
-                &[
-                    style.control_fill,
-                    style.control_fill_hovered,
-                    style.selected_fill,
-                ],
+                &[style.control_fill, style.control_fill_hovered],
             )
         } else {
             style.text
@@ -1350,7 +1347,8 @@ impl<'a> Dropdown<'a> {
                         text: &text,
                         italic: self.italic_text,
                         font: &font,
-                        color: self.text_color.unwrap_or(followed_text),
+                        // Open, the control is a chooser: full text color.
+                        color: self.text_color.unwrap_or(style.text),
                         thumb: header_thumb,
                         sample: self.control_sample.as_ref(),
                         scale: text_scale,
