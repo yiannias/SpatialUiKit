@@ -582,3 +582,113 @@ fn the_reset_arrow_keeps_3_points_clear_of_the_control_and_the_dot_stays() {
         assert!((dot.x - (cols.control - 8.0 * s)).abs() < 0.01, "{dot:?}");
     }
 }
+
+/// Source over an opaque destination, as the sweeps in the apps compute it.
+pub(crate) fn over(src: egui::Color32, dst: egui::Color32) -> egui::Color32 {
+    let a = u16::from(src.a());
+    let mix = |s: u8, d: u8| (u16::from(s) + (u16::from(d) * (255 - a) + 127) / 255).min(255) as u8;
+    egui::Color32::from_rgb(
+        mix(src.r(), dst.r()),
+        mix(src.g(), dst.g()),
+        mix(src.b(), dst.b()),
+    )
+}
+
+/// A context in the look of `palette`, as the apps set it up: the window is
+/// filled with the theme's popup colour.
+pub(crate) fn themed(palette: &crate::theme::ThemePalette) -> egui::Context {
+    let ctx = egui::Context::default();
+    let colors = palette.interface_colors();
+    let accent = egui::Color32::from_rgb(0, 120, 215);
+    let mut visuals = crate::os_style::platform_visuals_with(palette.base, accent, colors.as_ref());
+    if let Some(c) = colors {
+        visuals.panel_fill = c.popup_background;
+    }
+    ctx.set_visuals(visuals);
+    crate::interface_tokens::set_interface_colors(&ctx, colors);
+    ctx
+}
+
+/// Dark, Light, and every theme file beside the app's docs (Graphite and the
+/// other built-in themes) when the app checkout is next to the kit.
+pub(crate) fn every_theme() -> Vec<(String, crate::theme::ThemePalette)> {
+    let mut all = vec![
+        ("Dark".to_owned(), crate::theme::ThemePalette::dark()),
+        ("Light".to_owned(), crate::theme::ThemePalette::light()),
+    ];
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut folders = vec![here.join("../SpatialDrawingBoard/docs/design/themes")];
+    if let Some(dir) = std::env::var_os("KIT_THEME_DIR") {
+        folders.push(dir.into());
+    }
+    for folder in folders {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                if let Some(palette) = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<crate::theme::ThemePalette>(&t).ok())
+                {
+                    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+                    all.push((name, palette));
+                }
+            }
+        }
+    }
+    all
+}
+
+/// The colour a label was painted in (opacity applied), by its text.
+fn label_ink(out: &egui::FullOutput, text: &str) -> egui::Color32 {
+    fn walk(shape: &Shape, text: &str, found: &mut Option<egui::Color32>) {
+        match shape {
+            Shape::Text(t) if t.galley.text() == text => {
+                let section = t.galley.job.sections.first();
+                let mut color = section.map_or(t.fallback_color, |s| s.format.color);
+                if color == egui::Color32::PLACEHOLDER {
+                    color = t.fallback_color;
+                }
+                if let Some(c) = t.override_text_color {
+                    color = c;
+                }
+                *found = Some(color.gamma_multiply(t.opacity_factor));
+            }
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, text, found)),
+            _ => {}
+        }
+    }
+    let mut found = None;
+    out.shapes.iter().for_each(|s| walk(&s.shape, text, &mut found));
+    found.unwrap_or_else(|| panic!("no text {text:?}"))
+}
+
+#[test]
+fn setting_labels_read_in_every_theme_enabled_and_disabled() {
+    let mut failures = Vec::new();
+    for (name, palette) in every_theme() {
+        let ctx = themed(&palette);
+        let surface = ctx.global_style().visuals.panel_fill;
+        let mut out = None;
+        for n in 0..3 {
+            out = Some(frame(&ctx, f64::from(n) * 0.1, 400.0, Vec::new(), &mut |ui| {
+                let cols = SettingColumns::for_ui(ui);
+                SettingRow::new("Plain label").show(ui, &cols, |ui| ui.label("x"));
+                SettingRow::new("Off label")
+                    .disabled("No.")
+                    .show(ui, &cols, |ui| ui.label("x"));
+            }));
+        }
+        let out = out.unwrap();
+        for (text, floor) in [("Plain label", 4.5_f32), ("Off label", 3.0)] {
+            let shown = over(label_ink(&out, text), surface);
+            let ratio = crate::os_style::contrast_ratio(shown, surface);
+            if ratio < floor {
+                failures.push(format!("{name}: {text} is {ratio:.2}:1, needs {floor}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

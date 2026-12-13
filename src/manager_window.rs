@@ -1109,8 +1109,19 @@ pub fn list_heading(ui: &mut Ui, text: &str) {
 /// The muted ink of a window's secondary text: the theme's, or the built-in
 /// Light theme's weak text (its own palette, not Dark's `text_muted`).
 pub(crate) fn muted_ink(ui: &Ui) -> Color32 {
+    let raw = crate::interface_tokens::theme_colors(ui)
+        .map_or_else(|| ui.visuals().weak_text_color(), |c| c.text_muted);
+    // Quiet is never unreadable: 4.5 to 1 on the window, moving toward the
+    // strong ink only as far as it takes.
+    let surface = ui.visuals().panel_fill;
+    let raw = crate::os_style::blend_over(raw, surface);
+    crate::os_style::ensure_contrast(raw, surface, strong_ink(ui), 4.5)
+}
+
+/// The theme's strong text colour, or the built-in Light theme's.
+fn strong_ink(ui: &Ui) -> Color32 {
     crate::interface_tokens::theme_colors(ui)
-        .map_or_else(|| ui.visuals().weak_text_color(), |c| c.text_muted)
+        .map_or_else(|| ui.visuals().strong_text_color(), |c| c.text_strong)
 }
 
 /// The search field's rect in a frame at `frame.top()`: 8 in from the left,
@@ -1379,6 +1390,21 @@ pub(crate) fn paint_row(
     if !trailing.is_empty() {
         let at = Pos2::new(right, rect.center().y);
         let font = FontId::proportional(12.0 * scale);
+        // The word reads on the fill it is drawn on, picked, pointed, or neither.
+        let panel = ui.visuals().panel_fill;
+        let under = if picked {
+            crate::os_style::blend_over(gray, panel)
+        } else if hovered {
+            crate::os_style::blend_over(hover, panel)
+        } else {
+            panel
+        };
+        let quiet = crate::os_style::ensure_contrast(
+            crate::os_style::blend_over(quiet, under),
+            under,
+            ink,
+            4.5,
+        );
         let word = painter.text(at, Align2::RIGHT_CENTER, trailing, font, quiet);
         right = word.left() - pad;
     }

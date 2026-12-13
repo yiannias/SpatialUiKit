@@ -182,6 +182,57 @@ pub fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+/// `src` painted over an opaque `dst`, as a screen shows it.
+pub(crate) fn blend_over(src: egui::Color32, dst: egui::Color32) -> egui::Color32 {
+    let a = u16::from(src.a());
+    let mix = |s: u8, d: u8| (u16::from(s) + (u16::from(d) * (255 - a) + 127) / 255).min(255) as u8;
+    egui::Color32::from_rgb(
+        mix(src.r(), dst.r()),
+        mix(src.g(), dst.g()),
+        mix(src.b(), dst.b()),
+    )
+}
+
+/// `ink` itself when it reads on `surface` at `min` to 1, otherwise the first
+/// step of the way to `toward` that does (`toward` itself at worst). Only an
+/// opaque `ink` is moved.
+pub(crate) fn ensure_contrast(
+    ink: egui::Color32,
+    surface: egui::Color32,
+    toward: egui::Color32,
+    min: f32,
+) -> egui::Color32 {
+    if ink.a() < 255 || contrast_ratio(ink, surface) >= min {
+        return ink;
+    }
+    let mix = |a: u8, b: u8, t: f32| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+    for step in 1..=20 {
+        let t = step as f32 / 20.0;
+        let c = egui::Color32::from_rgb(
+            mix(ink.r(), toward.r(), t),
+            mix(ink.g(), toward.g(), t),
+            mix(ink.b(), toward.b(), t),
+        );
+        if contrast_ratio(c, surface) >= min {
+            return c;
+        }
+    }
+    toward
+}
+
+/// `ink` faded toward `surface` as far as it can go (half way at most) and
+/// still read at `min` to 1 once painted. The fade is translucency, so a
+/// disabled control still looks disabled to anything that checks for it.
+pub(crate) fn faded_ink(ink: egui::Color32, surface: egui::Color32, min: f32) -> egui::Color32 {
+    for step in 25..=50 {
+        let faded = ink.gamma_multiply(step as f32 * 0.02);
+        if contrast_ratio(blend_over(faded, surface), surface) >= min + 0.05 {
+            return faded;
+        }
+    }
+    ink
+}
+
 /// Minimum contrast between selected text and the selection highlight.
 pub const MIN_SELECTED_TEXT_CONTRAST: f32 = 4.0;
 

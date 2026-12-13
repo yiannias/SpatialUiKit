@@ -1089,3 +1089,44 @@ fn the_current_row_keeps_room_for_the_word_only() {
     let name = name_starting(&frame.shapes, "Benchmark").unwrap();
     assert!(name.pos.x + name.galley.size().x < word.0.x);
 }
+
+#[test]
+fn the_current_word_reads_on_the_picked_rows_fill_in_every_theme() {
+    use crate::setting_rows::tests::{every_theme, over, themed};
+    let mut failures = Vec::new();
+    for (name, palette) in every_theme() {
+        let ctx = themed(&palette);
+        let panel = ctx.global_style().visuals.panel_fill;
+        let mut rig = Rig::new(100);
+        rig.ctx = ctx;
+        let mut lists = Lists {
+            names: vec!["Default".to_owned(), "Other".to_owned()],
+            view: Some(StyleListMode::List),
+            current: Some(Some("Default".to_owned())),
+            selected: Some(0),
+            ..Default::default()
+        };
+        rig.list(1.0, &mut lists, Vec::new());
+        let frame = rig.list(1.0, &mut lists, Vec::new());
+        let word = text_shapes(&frame.shapes)
+            .into_iter()
+            .find(|t| t.galley.text() == "Current")
+            .expect("the word");
+        let ink = word.galley.job.sections[0].format.color;
+        // The picked row's own fill: the filled rect that holds the word.
+        let centre = word.pos + word.galley.size() / 2.0;
+        let mut fill = panel;
+        for shape in &frame.shapes {
+            if let Shape::Rect(r) = shape {
+                if r.fill.a() > 0 && r.rect.contains(centre) && r.rect.height() < 40.0 {
+                    fill = over(r.fill, fill);
+                }
+            }
+        }
+        let ratio = crate::os_style::contrast_ratio(over(ink, fill), fill);
+        if ratio < 4.5 {
+            failures.push(format!("{name}: Current is {ratio:.2}:1 on {fill:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

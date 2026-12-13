@@ -182,7 +182,7 @@ impl<'a> SettingRow<'a> {
         let colour = if enabled {
             muted_label
         } else {
-            muted_label.gamma_multiply(0.5)
+            crate::os_style::faded_ink(muted_label, ui.visuals().panel_fill, 3.0)
         };
         let label_x = ui.available_rect_before_wrap().left();
         let note_h = if self.note.is_some() {
@@ -305,4 +305,4 @@ impl<'a> SettingRow<'a> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
