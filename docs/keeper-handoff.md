@@ -3,27 +3,22 @@
 From PC-Claude-KitKeeper-1. Read your role sheet first: `SpatialDrawingBoard/docs/roles/kit-keeper.md`. This file is only what that sheet does not say. Delete it when nothing here is open.
 
 ## Where Things Stand
-| | SpatialUiKit | SpatialHatchKit |
-|---|---|---|
-| Pushed to master | `b7fe28278d10e4df2b08768c46384612cecf3aa3` | `47e054212d443a3d208d3d2fe316788b0de74fe2` |
-| Shared folders (move only when the Coordinator says so; planned when batch 2b lands) | 18b3500 | 75f98f1 |
+Everything built so far is pushed to SpatialUiKit `master` and pinned in SpatialHatchKit (see `git log` for the hashes; the Coordinator got them in the report of 2026-12-12). The shared folders move only when the Coordinator says so (planned when batch 2b lands).
 
 **Done and pushed**
 - Sliding pods for both ribbons (TASK-922): `mini_ribbon::show_sliding_floating`, `ribbon::ribbon_panel_sliding`. The SDB side waits on TASK-931. Coder notes are on TASK-922.
 - The style list inside manager windows (TASK-919): `ManagerBody::style_list`, `manager_window::equal_buttons`.
-
-**Done, not pushed:** branch `kk-properties`, folder `SpatialUiKit-wt-main-ribbon`. Properties steps 1 to 4, `src/property_rows.rs` and `src/property_rows/tiles.rs`: `PropertyRow`, `PropertyMark`, `PropertyColumns`, `nested_rows`, `property_heading`, and the two-by-two block (`property_tiles`, `PropertyTile`, `TWO_COLUMN_MIN`). `dropdown::ControlSample` (`swatch`, `line`, `shrinks_to`, `Dropdown::control_sample`) and `swatch::paint_swatch`. Pictures: `pictures::properties` and `docs/render/properties-pictures.py`, output `docs/render/2026-12-12_properties-*.png`. No app has been built with it yet.
+- Properties steps 1 to 4 (reviewed by the Coordinator): `src/property_rows.rs` and `src/property_rows/tiles.rs` (`PropertyRow`, `PropertyMark`, `PropertyColumns`, `nested_rows`, `property_heading`, the two-by-two block `property_tiles`, `PropertyTile`, `TWO_COLUMN_MIN`), `dropdown::ControlSample`, `swatch::paint_swatch`, followed gray, centring by real pixels. A text field keeps its shift while it has the keyboard and settles when it leaves. Pictures: `pictures::properties`, `docs/render/properties-pictures.py`, output `docs/render/2026-12-12_properties-*.png`.
+- The three apps were built against it in `kit-check` (build only; the Builder runs their tests).
 
 ## What Is Left, in This Order
 Sheets are in `SpatialDrawingBoard/docs/design/`.
 
-### 1. Properties (all four steps built; waiting on the Coordinator's review)
-Approved: `2026-12-12_properties-study.md`, with `2026-12-12_properties-study-answers.md`, which wins. Appearance is **B, two by two**.
-- **Slips fixed:** `PropertyRow::label_at_edge(true)` (Category, ID: label at the panel's left edge, control in the column); the tile's reset arrow, as painted, ends inside its control (`settings::changed_mark_with_arrow_at`, `settings::reset_arrow_reach`; the dot stays where it was).
-- **Followed gray:** `followed(bool)` on `NumberField`, `ValueField`, and `Dropdown`; `followed::followed_ink`, `followed_ink_over`, and `followed::followed_words` (the words beside a switch, 8 after it). The theme's muted text raised to 4.5 to 1 on the control's own fill. A dropdown is checked at rest and hovered; when open it shows full text color. A number field being edited shows full color. Light is tested on its own (and a pale light theme file). Not checked: that Graphite's result equals the study's 166,167,175 exactly.
-- **Centring:** `text_centre::middle_kind`, `middle_of`, `shift_for`, `line_top_for_text`: digits if the text has one, else lowercase letters, else the mark's own ink. A boxed `ValueField` now shifts by that fraction (it was a whole-point margin); `Dropdown` text uses it. Measured from drawn pixels (`src/ink_probe.rs`, `src/centring/tests.rs`): within 0.5 px at 100%, 125% display, 125% panel zoom, and Text Size 125% and 150%. A text field's shift follows its text as typed, so it may move a pixel when the first digit is typed. Bare fields (`.bare()`) keep the old whole-point margin.
-- **Open:** `TWO_COLUMN_MIN` is 80 points at 100% text, not the sheet's "about 120" (120 would put 300 wide panels in one column). "Continuous" at 125%, 300 wide, reads "Con...ous".
-- **Pictures:** `docs/render/2026-12-12_properties-{graphite,dark,light,beside-study}.png`. Not drawn: the preview well, and the Hidden, Locked, and Prints rows (the kit has no such framed switch tile). The test font has no bold, so headings are regular weight. The study's "auto" in Rounding increment is a plain 0 here.
+### 1. Properties (done; two open notes)
+- `TWO_COLUMN_MIN` is 80 points at 100% text, not the sheet's "about 120" (120 would put 300 wide panels in one column). "Continuous" at 125%, 300 wide, reads "Con...ous".
+- Not drawn in the pictures: the preview well, and the Hidden, Locked, and Prints rows (the kit has no such framed switch tile). The test font has no bold, so headings are regular weight. The study's "auto" in Rounding increment is a plain 0 here.
+- Not checked: that Graphite's followed gray equals the study's 166,167,175 exactly.
+- Bare fields (`.bare()`) keep the old whole-point margin.
 
 ### 2. Command & Status (TASK-921)
 `2026-12-12_second-look.md`, the "Command & Status" row and "the rest", and `2026-12-12_second-look-answers.md`, item 2. Option A with Chris's four changes. Code: `src/command_status_panel.rs`. **Do not remove `resize_grip` until dragging the panel's edges works, in the same change.** SketchPad uses `resize_grip` too, in its own `ssp-ui/src/chrome/command_status_panel.rs`.
