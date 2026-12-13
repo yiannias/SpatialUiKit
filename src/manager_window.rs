@@ -996,13 +996,26 @@ impl<'a> ListButton<'a> {
 /// (the room `ui` has), 8 points apart, and returns the index of the one
 /// clicked. As many as fit with every label's natural width go to a row; when
 /// they do not all fit, fewer go to a row (3 becomes 2 and 1), every button
-/// keeping the same width. Call it inside the buttons of [`ManagerBody::list`]
+/// keeping the same width. Before it wraps, it tries one row with every button
+/// at its natural width ([`natural_buttons`]). Call it inside the buttons of [`ManagerBody::list`]
 /// or [`ManagerBody::list_buttons`].
 pub fn equal_buttons(ui: &mut Ui, buttons: &[ListButton<'_>]) -> Option<usize> {
     if buttons.is_empty() {
         return None;
     }
-    equal_buttons_wrapped(ui, buttons)
+    // Equal widths in one row when they fit; else each at its natural width in
+    // one row; only then fewer to a row.
+    let gap = 8.0 * crate::theme::current_text_scale(ui);
+    let total = ui.max_rect().width();
+    let widest = buttons
+        .iter()
+        .map(|b| crate::row_button::row_button_size(ui, b.label).x)
+        .fold(0.0_f32, f32::max);
+    let n = buttons.len() as f32;
+    if widest * n + gap * (n - 1.0) <= total {
+        return equal_buttons_wrapped(ui, buttons);
+    }
+    natural_buttons(ui, buttons)
 }
 
 /// Like [`equal_buttons`], but when every button fits one row at its own text

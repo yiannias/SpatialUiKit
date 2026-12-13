@@ -1234,3 +1234,28 @@ fn natural_buttons_fall_back_to_equal_widths_when_one_row_does_not_fit() {
         assert!(r.right() <= l.list.right() + 0.5, "{r:?} past the list");
     }
 }
+
+#[test]
+fn equal_buttons_try_natural_widths_in_one_row_before_two_rows() {
+    // Equal widths (the widest label's) do not fit one row here, but the
+    // natural widths do.
+    let labels = ["New", "Dup", "Delete"];
+    let buttons: Vec<ListButton> = labels.iter().map(|l| ListButton::new(l)).collect();
+    let size = Vec2::new(600.0, 700.0);
+    let mut rig = ButtonRig::new(100);
+    let shapes = rig.settle(size, &buttons);
+    let (l, rects) = button_rects(&shapes, size, 1.0);
+    assert_eq!(rects.len(), 3, "{rects:?}");
+    let widths: Vec<f32> = rects.iter().map(|r| r.width()).collect();
+    let widest = widths.iter().copied().fold(0.0_f32, f32::max);
+    assert!(
+        widest * 3.0 + 16.0 > l.list.width(),
+        "premise: equal widths would not fit: {widths:?} in {}",
+        l.list.width()
+    );
+    assert!(
+        rects.iter().all(|r| near(r.top(), rects[0].top())),
+        "one row: {rects:?}"
+    );
+    assert!(widths[0] < widths[2] - 1.0, "natural widths: {widths:?}");
+}
