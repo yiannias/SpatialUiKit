@@ -428,10 +428,14 @@ impl<'a> FontPicker<'a> {
                 st.open,
                 color,
             );
-            let stroke = if (response.hovered() && enabled) || st.open {
+            // The one control outline, as a dropdown draws it: the field's
+            // 1 point line at rest, a stronger one open or hovered.
+            let stroke = if st.open {
                 style.border_strong
+            } else if response.hovered() && enabled && style.border_hover != Color32::TRANSPARENT {
+                style.border_hover
             } else {
-                style.border
+                crate::sketch::control_line(ui)
             };
             ui.painter()
                 .rect_stroke(control, r, Stroke::new(1.0, stroke), StrokeKind::Inside);

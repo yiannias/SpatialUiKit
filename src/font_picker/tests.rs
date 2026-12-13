@@ -482,3 +482,50 @@ fn the_search_field_sits_inset_in_the_control_row() {
         "want {want:?}, wells {wells:?}"
     );
 }
+
+/// Every closed control outlines itself in the one control line (a dropdown's,
+/// a field's); the font picker's own border colour was fainter or absent.
+#[test]
+fn the_closed_picker_has_the_one_control_outline_in_every_theme() {
+    use crate::setting_rows::tests::{every_theme, themed};
+    for (name, palette) in every_theme() {
+        let ctx = themed(&palette);
+        let mut fx = Fx::new(3);
+        let mut last = None;
+        for frame in 0..4 {
+            last = Some(crate::layout_output(ctx.run_ui(
+                RawInput {
+                    time: Some(f64::from(frame) / 60.0),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| fx.show(ui),
+            )));
+        }
+        let want = {
+            let mut line = None;
+            let _ = ctx.run_ui(RawInput::default(), |ui| {
+                line = Some(crate::sketch::control_line(ui))
+            });
+            line.unwrap()
+        };
+        fn outlines(shape: &egui::Shape, rect: Rect, found: &mut Vec<egui::Color32>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| outlines(s, rect, found)),
+                egui::Shape::Rect(r) if r.rect == rect && r.stroke.width == 1.0 => {
+                    found.push(r.stroke.color)
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for s in &last.unwrap().shapes {
+            outlines(&s.shape, control(), &mut found);
+        }
+        assert_eq!(
+            found.last().copied(),
+            Some(want),
+            "{name}: the outline colour"
+        );
+    }
+}

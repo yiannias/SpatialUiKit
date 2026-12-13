@@ -450,7 +450,10 @@ mod tests {
         let out = frame(&ctx, Vec::new(), &mut body);
         let (trunks, ends) = branches(&out);
         assert_eq!((trunks.len(), ends.len()), (1, 2), "two elbows, one trunk");
-        assert!(lefts.iter().all(|l| (l - lefts[0]).abs() < 0.01), "{lefts:?}");
+        assert!(
+            lefts.iter().all(|l| (l - lefts[0]).abs() < 0.01),
+            "{lefts:?}"
+        );
     }
 
     #[test]
