@@ -90,7 +90,8 @@ impl<'t> ValueField<'t> {
         self
     }
 
-    /// A multi-line field.
+    /// A multi-line field: the same box as a one-line one (fill, 1 point outline,
+    /// corner radius, side inset), as tall as its rows ask.
     pub fn multiline(text: &'t mut dyn TextBuffer) -> Self {
         Self {
             sample: String::new(),
@@ -115,7 +116,7 @@ impl<'t> ValueField<'t> {
             let ink = crate::followed::followed_ink(ui, crate::sketch::field_fill(ui));
             self.edit = self.edit.text_color(ink);
         }
-        if !self.singleline || self.bare {
+        if self.bare {
             let edit = if self.singleline {
                 self.edit.margin(field_margin(ui))
             } else {
@@ -157,7 +158,9 @@ impl<'t> ValueField<'t> {
                 .memory(|m| m.focused())
                 .and_then(|f| ui.data(|d| d.get_temp::<f32>(f.with("value_field_held_shift"))));
             let shift = held.unwrap_or_else(|| {
-                if self.digits {
+                if !self.singleline {
+                    0.0
+                } else if self.digits {
                     crate::text_centre::digit_shift(ui, &font)
                 } else {
                     crate::text_centre::shift_for(ui, &font, &self.sample)
@@ -174,7 +177,11 @@ impl<'t> ValueField<'t> {
             // cut to one row, centred. Any other layout keeps its own
             // placement of the field in the room it gives.
             let layout = ui.layout();
-            if layout.main_justify && layout.cross_justify && outer.height() > height {
+            if self.singleline
+                && layout.main_justify
+                && layout.cross_justify
+                && outer.height() > height
+            {
                 let top = outer.center().y - height / 2.0;
                 outer = egui::Rect::from_min_max(
                     egui::pos2(outer.min.x, top),
@@ -213,7 +220,9 @@ impl<'t> ValueField<'t> {
             fill_at,
             egui::Shape::rect_filled(rect, radius, crate::sketch::field_fill(ui)),
         );
-        caret_by_x(ui, &mut output);
+        if self.singleline {
+            caret_by_x(ui, &mut output);
+        }
         select_all_on_focus(ui, &mut output);
         ui.painter().rect_stroke(
             rect,
