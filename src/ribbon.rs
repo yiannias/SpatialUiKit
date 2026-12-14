@@ -233,6 +233,21 @@ pub trait RibbonHost {
     /// The sliding ribbon calls this with true just before it draws a button
     /// with a fly-out, and with false after, so a host can paint its own cue.
     fn set_has_flyout(&self, _has_flyout: bool) {}
+
+    /// While true, a pod that appears in the fallback row
+    /// (`ribbon_panel_modules_styled`) starts at its natural width with
+    /// no spring and no content crossfade, and morphs are ignored.
+    /// The host returns true while its window width is changing, so a
+    /// fold or unfold caused by the width itself presents the pod at
+    /// full width on the frame it appears, instead of growing from 0
+    /// (the default seeding) or reshaping from a morph source. A pod
+    /// that appears for any other reason (selection, tool) while the
+    /// host returns false keeps the animated entrance and morphs.
+    /// Added 2026-12-14 (F9): the default false keeps every existing
+    /// host's behaviour exactly as before.
+    fn appear_at_natural_width(&self) -> bool {
+        false
+    }
 }
 
 mod sliding;
@@ -1915,6 +1930,10 @@ pub fn ribbon_panel_modules_styled<A: Clone>(
     let mut anim: RibbonRowAnim = ctx.data(|d| d.get_temp(anim_key)).unwrap_or_default();
     let present: std::collections::HashSet<&'static str> = placed.iter().map(|p| p.label).collect();
 
+    // F9: while the host says the width is changing, appearing pods
+    // start at natural width and morphs are ignored (see
+    // `RibbonHost::appear_at_natural_width`).
+    let appear_natural = host.appear_at_natural_width();
     for (p, (tx, tw)) in placed.iter().zip(targets.iter()) {
         // Only steal a morph source that is *not* also present this frame --
         // 2026-09-25 crash (Chris): when the host app's FILL tool pod appeared while
@@ -1926,23 +1945,36 @@ pub fn ribbon_panel_modules_styled<A: Clone>(
         // which is what turned a bookkeeping slip into a panic. `present` is
         // computed once, above, before this loop, precisely so this check
         // doesn't care about iteration order between the two.
-        let morph_source = morphs
-            .iter()
-            .find(|(new_label, old_label)| *new_label == p.label && !present.contains(old_label))
-            .and_then(|(_, old_label)| anim.pods.remove(old_label));
+        let morph_source = if appear_natural {
+            None
+        } else {
+            morphs
+                .iter()
+                .find(|(new_label, old_label)| {
+                    *new_label == p.label && !present.contains(old_label)
+                })
+                .and_then(|(_, old_label)| anim.pods.remove(old_label))
+        };
+        // A pod appearing at natural width also starts past its
+        // content crossfade, so nothing about its entrance animates.
+        let content_started = if appear_natural {
+            now - POD_CONTENT_CROSSFADE_SECS
+        } else {
+            now
+        };
         anim.pods.entry(p.label).or_insert_with(|| {
             if let Some(seed) = morph_source {
                 PodAnim {
                     x: seed.x,
                     w: seed.w,
-                    content_started: now,
+                    content_started,
                     style: PodStyle::default(),
                 }
             } else {
                 PodAnim {
                     x: crate::motion::SpringTween::new(*tx),
-                    w: crate::motion::SpringTween::new(0.0),
-                    content_started: now,
+                    w: crate::motion::SpringTween::new(if appear_natural { *tw } else { 0.0 }),
+                    content_started,
                     style: PodStyle::default(),
                 }
             }
@@ -3120,6 +3152,108 @@ mod tests {
         assert!(
             !anim.pods.contains_key("CREATE"),
             "old pod's anim state should be consumed by the morph, not left behind separately"
+        );
+    }
+
+    /// F9: a host that reports `appear_at_natural_width` (its window
+    /// width is changing) gets appearing pods at full width on their
+    /// first frame, with no spring or crossfade, and morphs ignored.
+    struct AppearNaturalHost;
+
+    impl RibbonHost for AppearNaturalHost {
+        fn icon_button(
+            &self,
+            ui: &mut egui::Ui,
+            key: &str,
+            label: &str,
+            selected: bool,
+            enabled: bool,
+            disabled_hint: &str,
+        ) -> egui::Response {
+            <TestHost as RibbonHost>::icon_button(
+                &TestHost,
+                ui,
+                key,
+                label,
+                selected,
+                enabled,
+                disabled_hint,
+            )
+        }
+
+        fn appear_at_natural_width(&self) -> bool {
+            true
+        }
+    }
+
+    fn run_row_with_host<H: RibbonHost>(
+        ctx: &egui::Context,
+        t: f64,
+        row_id: egui::Id,
+        labels: &[&'static str],
+        morphs: &[(&'static str, &'static str)],
+        host: &H,
+    ) {
+        ctx.begin_pass(egui::RawInput {
+            time: Some(t),
+            ..Default::default()
+        });
+        egui::Area::new(egui::Id::unique("pod_test_area"))
+            .fixed_pos(egui::pos2(0.0, 0.0))
+            .show(ctx, |ui| {
+                let modules: Vec<RibbonModule<i32>> = labels
+                    .iter()
+                    .map(|&label| {
+                        RibbonModule::Buttons(RibbonGroup {
+                            label,
+                            buttons: vec![test_button()],
+                        })
+                    })
+                    .collect();
+                ribbon_panel_modules(ui, row_id, modules, morphs, host);
+            });
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn appearing_pod_starts_at_natural_width_when_host_asks() {
+        let ctx = egui::Context::default();
+        let row_id = egui::Id::unique("test_row_appear_natural");
+        run_row_with_host(&ctx, 0.0, row_id, &["FILE"], &[], &AppearNaturalHost);
+        let anim = anim_snapshot(&ctx, row_id);
+        let pod = anim.pods.get("FILE").unwrap();
+        let w = pod.w.value(0.0);
+        assert!(
+            w > 10.0 && (w - pod.w.target()).abs() < 1e-4,
+            "appearing pod should start at its natural width {target}, not grow from 0 (got {w})",
+            target = pod.w.target()
+        );
+    }
+
+    #[test]
+    fn morph_is_ignored_when_host_asks_for_natural_appearances() {
+        let ctx = egui::Context::default();
+        let row_id = egui::Id::unique("test_row_appear_natural_morph");
+        run_row(&ctx, 0.0, row_id, &["CREATE"]);
+        run_row(&ctx, 2.0, row_id, &["CREATE"]);
+
+        run_row_with_host(
+            &ctx,
+            2.01,
+            row_id,
+            &["LINE_TOOL"],
+            &[("LINE_TOOL", "CREATE")],
+            &AppearNaturalHost,
+        );
+        let anim = anim_snapshot(&ctx, row_id);
+        let pod = anim.pods.get("LINE_TOOL").unwrap();
+        assert!(
+            (pod.w.value(2.01) - pod.w.target()).abs() < 1e-4,
+            "with morphs ignored the new pod starts at natural width, not at the morph source's"
+        );
+        assert!(
+            anim.pods.contains_key("CREATE"),
+            "the morph source must not be consumed while morphs are ignored (it leaves separately)"
         );
     }
 

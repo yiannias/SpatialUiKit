@@ -160,9 +160,20 @@ impl Row<'_> {
                 .max_rect(rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        // Clipped to the column's width (a cell may grow downward).
+        // Clipped to the column's width (a cell may grow downward),
+        // widened by the widest focus ring reach on the left, right,
+        // and top so a focused control filling its cell shows its
+        // whole ring instead of having the ring's corners cut at the
+        // column edges (F10). The widest kit ring reaches 2.5 points
+        // past its control (the switch: expand 2.0 plus half its
+        // 1-point stroke); the dropdown's reaches 1.5. Widening the
+        // clip does not change unfocused pictures: cell text is truncated by
+        // layout to the cell width, so nothing paints into the extra
+        // band except rings and other shapes that overflow by design.
+        const RING_REACH: f32 = 2.5;
         child.set_clip_rect(
-            rect.with_max_y(f32::INFINITY)
+            rect.expand2(Vec2::new(RING_REACH, RING_REACH))
+                .with_max_y(f32::INFINITY)
                 .intersect(self.ui.clip_rect()),
         );
         child.style_mut().wrap_mode = Some(TextWrapMode::Truncate);

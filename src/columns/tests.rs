@@ -99,6 +99,112 @@ fn rows_stack_without_overlapping() {
     }
 }
 
+/// F10: a focused dropdown filling a middle cell paints its focus
+/// ring outside the control's own rect (control.expand(1.0) plus the
+/// stroke), so the cell clip must not cut the ring at the column
+/// edges. The ring shape is found by the theme's selection stroke;
+/// its painted band (rect expanded by half the stroke) must lie
+/// inside the clip it was painted with. Long label text in the same
+/// layout must still end at the cell's edge (layout truncation).
+#[test]
+fn a_focused_dropdowns_ring_is_not_cut_by_its_cell() {
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(1.0);
+    let focus_stroke = egui::Visuals::default().selection.stroke;
+    let cols = Columns::new(&[Column::Units(6.0), Column::Units(18.0), Column::Units(6.0)]);
+    let captured_id = std::cell::Cell::new(egui::Id::NULL);
+    let control_rect = std::cell::Cell::new(Rect::NOTHING);
+    let cell3_rect = std::cell::Cell::new(Rect::NOTHING);
+    let draw = |ui: &mut egui::Ui,
+                id: &std::cell::Cell<egui::Id>,
+                rect: &std::cell::Cell<Rect>,
+                cell3: &std::cell::Cell<Rect>| {
+        ui.add_space(10.0);
+        cols.row(ui, |row| {
+            row.cell(|ui| {
+                ui.label("Your mouse");
+            });
+            row.cell(|ui| {
+                let out = crate::dropdown::Dropdown::new("ring_test")
+                    .options(["Unrecognized mouse, 5 buttons", "Other"])
+                    .selected(Some(0))
+                    .show(ui);
+                id.set(out.response.id);
+                rect.set(out.response.rect);
+            });
+            let third = row.cell(|ui| {
+                ui.label("picked manually, and a trailing tail that must still be cut");
+            });
+            cell3.set(third.response.rect);
+        });
+    };
+    let mut out = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0))),
+            ..Default::default()
+        },
+        |ui| draw(ui, &captured_id, &control_rect, &cell3_rect),
+    );
+    out.textures_delta.clear();
+    ctx.memory_mut(|m| m.request_focus(captured_id.get()));
+    let mut out = ctx.run_ui(
+        RawInput {
+            time: Some(0.1),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0))),
+            ..Default::default()
+        },
+        |ui| draw(ui, &captured_id, &control_rect, &cell3_rect),
+    );
+    out.textures_delta.clear();
+    let mut ring: Option<(Rect, Rect)> = None;
+    let mut long_text_right: Option<f32> = None;
+    fn walk(
+        clip: Rect,
+        shape: &egui::Shape,
+        focus: egui::Stroke,
+        ring: &mut Option<(Rect, Rect)>,
+        long_text_right: &mut Option<f32>,
+    ) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for s in shapes {
+                    walk(clip, s, focus, ring, long_text_right);
+                }
+            }
+            egui::Shape::Rect(r) if r.stroke == focus => {
+                *ring = Some((r.rect, clip));
+            }
+            egui::Shape::Text(t) if t.galley.text().contains("trailing tail") => {
+                let right = t.galley.rect.right() + t.pos.x;
+                *long_text_right = Some(right);
+            }
+            _ => {}
+        }
+    }
+    for clipped in &out.shapes {
+        walk(
+            clipped.clip_rect,
+            &clipped.shape,
+            focus_stroke,
+            &mut ring,
+            &mut long_text_right,
+        );
+    }
+    let (ring_rect, clip) = ring.expect("the focused dropdown's ring is painted");
+    let control = control_rect.get();
+    assert!(
+        clip.contains_rect(ring_rect.expand(0.5)),
+        "focus ring {ring_rect:?} (puffed by half its stroke) must lie inside its clip {clip:?}; control {control:?}"
+    );
+    if let Some(right) = long_text_right {
+        assert!(
+            right <= cell3_rect.get().right() + 0.5,
+            "long text still ends at its own cell's edge (right edge {right} vs cell right {})",
+            cell3_rect.get().right()
+        );
+    }
+}
+
 #[test]
 fn fixed_widths_follow_the_text_height_and_fill_takes_the_rest() {
     let ctx = egui::Context::default();
