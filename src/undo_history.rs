@@ -153,6 +153,25 @@ impl<T> UndoHistory<T> {
         }
     }
 
+    /// Drops every held snapshot matching `drop_it`: from the past and the
+    /// future, and from the open edit, which a matching snapshot drops
+    /// outright instead of flushing into the past later. A non-matching open
+    /// edit is left held, untouched. Survivors keep their order.
+    ///
+    /// For a deleted style in a per-style history (Fill's
+    /// `(style name, fields)` steps), whose steps would otherwise bring its
+    /// edits back under a name that no longer exists:
+    /// [`UndoHistory::retarget`] can rewrite an entry but never remove one,
+    /// and a whole-map history (Units, Table) needs no removal at all, as
+    /// `retarget` can purge the style inside each snapshot there.
+    pub fn drop_matching(&mut self, mut drop_it: impl FnMut(&T) -> bool) {
+        self.past.retain(|snapshot| !drop_it(snapshot));
+        self.future.retain(|snapshot| !drop_it(snapshot));
+        if self.open.as_ref().is_some_and(|open| drop_it(open)) {
+            self.open = None;
+        }
+    }
+
     /// Forgets every step, open edit included, keeping this history's depth.
     /// For Apply or Discard ending the edits these steps belonged to.
     pub fn clear(&mut self) {
@@ -350,6 +369,60 @@ mod tests {
         let mut empty: UndoHistory<String> = UndoHistory::default();
         empty.clear_redo();
         assert!(!empty.can_undo() && !empty.can_redo());
+    }
+
+    #[test]
+    fn drop_matching_forgets_matching_steps_in_both_directions_and_keeps_the_open_edit() {
+        let mut history: UndoHistory<String> = UndoHistory::default();
+        history.push_past("a".to_owned());
+        history.push_past("b".to_owned());
+        history.record("o".to_owned(), &"p".to_owned(), true);
+        history.push_future("z".to_owned());
+        history.drop_matching(|snapshot| snapshot == "a" || snapshot == "z");
+        assert_eq!(history.pop_redo(OpenEdit::Keep), None, "z was dropped");
+        assert_eq!(history.pop_undo(OpenEdit::Keep), Some("b".to_owned()));
+        assert_eq!(history.pop_undo(OpenEdit::Keep), None, "a was dropped");
+        assert_eq!(
+            history.pop_undo(OpenEdit::Flush),
+            Some("o".to_owned()),
+            "a non-matching open edit is untouched"
+        );
+    }
+
+    #[test]
+    fn drop_matching_drops_a_matching_open_edit_and_keeps_survivor_order() {
+        let mut history: UndoHistory<String> = UndoHistory::default();
+        history.push_past("gone".to_owned());
+        history.push_past("keep1".to_owned());
+        history.push_past("gone".to_owned());
+        history.push_past("keep2".to_owned());
+        history.record("gone".to_owned(), &"other".to_owned(), true);
+        history.push_future("keep3".to_owned());
+        history.push_future("gone".to_owned());
+        history.push_future("keep4".to_owned());
+        history.drop_matching(|snapshot| snapshot == "gone");
+        assert_eq!(
+            history.pop_redo(OpenEdit::Keep),
+            Some("keep4".to_owned()),
+            "redo survivors keep their order"
+        );
+        assert_eq!(history.pop_redo(OpenEdit::Keep), Some("keep3".to_owned()));
+        assert_eq!(
+            history.pop_redo(OpenEdit::Keep),
+            None,
+            "gone redo is dropped"
+        );
+        assert_eq!(
+            history.pop_undo(OpenEdit::Keep),
+            Some("keep2".to_owned()),
+            "undo survivors keep their order"
+        );
+        assert_eq!(history.pop_undo(OpenEdit::Flush), Some("keep1".to_owned()));
+        assert_eq!(
+            history.pop_undo(OpenEdit::Flush),
+            None,
+            "the matching open edit was dropped, not flushed"
+        );
     }
 
     #[test]
