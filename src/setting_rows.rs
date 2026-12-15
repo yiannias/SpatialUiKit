@@ -13,6 +13,18 @@
 //! The look is the manager's; [`crate::property_rows`] keeps the Properties
 //! panel's. They share the mark rules ([`PropertyMark`]) and the label cut.
 //!
+//! A row whose control is a plain switch, number field, or dropdown does not
+//! need its own wrapper closure: [`SettingRow::switch`], [`SettingRow::number`],
+//! and [`SettingRow::choice`] draw the row and the control together. Each
+//! returns the row output with the new value (when the control committed a
+//! change), the control's own response, and the reset flag exactly as drawn,
+//! and the caller chooses what a reset means for it: stage a reset action,
+//! put the standard value back, or ignore the mark it never set. The response
+//! rides along so a caller can hang its own hover hint on the control, as the
+//! Units window does on its dropdowns. The kit itself never writes the
+//! caller's value: every field method takes its value by copy or by reference
+//! and reports.
+//!
 //! [`FoldingGroup`]: crate::folding_group::FoldingGroup
 //! [`GroupRows::row`]: crate::folding_group::GroupRows::row
 
@@ -301,6 +313,94 @@ impl<'a> SettingRow<'a> {
             row,
             control,
         }
+    }
+
+    /// This row with the on/off switch in the control column, named by the
+    /// row's own label. `inner.0` is the flipped value when the switch was
+    /// flipped this frame, `None` otherwise, and `inner.1` is the switch's
+    /// own response; `reset` is the changed mark's click, for the caller to
+    /// act on as its window does today. This is the Text and Point windows'
+    /// switch row, and the control half of the Units window's.
+    pub fn switch(
+        self,
+        ui: &mut Ui,
+        columns: &SettingColumns,
+        value: bool,
+    ) -> SettingRowOutput<(Option<bool>, egui::Response)> {
+        let label = self.label;
+        self.show(ui, columns, |ui| {
+            let mut next = value;
+            let response = crate::off_on_switch::switch(ui, &mut next, label);
+            let changed = response.changed();
+            (changed.then_some(next), response)
+        })
+    }
+
+    /// This row with one number field in the control column, at the column's
+    /// shared number width. `inner.0` is the value when the field committed
+    /// one this frame (Enter, Tab, or a click away), `None` otherwise, and
+    /// `inner.1` is the field's own response. The caller passes the field's
+    /// stable `id` and says whether the value follows another setting
+    /// (`followed`, drawn gray), as the Text window's number row does;
+    /// neither is defaulted here, because the windows that share this field
+    /// differ on both. `reset` is the changed mark's click, for the caller to
+    /// act on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn number(
+        self,
+        ui: &mut Ui,
+        columns: &SettingColumns,
+        id: egui::Id,
+        value: f64,
+        range: std::ops::RangeInclusive<f64>,
+        decimals: usize,
+        followed: bool,
+    ) -> SettingRowOutput<(Option<f64>, egui::Response)> {
+        self.show(ui, columns, |ui| {
+            let mut next = value;
+            let response = crate::value_field::NumberField::new(&mut next, range)
+                .id(id)
+                .decimals(decimals)
+                .width(columns.number_width())
+                .followed(followed)
+                .show(ui);
+            let changed = response.changed();
+            (changed.then_some(next), response)
+        })
+    }
+
+    /// This row with a dropdown over `items` filling the control column.
+    /// `inner.0` is the picked item when one was picked this frame, `None`
+    /// otherwise, and `inner.1` is the dropdown's own response, for a caller
+    /// to hang a hover hint on the closed control as the Units window does on
+    /// its choice rows; `current` is shown selected and each item is named by
+    /// `label`. This is the Units window's choice control, with the row
+    /// around it. `reset` is the changed mark's click, for the caller to act
+    /// on. The caller passes the dropdown's id salt explicitly, as it stands
+    /// today.
+    pub fn choice<T: Clone + PartialEq>(
+        self,
+        ui: &mut Ui,
+        columns: &SettingColumns,
+        id: impl std::hash::Hash + std::fmt::Debug,
+        current: &T,
+        items: &[T],
+        label: impl Fn(&T) -> String,
+    ) -> SettingRowOutput<(Option<T>, egui::Response)> {
+        self.show(ui, columns, |ui| {
+            let mut dropdown = crate::dropdown::Dropdown::new(id)
+                .width(ui.available_width())
+                .selected_text(label(current))
+                .selected(items.iter().position(|item| item == current));
+            for item in items {
+                dropdown = dropdown.option(crate::dropdown::DropdownOption::new(label(item)));
+            }
+            let picked = dropdown.show(ui);
+            (
+                picked.chosen.map(|index| items[index].clone()),
+                picked.response,
+            )
+        })
     }
 }
 

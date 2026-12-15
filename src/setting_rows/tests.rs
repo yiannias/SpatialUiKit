@@ -667,6 +667,421 @@ fn label_ink(out: &egui::FullOutput, text: &str) -> egui::Color32 {
     found.unwrap_or_else(|| panic!("no text {text:?}"))
 }
 
+fn key(key: egui::Key, pressed: bool) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// The switch field method: a click on the switch reports the flipped value,
+/// a click on the changed dot reports the reset, and the caller's own value
+/// is touched by neither (the caller chooses what a reset means).
+#[test]
+fn switch_field_returns_the_flipped_value_and_the_reset_flag() {
+    let ctx = ctx_at(100);
+    let value = std::cell::Cell::new(false);
+    let flipped = std::cell::Cell::new(None);
+    let reset_seen = std::cell::Cell::new(false);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Printable")
+            .mark(PropertyMark::Set {
+                reset_to: Some("Off"),
+            })
+            .switch(ui, &cols, value.get());
+        control_at.set(out.control);
+        if out.inner.0.is_some() {
+            flipped.set(out.inner.0);
+        }
+        reset_seen.set(reset_seen.get() | out.reset);
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let control = control_at.get();
+    assert!(control.is_finite() && control.width() > 0.0, "{control:?}");
+    assert_eq!(flipped.get(), None, "resting reports no new value");
+
+    // The switch sits at the control column's left edge.
+    let at = Pos2::new(control.left() + 4.0, control.center().y);
+    frame(
+        &ctx,
+        next(&ctx),
+        400.0,
+        vec![Event::PointerMoved(at)],
+        &mut body,
+    );
+    frame(&ctx, next(&ctx), 400.0, vec![press(at, true)], &mut body);
+    frame(&ctx, next(&ctx), 400.0, vec![press(at, false)], &mut body);
+    assert_eq!(flipped.get(), Some(true), "the click flipped the switch");
+    assert!(!reset_seen.get(), "the switch click is not a reset");
+
+    let dot = Pos2::new(control.left() - 8.0, TOP + 15.0);
+    frame(
+        &ctx,
+        next(&ctx),
+        400.0,
+        vec![Event::PointerMoved(dot)],
+        &mut body,
+    );
+    frame(&ctx, next(&ctx), 400.0, vec![press(dot, true)], &mut body);
+    frame(&ctx, next(&ctx), 400.0, vec![press(dot, false)], &mut body);
+    assert!(reset_seen.get(), "the click on the mark reports a reset");
+    assert_eq!(
+        value.get(),
+        false,
+        "the kit neither mutates the caller's value nor resets it itself"
+    );
+}
+
+/// The number field method: typing and Enter report the committed value once,
+/// as the Text window's number row does, and the caller's value is untouched.
+#[test]
+fn number_field_commits_on_enter_and_leaves_the_caller_value_alone() {
+    let ctx = ctx_at(100);
+    let value = std::cell::Cell::new(1.0);
+    let committed = std::cell::Cell::new(None);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Left size").number(
+            ui,
+            &cols,
+            Id::unique("field_number_test"),
+            value.get(),
+            0.0..=10.0,
+            1,
+            true,
+        );
+        control_at.set(out.control);
+        if out.inner.0.is_some() {
+            committed.set(out.inner.0);
+        }
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let control = control_at.get();
+    assert_eq!(committed.get(), None, "resting commits nothing");
+
+    // Into the field (a click selects its whole value), then type over it.
+    let at = Pos2::new(control.left() + 10.0, control.center().y);
+    frame(
+        &ctx,
+        next(&ctx),
+        400.0,
+        vec![Event::PointerMoved(at)],
+        &mut body,
+    );
+    frame(&ctx, next(&ctx), 400.0, vec![press(at, true)], &mut body);
+    frame(&ctx, next(&ctx), 400.0, vec![press(at, false)], &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    for ch in "2.5".chars() {
+        frame(
+            &ctx,
+            next(&ctx),
+            400.0,
+            vec![Event::Text(ch.to_string())],
+            &mut body,
+        );
+        frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    }
+    frame(
+        &ctx,
+        next(&ctx),
+        400.0,
+        vec![key(egui::Key::Enter, true)],
+        &mut body,
+    );
+    frame(
+        &ctx,
+        next(&ctx),
+        400.0,
+        vec![key(egui::Key::Enter, false)],
+        &mut body,
+    );
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    assert_eq!(committed.get(), Some(2.5), "Enter commits the typed number");
+    assert_eq!(value.get(), 1.0, "the caller's value was never written");
+}
+
+/// The choice field method: opening the dropdown and picking another item
+/// reports it, as the Units window's choice row does.
+#[test]
+fn choice_field_returns_the_picked_item() {
+    let ctx = ctx_at(100);
+    let items: [&str; 3] = ["Alpha", "Beta", "Gamma"];
+    let picked = std::cell::Cell::new(None);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Rounding").choice(
+            ui,
+            &cols,
+            "field_choice_test",
+            &"Alpha",
+            &items,
+            |s| (*s).to_owned(),
+        );
+        control_at.set(out.control);
+        if out.inner.0.is_some() {
+            picked.set(out.inner.0);
+        }
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let control = control_at.get();
+    assert_eq!(picked.get(), None, "resting picks nothing");
+
+    let face = Pos2::new(control.left() + 20.0, control.center().y);
+    frame(
+        &ctx,
+        next(&ctx),
+        400.0,
+        vec![Event::PointerMoved(face)],
+        &mut body,
+    );
+    frame(&ctx, next(&ctx), 400.0, vec![press(face, true)], &mut body);
+    frame(&ctx, next(&ctx), 400.0, vec![press(face, false)], &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    let opened = frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    let beta = texts(&opened)
+        .into_iter()
+        .find(|(t, _)| t == "Beta")
+        .map(|(_, p)| p)
+        .expect("the open dropdown paints its options");
+    frame(&ctx, next(&ctx), 400.0, vec![press(beta, true)], &mut body);
+    frame(&ctx, next(&ctx), 400.0, vec![press(beta, false)], &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    assert_eq!(picked.get(), Some("Beta"), "the pick is reported");
+}
+
+/// A press and release at `at`, in frames of their own.
+fn click_at(ctx: &egui::Context, at: Pos2, body: &mut dyn FnMut(&mut Ui)) {
+    frame(ctx, next(ctx), 400.0, vec![Event::PointerMoved(at)], body);
+    frame(ctx, next(ctx), 400.0, vec![press(at, true)], body);
+    frame(ctx, next(ctx), 400.0, vec![press(at, false)], body);
+}
+
+/// Typing `text` character by character, then Enter.
+fn type_and_enter(ctx: &egui::Context, text: &str, body: &mut dyn FnMut(&mut Ui)) {
+    for ch in text.chars() {
+        frame(
+            ctx,
+            next(ctx),
+            400.0,
+            vec![Event::Text(ch.to_string())],
+            body,
+        );
+        frame(ctx, next(ctx), 400.0, Vec::new(), body);
+    }
+    frame(
+        ctx,
+        next(ctx),
+        400.0,
+        vec![key(egui::Key::Enter, true)],
+        body,
+    );
+    frame(
+        ctx,
+        next(ctx),
+        400.0,
+        vec![key(egui::Key::Enter, false)],
+        body,
+    );
+    frame(ctx, next(ctx), 400.0, Vec::new(), body);
+}
+
+/// The switch method returns the switch's own response: its rect is the
+/// switch's, and clicking its centre is clicking the switch.
+#[test]
+fn switch_response_is_the_switchs_own_response() {
+    let ctx = ctx_at(100);
+    let flipped = std::cell::Cell::new(None);
+    let response_rect = std::cell::Cell::new(Rect::NOTHING);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Printable").switch(ui, &cols, false);
+        control_at.set(out.control);
+        response_rect.set(out.inner.1.rect);
+        if out.inner.0.is_some() {
+            flipped.set(out.inner.0);
+        }
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let (response, control) = (response_rect.get(), control_at.get());
+    assert!(
+        (response.left() - control.left()).abs() < 0.01 && response.width() > 0.0,
+        "the response starts at the control column's edge: {response:?} in {control:?}"
+    );
+    assert!(
+        control.contains_rect(response),
+        "the response lies in the control column: {response:?} in {control:?}"
+    );
+    click_at(&ctx, response.center(), &mut body);
+    assert_eq!(flipped.get(), Some(true), "its centre flips the switch");
+}
+
+/// The number method returns the field's own response: its rect spans the
+/// shared number width, and clicking its centre focuses the field.
+#[test]
+fn number_response_is_the_fields_own_response() {
+    let ctx = ctx_at(100);
+    let committed = std::cell::Cell::new(None);
+    let response_rect = std::cell::Cell::new(Rect::NOTHING);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Left size").number(
+            ui,
+            &cols,
+            Id::unique("response_number_test"),
+            1.0,
+            0.0..=10.0,
+            1,
+            false,
+        );
+        control_at.set(out.control);
+        response_rect.set(out.inner.1.rect);
+        if out.inner.0.is_some() {
+            committed.set(out.inner.0);
+        }
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let (response, control) = (response_rect.get(), control_at.get());
+    assert!(
+        (response.left() - control.left()).abs() < 0.01,
+        "the field starts at the control column's edge: {response:?} in {control:?}"
+    );
+    assert!(
+        (response.width() - 90.0).abs() < 0.6,
+        "the field is the shared 90 wide: {response:?}"
+    );
+    click_at(&ctx, response.center(), &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    type_and_enter(&ctx, "2.5", &mut body);
+    assert_eq!(committed.get(), Some(2.5), "its centre focuses the field");
+}
+
+/// The choice method returns the dropdown's own response, so a caller can
+/// hang a hover hint on the closed control (the Units window's tips), and
+/// clicking its centre opens the dropdown.
+#[test]
+fn choice_response_is_the_dropdowns_own_response() {
+    let ctx = ctx_at(100);
+    let items: [&str; 3] = ["Alpha", "Beta", "Gamma"];
+    let picked = std::cell::Cell::new(None);
+    let response_rect = std::cell::Cell::new(Rect::NOTHING);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Rounding").choice(
+            ui,
+            &cols,
+            "response_choice_test",
+            &"Alpha",
+            &items,
+            |s| (*s).to_owned(),
+        );
+        control_at.set(out.control);
+        response_rect.set(out.inner.1.rect);
+        if out.inner.0.is_some() {
+            picked.set(out.inner.0);
+        }
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let (response, control) = (response_rect.get(), control_at.get());
+    assert!(
+        (response.left() - control.left()).abs() < 0.01
+            && response.width() > control.width() - 20.0
+            && response.width() <= control.width() + 0.01,
+        "the response is the face filling the column: {response:?} in {control:?}"
+    );
+    click_at(&ctx, response.center(), &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    let opened = frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    let beta = texts(&opened)
+        .into_iter()
+        .find(|(t, _)| t == "Beta")
+        .map(|(_, p)| p)
+        .expect("the open dropdown paints its options");
+    click_at(&ctx, beta, &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    assert_eq!(picked.get(), Some("Beta"), "its centre opened the dropdown");
+}
+
+/// A disabled row's field method still returns the control's response, and
+/// the disabled control commits nothing.
+#[test]
+fn a_disabled_number_row_commits_nothing_but_returns_its_response() {
+    let ctx = ctx_at(100);
+    let committed = std::cell::Cell::new(None);
+    let reset_seen = std::cell::Cell::new(false);
+    let response_rect = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Left size")
+            .disabled("Turn on the tick line first.")
+            .number(
+                ui,
+                &cols,
+                Id::unique("disabled_number_test"),
+                1.0,
+                0.0..=10.0,
+                1,
+                false,
+            );
+        response_rect.set(out.inner.1.rect);
+        if out.inner.0.is_some() {
+            committed.set(out.inner.0);
+        }
+        reset_seen.set(reset_seen.get() | out.reset);
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let response = response_rect.get();
+    assert!(
+        response.width() > 0.0 && response.is_finite(),
+        "the disabled field still has its rect: {response:?}"
+    );
+    click_at(&ctx, response.center(), &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    type_and_enter(&ctx, "2.5", &mut body);
+    assert_eq!(committed.get(), None, "a disabled field commits nothing");
+    assert!(!reset_seen.get(), "a disabled row does not reset");
+}
+
+/// A row with a hint shows it over the label, and still returns the control's
+/// own response beside it.
+#[test]
+fn a_hinted_switch_row_shows_its_hint_and_returns_its_response() {
+    let ctx = ctx_at(100);
+    let response_rect = std::cell::Cell::new(Rect::NOTHING);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Printable")
+            .hint("Turns ticks on or off.")
+            .switch(ui, &cols, false);
+        control_at.set(out.control);
+        response_rect.set(out.inner.1.rect);
+    };
+    let on_label = Pos2::new(LEFT + 10.0, TOP + 15.0);
+    let hovered = settle(&ctx, 400.0, Some(on_label), &mut body);
+    assert!(
+        texts(&hovered)
+            .iter()
+            .any(|(t, _)| t == "Turns ticks on or off."),
+        "the hint is shown over the label: {:?}",
+        texts(&hovered)
+    );
+    let (response, control) = (response_rect.get(), control_at.get());
+    assert!(
+        control.contains_rect(response) && response.width() > 0.0,
+        "the switch's response came back beside the hint: {response:?} in {control:?}"
+    );
+}
+
 #[test]
 fn setting_labels_read_in_every_theme_enabled_and_disabled() {
     let mut failures = Vec::new();
