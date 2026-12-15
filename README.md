@@ -46,7 +46,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 
 | Module | Main parts | What it's for | SDB rule |
 |---|---|---|---|
-| `undo_history` | `UndoHistory<T>` (`record`, `undo`, `redo`, `pop_undo`, `pop_redo`, `push_past`, `push_future`, `flush_open`, `discard_open`, `retarget`, `clear`, `can_undo`, `can_redo`; `with_depth`, `unbounded`, default depth 100) | The one undo history for a window's own edits: finished steps, undone steps, and one open typing or drag run that closes as a single step. Pure state with no egui input reads: the window says whether the keyboard or pointer is still busy (`active`), and a field being typed in keeps Ctrl+Z for its own text. The snapshot type is the caller's (a staged map, a draft map, or one named style's fields). | None yet (SDB TASK-943 adoption per window) |
+| `undo_history` | `UndoHistory<T>` (`record`, `undo`, `redo`, `pop_undo`, `pop_redo`, each taking an `OpenEdit` (`Flush`, `Keep`, `Drop`): what a press does with an edit still being made, with no default, `push_past`, `push_future`, `flush_open`, `discard_open`, `retarget`, `clear`, `clear_redo`, `can_undo`, `can_redo`; `with_depth`, `unbounded`, default depth 100) | The one undo history for a window's own edits: finished steps, undone steps, and one open typing or drag run that closes as a single step. Pure state with no egui input reads: the window says whether the keyboard or pointer is still busy (`active`), and a field being typed in keeps Ctrl+Z for its own text. The snapshot type is the caller's (a staged map, a draft map, or one named style's fields). | None yet (SDB TASK-943 adoption per window) |
 
 ### Windows, Menus, and Chrome
 
