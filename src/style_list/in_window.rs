@@ -226,21 +226,44 @@ pub(super) fn rows(
                 }
                 let sample = samples.then(|| sample_area(rect, s));
                 let text_left = rect.left() + PAD * s;
-                let shown = truncate_middle(ui, row.name, &font, name_limit - text_left);
+                // An unsaved row's dot sits after its name, so the name leaves
+                // it room: short of the pill and of the "Current" word alike.
+                let dot_room = if row.unsaved {
+                    super::DOT_ROOM * s
+                } else {
+                    0.0
+                };
+                let shown = truncate_middle(ui, row.name, &font, name_limit - dot_room - text_left);
                 // The pill takes the right end of the name, which is cut
                 // shorter there; the rest of it stays where it was.
                 let pill_left = manager_window::pill_rect(rect, s, pill_w).left() - PAD * s;
-                let trimmed =
-                    show_pill && text_left + text_width(ui, &shown, &font, ink) > pill_left;
+                let name_w = text_width(ui, &shown, &font, ink);
+                let trimmed = show_pill && text_left + name_w > pill_left - dot_room;
                 let cut = shown != row.name || trimmed;
-                let response = if cut {
+                // The pill cuts the name paint_row shows, so the dot follows
+                // the name as painted, not the longer string above.
+                let painted_w = if show_pill {
+                    name_w.min((pill_left - dot_room - text_left).max(0.0))
+                } else {
+                    name_w
+                };
+                let dot_center = row.unsaved.then(|| {
+                    Pos2::new(text_left + painted_w + super::DOT_GAP * s, rect.center().y)
+                });
+                let over_dot = dot_center.is_some_and(|c| {
+                    ui.rect_contains_pointer(Rect::from_center_size(
+                        c,
+                        Vec2::splat(super::DOT_SLOT * s),
+                    ))
+                });
+                let response = if cut && !over_dot {
                     response.hover_hint(row.name)
                 } else {
                     response
                 };
                 let name = NameStyle {
                     italic: row.italic,
-                    right_limit: Some(if show_pill { pill_left } else { right }),
+                    right_limit: Some(if show_pill { pill_left } else { right } - dot_room),
                 };
                 manager_window::paint_row(
                     ui,
@@ -254,6 +277,9 @@ pub(super) fn rows(
                     name,
                     |_, _| {},
                 );
+                if let Some(center) = dot_center {
+                    super::paint_unsaved_dot(ui, index, center, super::DOT_SLOT * s);
+                }
                 if let (Some(area), Some(paint)) = (sample, &row.thumbnail) {
                     paint(&clipped(ui, area), area);
                 }
@@ -418,15 +444,35 @@ pub(super) fn tiles(
                             }
                         }
                     }
-                    let shown = truncate_middle(ui, row.name, &name_font, cell_w - 4.0 * s);
-                    ui.painter().text(
+                    let dot_room = if row.unsaved {
+                        super::DOT_ROOM * s
+                    } else {
+                        0.0
+                    };
+                    let shown =
+                        truncate_middle(ui, row.name, &name_font, cell_w - 4.0 * s - dot_room);
+                    let name_w = text_width(ui, &shown, &name_font, ui.visuals().text_color());
+                    let painted = ui.painter().text(
                         Pos2::new(cell.center().x, name_top),
                         Align2::CENTER_TOP,
                         shown,
                         name_font.clone(),
                         manager_window::muted_ink(ui),
                     );
-                    let response = response.hover_hint(row.name);
+                    let mut over_dot = false;
+                    if row.unsaved {
+                        let center = Pos2::new(
+                            cell.center().x + name_w / 2.0 + super::DOT_GAP * s,
+                            painted.center().y,
+                        );
+                        over_dot = super::paint_unsaved_dot(ui, index, center, super::DOT_SLOT * s)
+                            .hovered();
+                    }
+                    let response = if over_dot {
+                        response
+                    } else {
+                        response.hover_hint(row.name)
+                    };
                     if response.clicked() {
                         out.clicked = Some(index);
                     }

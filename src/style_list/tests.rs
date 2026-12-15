@@ -251,6 +251,7 @@ struct Fixture {
     events: Vec<ListEvent>,
     locked: Option<&'static str>,
     marked: Option<&'static str>,
+    unsaved: Option<&'static str>,
 }
 
 impl Fixture {
@@ -262,6 +263,7 @@ impl Fixture {
             events: Vec::new(),
             locked: None,
             marked: None,
+            unsaved: None,
         }
     }
 
@@ -277,6 +279,9 @@ impl Fixture {
                 }
                 if self.marked == Some(n.as_str()) {
                     row = row.marker("*");
+                }
+                if self.unsaved == Some(n.as_str()) {
+                    row = row.unsaved(true);
                 }
                 row
             })
@@ -628,6 +633,238 @@ fn a_marker_shows_after_the_name_but_never_in_the_name() {
     assert!(painted_text(&out).iter().any(|t| t == "Beta *"));
     double_click(&mut h, &mut f, row_pos(1));
     assert_eq!(edit_of(&h).map(|e| e.original), Some("Beta".to_owned()));
+}
+
+/// Every filled circle in `output` as `(center, radius, fill)`.
+fn circles(output: &egui::FullOutput) -> Vec<(Pos2, f32, Color32)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(Pos2, f32, Color32)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Circle(c) => out.push((c.center, c.radius, c.fill)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
+/// The reference changed dot painted at `at` in the same frame, as
+/// `(radius, fill)`: the dot SDB already paints for a changed field.
+fn reference_dot(output: &egui::FullOutput, at: Pos2) -> (f32, Color32) {
+    circles(output)
+        .into_iter()
+        .find(|(c, _, _)| *c == at)
+        .map(|(_, r, fill)| (r, fill))
+        .expect("the reference changed dot")
+}
+
+#[test]
+fn an_unsaved_row_gets_the_changed_dot_after_its_name_and_no_other_row_does() {
+    let at = Pos2::new(850.0, 650.0);
+    let mut h = Harness::new();
+    let mut f = Fixture::new();
+    f.unsaved = Some("Beta");
+    let show = |ui: &mut egui::Ui, f: &mut Fixture| {
+        f.show(ui);
+        crate::settings::paint_changed_dot(ui, at);
+    };
+    h.settle(2, &mut |ui| show(ui, &mut f));
+    let out = h.frame(Vec::new(), &mut |ui| show(ui, &mut f));
+    // The reference dot is the kit changed mark at rest.
+    let (radius, fill) = reference_dot(&out, at);
+    let dots: Vec<_> = circles(&out)
+        .into_iter()
+        .filter(|(c, _, _)| *c != at)
+        .collect();
+    assert_eq!(dots.len(), 1, "only the unsaved row gets a dot: {dots:?}");
+    let (center, dot_radius, dot_fill) = dots[0];
+    assert_eq!(
+        (dot_radius, dot_fill),
+        (radius, fill),
+        "the shared dot matches the changed dot exactly"
+    );
+    assert!(
+        (center.y - row_pos(1).y).abs() < 2.0,
+        "the dot sits on Beta's row: {center:?}"
+    );
+    assert!(
+        center.x > 50.0 && center.x < 150.0,
+        "the dot sits after the name, not at the row's end: {center:?}"
+    );
+
+    // Additive: a host that never asks for the dot sees exactly today's list.
+    let mut h = Harness::new();
+    let mut f = Fixture::new();
+    h.settle(2, &mut |ui| show(ui, &mut f));
+    let out = h.frame(Vec::new(), &mut |ui| show(ui, &mut f));
+    let dots: Vec<_> = circles(&out)
+        .into_iter()
+        .filter(|(c, _, _)| *c != at)
+        .collect();
+    assert!(dots.is_empty(), "no dot without unsaved(true): {dots:?}");
+    assert!(painted_text(&out).iter().any(|t| t == "Beta"));
+}
+
+#[test]
+fn an_unsaved_dot_shows_its_hint_on_hover() {
+    let mut h = Harness::new();
+    let mut f = Fixture::new();
+    f.unsaved = Some("Beta");
+    h.settle(2, &mut |ui| f.show(ui));
+    let out = h.frame(Vec::new(), &mut |ui| f.show(ui));
+    let center = circles(&out)[0].0;
+    h.frame(vec![Event::PointerMoved(center)], &mut |ui| f.show(ui));
+    h.advance(2.0);
+    let mut seen = false;
+    for _ in 0..6 {
+        let out = h.frame(Vec::new(), &mut |ui| f.show(ui));
+        seen |= painted_text(&out).iter().any(|t| t == UNSAVED_HINT);
+        h.advance(0.2);
+    }
+    assert!(seen, "hovering the dot shows {UNSAVED_HINT:?}");
+    assert!(crate::tooltips::enabled(&h.ctx), "hints stay on by default");
+}
+
+/// Every text painted while the pointer rests at `at` long enough for a
+/// hint to show.
+fn hint_texts_at(h: &mut Harness, at: Pos2, show: &mut dyn FnMut(&mut egui::Ui)) -> Vec<String> {
+    h.frame(vec![Event::PointerMoved(at)], show);
+    h.advance(2.0);
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..6 {
+        let out = h.frame(Vec::new(), show);
+        for t in painted_text(&out) {
+            if !seen.contains(&t) {
+                seen.push(t);
+            }
+        }
+        h.advance(0.2);
+    }
+    seen
+}
+
+/// A name long enough to be cut off in either list path.
+const CUT_OFF: &str = "AVeryLongStyleNameThatIsCutOffInThisList";
+
+/// The unsaved dot's centre, and a check that the name next to it is cut off.
+fn cut_off_dot(h: &mut Harness, show: &mut dyn FnMut(&mut egui::Ui)) -> Pos2 {
+    h.settle(2, show);
+    let out = h.frame(Vec::new(), show);
+    let texts = painted_text(&out);
+    assert!(
+        texts.iter().any(|t| t.contains('…')) && !texts.iter().any(|t| t == CUT_OFF),
+        "the name is cut off at rest: {texts:?}"
+    );
+    circles(&out)
+        .first()
+        .map(|(center, _, _)| *center)
+        .expect("the unsaved row's dot")
+}
+
+#[test]
+fn a_cut_off_unsaved_rows_dot_hides_its_name_hint_in_the_plain_list() {
+    let mut h = Harness::new();
+    let mut f = Fixture::new();
+    f.names = vec![CUT_OFF.to_owned()];
+    f.unsaved = Some(CUT_OFF);
+    let mut show = |ui: &mut egui::Ui| f.show(ui);
+    let dot = cut_off_dot(&mut h, &mut show);
+
+    // Off the dot first, so the name's hint is the open one: egui keeps an
+    // open tooltip until its widget stands down, which is exactly what the
+    // guard is for when the pointer travels from the name onto the dot.
+    let off_dot = hint_texts_at(&mut h, Pos2::new(70.0, dot.y), &mut show);
+    assert!(
+        off_dot.iter().any(|t| t == CUT_OFF),
+        "off the dot the name's own hint shows: {off_dot:?}"
+    );
+    assert!(
+        !off_dot.iter().any(|t| t == UNSAVED_HINT),
+        "off the dot no dot hint shows: {off_dot:?}"
+    );
+
+    let on_dot = hint_texts_at(&mut h, dot, &mut show);
+    assert!(
+        on_dot.iter().any(|t| t == UNSAVED_HINT),
+        "on the dot its hint takes over: {on_dot:?}"
+    );
+    assert!(
+        !on_dot.iter().any(|t| t == CUT_OFF),
+        "on the dot the name's hint stands down: {on_dot:?}"
+    );
+}
+
+#[test]
+fn a_cut_off_unsaved_rows_dot_hides_its_name_hint_with_wide_samples() {
+    let mut h = Harness::new();
+    let mut show = |ui: &mut egui::Ui| {
+        let sk = SketchFrame::fit(ui.max_rect(), Vec2::new(900.0, 700.0));
+        let frame = Rect::from_min_size(Pos2::new(20.0, 40.0), Vec2::new(360.0, 400.0));
+        let validate = |_: &str, _: &str| Ok(());
+        let rows = vec![ListRow::style(CUT_OFF).unsaved(true)];
+        let mut mode = StyleListMode::List;
+        StyleList::new("wide_unsaved_dot_test", &validate)
+            .wide_samples()
+            .show(ui, &sk, frame, rows, None, &mut mode);
+    };
+    let dot = cut_off_dot(&mut h, &mut show);
+
+    // Off the dot first, so the name's hint is the open one: egui keeps an
+    // open tooltip until its widget stands down, which is exactly what the
+    // guard is for when the pointer travels from the name onto the dot.
+    let off_dot = hint_texts_at(&mut h, Pos2::new(48.0, dot.y), &mut show);
+    assert!(
+        off_dot.iter().any(|t| t == CUT_OFF),
+        "off the dot the name's own hint shows: {off_dot:?}"
+    );
+    assert!(
+        !off_dot.iter().any(|t| t == UNSAVED_HINT),
+        "off the dot no dot hint shows: {off_dot:?}"
+    );
+
+    let on_dot = hint_texts_at(&mut h, dot, &mut show);
+    assert!(
+        on_dot.iter().any(|t| t == UNSAVED_HINT),
+        "on the dot its hint takes over: {on_dot:?}"
+    );
+    assert!(
+        !on_dot.iter().any(|t| t == CUT_OFF),
+        "on the dot the name's hint stands down: {on_dot:?}"
+    );
+}
+
+#[test]
+fn an_unsaved_tile_gets_the_dot_after_its_name() {
+    let at = Pos2::new(850.0, 650.0);
+    let mut h = Harness::new();
+    let mut f = Fixture::new();
+    f.mode = StyleListMode::Thumbnails;
+    f.unsaved = Some("Beta");
+    let show = |ui: &mut egui::Ui, f: &mut Fixture| {
+        f.show(ui);
+        crate::settings::paint_changed_dot(ui, at);
+    };
+    h.settle(3, &mut |ui| show(ui, &mut f));
+    let out = h.frame(Vec::new(), &mut |ui| show(ui, &mut f));
+    let (radius, fill) = reference_dot(&out, at);
+    let dots: Vec<_> = circles(&out)
+        .into_iter()
+        .filter(|(c, _, _)| *c != at)
+        .collect();
+    assert_eq!(dots.len(), 1, "the unsaved tile's dot: {dots:?}");
+    let (center, dot_radius, dot_fill) = dots[0];
+    assert_eq!(
+        (dot_radius, dot_fill),
+        (radius, fill),
+        "the tile dot matches the changed dot exactly"
+    );
+    assert!(
+        center.y > 150.0 && center.x > 120.0,
+        "after Beta's name under its tile: {center:?}"
+    );
 }
 
 #[test]

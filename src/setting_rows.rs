@@ -13,12 +13,14 @@
 //! The look is the manager's; [`crate::property_rows`] keeps the Properties
 //! panel's. They share the mark rules ([`PropertyMark`]) and the label cut.
 //!
-//! A row whose control is a plain switch, number field, or dropdown does not
-//! need its own wrapper closure: [`SettingRow::switch`], [`SettingRow::number`],
-//! and [`SettingRow::choice`] draw the row and the control together. Each
-//! returns the row output with the new value (when the control committed a
-//! change), the control's own response, and the reset flag exactly as drawn,
-//! and the caller chooses what a reset means for it: stage a reset action,
+//! A row whose control is a plain switch, number field, text field, or
+//! dropdown does not need its own wrapper closure: [`SettingRow::switch`],
+//! [`SettingRow::number`], [`SettingRow::text`], and [`SettingRow::choice`]
+//! draw the row and the control together. Each returns the row output with
+//! the new value (when the control committed a change; a text field reports
+//! as it changes, below), the control's own response, and the reset flag
+//! exactly as drawn, and the caller chooses what a reset means for it: stage
+//! a reset action,
 //! put the standard value back, or ignore the mark it never set. The response
 //! rides along so a caller can hang its own hover hint on the control, as the
 //! Units window does on its dropdowns. The kit itself never writes the
@@ -400,6 +402,35 @@ impl<'a> SettingRow<'a> {
                 picked.chosen.map(|index| items[index].clone()),
                 picked.response,
             )
+        })
+    }
+
+    /// This row with a one-line text field filling the control column.
+    /// `inner.0` is the field's text on a frame it changed, `None` otherwise,
+    /// and `inner.1` is the field's own response. Unlike the number field a
+    /// text field has no commit step: the text is reported as it changes,
+    /// every keystroke, exactly as the Units window's inline fields write
+    /// their string live (there, `ValueField::singleline(&mut style.prefix)`
+    /// and its five siblings). This is that control with the row around it:
+    /// the same [`crate::value_field::ValueField`], filling the column. The
+    /// caller passes the field's stable `id`, as it stands there today.
+    /// `reset` is the changed mark's click, for the caller to act on.
+    pub fn text(
+        self,
+        ui: &mut Ui,
+        columns: &SettingColumns,
+        id: egui::Id,
+        value: &str,
+    ) -> SettingRowOutput<(Option<String>, egui::Response)> {
+        self.show(ui, columns, |ui| {
+            let mut next = value.to_owned();
+            let width = ui.available_width();
+            let output = crate::value_field::ValueField::singleline(&mut next)
+                .with(|edit| edit.id(id).desired_width(width))
+                .show(ui);
+            let response = output.response.response;
+            let changed = response.changed();
+            (changed.then_some(next), response)
         })
     }
 }

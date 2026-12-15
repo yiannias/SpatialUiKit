@@ -301,6 +301,10 @@ pub struct StyleListRow<'a> {
     /// Draw the name in italics -- for an entry the user cannot change (a
     /// built-in).
     pub italic: bool,
+    /// The entry has unapplied changes: the shared changed dot after its name
+    /// (see [`crate::style_list::UNSAVED_HINT`]). Off by default, so a row
+    /// that does not ask looks exactly as it did before.
+    pub unsaved: bool,
 }
 
 impl<'a> StyleListRow<'a> {
@@ -311,6 +315,7 @@ impl<'a> StyleListRow<'a> {
             name,
             thumbnail: None,
             italic: false,
+            unsaved: false,
         }
     }
 
@@ -320,12 +325,20 @@ impl<'a> StyleListRow<'a> {
             name,
             thumbnail: Some(Box::new(paint)),
             italic: false,
+            unsaved: false,
         }
     }
 
     /// This row's name in italics.
     pub fn italic(mut self, italic: bool) -> Self {
         self.italic = italic;
+        self
+    }
+
+    /// The entry has unapplied changes: a dot after its name, with the
+    /// [`crate::style_list::UNSAVED_HINT`] hint on the dot.
+    pub fn unsaved(mut self, unsaved: bool) -> Self {
+        self.unsaved = unsaved;
         self
     }
 }
@@ -403,12 +416,27 @@ pub fn style_list(
                                 );
                             }
                             let text_x = rect.left() + sk.len(10.0);
+                            let dot_room = if row.unsaved {
+                                sk.len(crate::style_list::DOT_ROOM)
+                            } else {
+                                0.0
+                            };
                             let shown = truncate_middle(
                                 ui,
                                 row.name,
                                 &font,
-                                rect.right() - text_x - sk.len(8.0),
+                                rect.right() - text_x - sk.len(8.0) - dot_room,
                             );
+                            let name_w = row.unsaved.then(|| {
+                                ui.painter()
+                                    .layout_no_wrap(
+                                        shown.clone(),
+                                        font.clone(),
+                                        colors(ui).text_strong,
+                                    )
+                                    .size()
+                                    .x
+                            });
                             if row.italic {
                                 let galley =
                                     ui.painter()
@@ -430,10 +458,26 @@ pub fn style_list(
                                 ui.painter().text(
                                     Pos2::new(text_x, rect.center().y),
                                     Align2::LEFT_CENTER,
-                                    shown,
+                                    shown.clone(),
                                     font.clone(),
                                     colors(ui).text_strong,
                                 );
+                            }
+                            let mut over_dot = false;
+                            if row.unsaved {
+                                let center = Pos2::new(
+                                    text_x
+                                        + name_w.expect("measured for an unsaved row")
+                                        + sk.len(crate::style_list::DOT_GAP),
+                                    rect.center().y,
+                                );
+                                over_dot = crate::style_list::paint_unsaved_dot(
+                                    ui,
+                                    index,
+                                    center,
+                                    sk.len(crate::style_list::DOT_SLOT),
+                                )
+                                .hovered();
                             }
                             if response.clicked() {
                                 out.clicked = Some(index);
@@ -444,7 +488,7 @@ pub fn style_list(
                             if response.secondary_clicked() {
                                 out.secondary_clicked = Some(index);
                             }
-                            if row.name.chars().count() > 24 {
+                            if row.name.chars().count() > 24 && !over_dot {
                                 response.on_hover_text(row.name);
                             }
                         }
@@ -516,19 +560,51 @@ pub fn style_list(
                                     },
                                     StrokeKind::Inside,
                                 );
+                                let dot_room = if row.unsaved {
+                                    sk.len(crate::style_list::DOT_ROOM)
+                                } else {
+                                    0.0
+                                };
                                 let shown = truncate_middle(
                                     ui,
                                     row.name,
                                     &small,
-                                    layout.cell.x - sk.len(4.0),
+                                    layout.cell.x - sk.len(4.0) - dot_room,
                                 );
-                                ui.painter().text(
-                                    Pos2::new(cell_rect.center().x, square.bottom() + sk.len(8.0)),
+                                let name_w = ui
+                                    .painter()
+                                    .layout_no_wrap(
+                                        shown.clone(),
+                                        small.clone(),
+                                        colors(ui).text_muted,
+                                    )
+                                    .size()
+                                    .x;
+                                let name_at =
+                                    Pos2::new(cell_rect.center().x, square.bottom() + sk.len(8.0));
+                                let painted = ui.painter().text(
+                                    name_at,
                                     Align2::CENTER_TOP,
                                     shown,
                                     small.clone(),
                                     colors(ui).text_muted,
                                 );
+                                let mut over_dot = false;
+                                if row.unsaved {
+                                    let center = Pos2::new(
+                                        name_at.x
+                                            + name_w / 2.0
+                                            + sk.len(crate::style_list::DOT_GAP),
+                                        painted.center().y,
+                                    );
+                                    over_dot = crate::style_list::paint_unsaved_dot(
+                                        ui,
+                                        index,
+                                        center,
+                                        sk.len(crate::style_list::DOT_SLOT),
+                                    )
+                                    .hovered();
+                                }
                                 if response.clicked() {
                                     out.clicked = Some(index);
                                 }
@@ -538,7 +614,9 @@ pub fn style_list(
                                 if response.secondary_clicked() {
                                     out.secondary_clicked = Some(index);
                                 }
-                                response.on_hover_text(row.name);
+                                if !over_dot {
+                                    response.on_hover_text(row.name);
+                                }
                             }
                         }
                     }

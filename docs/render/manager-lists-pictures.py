@@ -9,6 +9,7 @@ Sheets (real size, plain captions):
   <date>_manager-lists-sizes.png      scenes 1 and 5 at 100%, 125%, Text Size 150%, Graphite and Light
   <date>_manager-lists-beside-target.png  the approved target beside scene 1 in Graphite at 125%
   <date>_list-current-<theme>.png     scenes 7 and 8 (Set Current) at 100%, 125%, Text Size 150%, for graphite, dark, light
+  <date>_list-unsaved-<theme>.png     scenes 10 and 11 (unsaved dot on Legend) at 100%, 125%, Text Size 150%, for graphite, dark, light
 
 Run: python -I <this file> <dump-dir> <out-dir> <date> <target.png>
 """
@@ -38,6 +39,9 @@ CURRENT_SCENES = ["7-current-list", "8-current-thumbnails", "9-current-narrow"]
 SCENE_TITLES["7-current-list"] = "7. Set Current, List (pointer on Interiors)"
 SCENE_TITLES["8-current-thumbnails"] = "8. Set Current, Thumbnails (pointer on Interiors)"
 SCENE_TITLES["9-current-narrow"] = "9. Narrow list, pointer on Benchmark (pill shown)"
+UNSAVED_SCENES = ["10-unsaved-list", "11-unsaved-thumbnails"]
+SCENE_TITLES["10-unsaved-list"] = "10. Unsaved dot on Legend, List"
+SCENE_TITLES["11-unsaved-thumbnails"] = "11. Unsaved dot on Legend, Thumbnails"
 THEME_TITLES = {"graphite": "Graphite", "dark": "Dark", "light": "Light"}
 LOOK_TITLES = {"100": "100%", "125": "125%", "text150": "Text Size 150%"}
 GAP = 24
@@ -141,6 +145,23 @@ def current_sheet(dump, theme):
     return titled(sheet, f"Set Current, {THEME_TITLES[theme]}")
 
 
+def unsaved_sheet(dump, theme):
+    rows = []
+    for look in ("100", "125", "text150"):
+        cells = [
+            captioned(picture(dump, scene, theme, look), f"{SCENE_TITLES[scene]}, {LOOK_TITLES[look]}")
+            for scene in UNSAVED_SCENES
+        ]
+        rows.append(grid(cells, 2))
+    width = max(r.width for r in rows)
+    sheet = Image.new("RGB", (width, sum(r.height for r in rows)), (120, 120, 124))
+    y = 0
+    for r in rows:
+        sheet.paste(r, (0, y))
+        y += r.height
+    return titled(sheet, f"Unsaved dot, {THEME_TITLES[theme]}")
+
+
 def beside_target(dump, target):
     left = Image.open(target).convert("RGB")
     right = picture(dump, "1-list", "graphite", "125")
@@ -167,6 +188,7 @@ def main():
     ]
     for theme in ("graphite", "dark", "light"):
         jobs.append((f"{date}_list-current-{theme}.png", current_sheet(dump, theme)))
+        jobs.append((f"{date}_list-unsaved-{theme}.png", unsaved_sheet(dump, theme)))
     for name, image in jobs:
         path = out / name
         image.save(path)

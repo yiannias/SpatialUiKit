@@ -856,6 +856,135 @@ fn choice_field_returns_the_picked_item() {
     assert_eq!(picked.get(), Some("Beta"), "the pick is reported");
 }
 
+/// The text field method: typing reports the field's text as it changes,
+/// with no Enter and no click away, exactly as the Units window's inline
+/// fields write their string live; the field takes the value by reference,
+/// so only the caller writes it. A
+/// click on the changed dot reports the reset.
+#[test]
+fn text_field_reports_typed_text_live_and_the_reset_flag() {
+    let ctx = ctx_at(100);
+    let value = std::cell::RefCell::new("ab".to_owned());
+    let reported = std::cell::RefCell::new(None::<String>);
+    let reset_seen = std::cell::Cell::new(false);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = {
+            let current = value.borrow();
+            SettingRow::new("Prefix")
+                .mark(PropertyMark::Set {
+                    reset_to: Some("Default style"),
+                })
+                .text(
+                    ui,
+                    &cols,
+                    Id::unique(("units_manager", "length_prefix")),
+                    &current,
+                )
+        };
+        control_at.set(out.control);
+        reset_seen.set(reset_seen.get() | out.reset);
+        if let Some(text) = out.inner.0 {
+            // The caller applying the report, as the Units window will.
+            *value.borrow_mut() = text.clone();
+            *reported.borrow_mut() = Some(text);
+        }
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let control = control_at.get();
+    assert!(control.is_finite() && control.width() > 0.0, "{control:?}");
+    assert_eq!(
+        reported.borrow().as_deref(),
+        None,
+        "resting reports no text"
+    );
+
+    // Into the field (a click selects its whole value), then type over it.
+    let at = Pos2::new(control.left() + 10.0, control.center().y);
+    frame(
+        &ctx,
+        next(&ctx),
+        400.0,
+        vec![Event::PointerMoved(at)],
+        &mut body,
+    );
+    frame(&ctx, next(&ctx), 400.0, vec![press(at, true)], &mut body);
+    frame(&ctx, next(&ctx), 400.0, vec![press(at, false)], &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    for ch in "xy".chars() {
+        frame(
+            &ctx,
+            next(&ctx),
+            400.0,
+            vec![Event::Text(ch.to_string())],
+            &mut body,
+        );
+        frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    }
+    // No Enter, no click away: the typed text has already been reported.
+    assert_eq!(
+        reported.borrow().as_deref(),
+        Some("xy"),
+        "typing reports the text live, as the inline field writes it"
+    );
+    assert_eq!(
+        value.borrow().as_str(),
+        "xy",
+        "the caller wrote the reported text back, live"
+    );
+    assert!(!reset_seen.get(), "typing is not a reset");
+
+    let dot = Pos2::new(control.left() - 8.0, TOP + 15.0);
+    click_at(&ctx, dot, &mut body);
+    assert!(reset_seen.get(), "the click on the mark reports a reset");
+}
+
+/// The text method returns the field's own response: it fills the control
+/// column, and clicking its centre focuses the field.
+#[test]
+fn text_response_is_the_fields_own_response() {
+    let ctx = ctx_at(100);
+    let value = std::cell::RefCell::new("ab".to_owned());
+    let reported = std::cell::RefCell::new(None::<String>);
+    let response_rect = std::cell::Cell::new(Rect::NOTHING);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = {
+            let current = value.borrow();
+            SettingRow::new("Suffix").text(
+                ui,
+                &cols,
+                Id::unique(("units_manager", "length_suffix")),
+                &current,
+            )
+        };
+        control_at.set(out.control);
+        response_rect.set(out.inner.1.rect);
+        if let Some(text) = out.inner.0 {
+            *value.borrow_mut() = text.clone();
+            *reported.borrow_mut() = Some(text);
+        }
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let (response, control) = (response_rect.get(), control_at.get());
+    assert!(
+        (response.left() - control.left()).abs() < 1.0
+            && response.width() > control.width() - 20.0
+            && response.width() <= control.width() + 0.01,
+        "the response is the field filling the column: {response:?} in {control:?}"
+    );
+    click_at(&ctx, response.center(), &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    type_and_enter(&ctx, "zz", &mut body);
+    assert_eq!(
+        reported.borrow().as_deref(),
+        Some("zz"),
+        "its centre focuses the field"
+    );
+}
+
 /// A press and release at `at`, in frames of their own.
 fn click_at(ctx: &egui::Context, at: Pos2, body: &mut dyn FnMut(&mut Ui)) {
     frame(ctx, next(ctx), 400.0, vec![Event::PointerMoved(at)], body);

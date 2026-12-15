@@ -235,6 +235,10 @@ pub struct ListRow<'a> {
     pub italic: bool,
     /// What the row stands for.
     pub kind: RowKind,
+    /// The entry has unapplied changes: the shared changed dot after its name,
+    /// with [`UNSAVED_HINT`] on the dot. Off by default, so a row that does
+    /// not ask looks exactly as it did before.
+    pub unsaved: bool,
 }
 
 impl<'a> ListRow<'a> {
@@ -246,6 +250,7 @@ impl<'a> ListRow<'a> {
             thumbnail: None,
             italic: false,
             kind: RowKind::Style,
+            unsaved: false,
         }
     }
 
@@ -280,6 +285,51 @@ impl<'a> ListRow<'a> {
         self.italic = italic;
         self
     }
+
+    /// The entry has unapplied changes: a dot after its name, with
+    /// [`UNSAVED_HINT`] on the dot. The host says which entries are unsaved;
+    /// the dot, its colour and its hint are the shared list's.
+    pub fn unsaved(mut self, unsaved: bool) -> Self {
+        self.unsaved = unsaved;
+        self
+    }
+}
+
+/// The hover hint on an unsaved row's dot.
+pub const UNSAVED_HINT: &str = "Changed, not applied yet";
+
+/// How far past a name's end a row's unsaved dot sits: its centre, in points
+/// at scale 1.
+pub(crate) const DOT_GAP: f32 = 5.0;
+/// The room a name leaves for its unsaved dot: the centre offset plus half
+/// the dot's hover slot, in points at scale 1.
+pub(crate) const DOT_ROOM: f32 = 12.0;
+/// The side of an unsaved dot's hover slot, in points at scale 1.
+pub(crate) const DOT_SLOT: f32 = 14.0;
+
+/// Paints a row's unsaved dot at `center` and gives the slot around it the
+/// [`UNSAVED_HINT`] hover hint. The dot itself is the kit's changed mark
+/// ([`crate::settings::paint_changed_dot`]): the same green dot, radius and
+/// colour included, that SDB already paints for a changed field, so this one
+/// matches it by construction rather than by copying its numbers. `slot` is
+/// the hover slot's side; whichever row painter calls this owns the scale.
+/// Returns the slot's response, so the caller can keep the row's own hint
+/// (a cut-off name) from showing while the pointer is on the dot.
+pub(crate) fn paint_unsaved_dot(
+    ui: &mut egui::Ui,
+    index: usize,
+    center: Pos2,
+    slot: f32,
+) -> egui::Response {
+    use crate::tooltips::ResponseTooltipExt as _;
+    let rect = Rect::from_center_size(center, Vec2::splat(slot));
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("style_list_unsaved_dot", index)),
+        Sense::hover(),
+    );
+    crate::settings::paint_changed_dot(ui, center);
+    response.hover_hint(UNSAVED_HINT)
 }
 
 /// What the user did in a [`StyleList`] this frame, in the order the host
@@ -843,6 +893,7 @@ impl<'a> StyleList<'a> {
                 name: label.as_str(),
                 thumbnail: r.thumbnail,
                 italic: r.italic,
+                unsaved: r.unsaved,
             })
             .collect();
 
@@ -1282,8 +1333,13 @@ fn draw_list_rows(
                         continue;
                     }
                     let text_x = rect.left() + sk.len(10.0);
-                    let shown =
-                        truncate_middle(ui, row.name, &font, text_right - text_x - sk.len(8.0));
+                    let dot_room = if row.unsaved { sk.len(DOT_ROOM) } else { 0.0 };
+                    let shown = truncate_middle(
+                        ui,
+                        row.name,
+                        &font,
+                        text_right - text_x - sk.len(8.0) - dot_room,
+                    );
                     let truncated = shown != row.name;
                     let galley = ui
                         .painter()
@@ -1296,11 +1352,17 @@ fn draw_list_rows(
                                 ..Default::default()
                             },
                         ));
+                    let name_w = galley.size().x;
                     ui.painter().galley(
                         Pos2::new(text_x, rect.center().y - galley.size().y / 2.0),
                         galley,
                         colors(ui).text_strong,
                     );
+                    let mut over_dot = false;
+                    if row.unsaved {
+                        let center = Pos2::new(text_x + name_w + sk.len(DOT_GAP), rect.center().y);
+                        over_dot = paint_unsaved_dot(ui, index, center, sk.len(DOT_SLOT)).hovered();
+                    }
                     if response.clicked() {
                         out.clicked = Some(index);
                     }
@@ -1310,7 +1372,7 @@ fn draw_list_rows(
                     if response.secondary_clicked() {
                         out.secondary_clicked = Some(index);
                     }
-                    if samples && truncated {
+                    if samples && truncated && !over_dot {
                         response.on_hover_text(row.name);
                     }
                 }
@@ -1410,15 +1472,34 @@ fn draw_thumbnails_with_editor(
                             }
                             continue;
                         }
-                        let shown =
-                            truncate_middle(ui, row.name, &small, layout.cell.x - sk.len(4.0));
-                        ui.painter().text(
+                        let dot_room = if row.unsaved { sk.len(DOT_ROOM) } else { 0.0 };
+                        let shown = truncate_middle(
+                            ui,
+                            row.name,
+                            &small,
+                            layout.cell.x - sk.len(4.0) - dot_room,
+                        );
+                        let name_w = ui
+                            .painter()
+                            .layout_no_wrap(shown.clone(), small.clone(), colors(ui).text_muted)
+                            .size()
+                            .x;
+                        let painted = ui.painter().text(
                             Pos2::new(cell_rect.center().x, square.bottom() + sk.len(8.0)),
                             egui::Align2::CENTER_TOP,
                             shown,
                             small.clone(),
                             colors(ui).text_muted,
                         );
+                        let mut over_dot = false;
+                        if row.unsaved {
+                            let center = Pos2::new(
+                                cell_rect.center().x + name_w / 2.0 + sk.len(DOT_GAP),
+                                painted.center().y,
+                            );
+                            over_dot =
+                                paint_unsaved_dot(ui, index, center, sk.len(DOT_SLOT)).hovered();
+                        }
                         if response.clicked() {
                             out.clicked = Some(index);
                         }
@@ -1428,7 +1509,9 @@ fn draw_thumbnails_with_editor(
                         if response.secondary_clicked() {
                             out.secondary_clicked = Some(index);
                         }
-                        response.on_hover_text(row.name);
+                        if !over_dot {
+                            response.on_hover_text(row.name);
+                        }
                     }
                 }
             });

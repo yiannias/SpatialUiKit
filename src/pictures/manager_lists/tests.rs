@@ -52,6 +52,11 @@ enum Pick {
     /// The narrowest list with Set Current on, the pointer on "Benchmark":
     /// the name keeps the whole row until the pill shows.
     CurrentNarrow,
+    /// A Table Styles list where Legend has unapplied changes (the shared
+    /// unsaved dot after its name); the other rows ask for no dot.
+    UnsavedList,
+    /// The same, in Thumbnails view.
+    UnsavedThumbnails,
 }
 
 fn accept(_: &str, _: &str) -> Result<(), String> {
@@ -173,9 +178,10 @@ fn dashed(ui: &Ui, room: Rect, dash: f32, gap: f32) {
 /// buttons, the preview, and the side. `pick` chooses the scene's list.
 fn manage(ui: &mut Ui, v: &mut Values, pick: Pick) {
     v.icons = match pick {
-        Pick::Thumbnails | Pick::RenameThumbnails | Pick::CurrentThumbnails => {
-            StyleListMode::Thumbnails
-        }
+        Pick::Thumbnails
+        | Pick::RenameThumbnails
+        | Pick::CurrentThumbnails
+        | Pick::UnsavedThumbnails => StyleListMode::Thumbnails,
         _ => StyleListMode::List,
     };
     let window =
@@ -233,11 +239,17 @@ fn manage(ui: &mut Ui, v: &mut Values, pick: Pick) {
             .into_iter()
             .map(|name| ListRow::style(name).with_thumbnail(tile))
             .collect(),
-            _ => vec![
-                ListRow::style("Project Notes").with_thumbnail(tile),
-                ListRow::style("Legend").with_thumbnail(tile),
-                ListRow::style("Revision").with_thumbnail(tile),
-            ],
+            _ => ["Project Notes", "Legend", "Revision"]
+                .into_iter()
+                .map(|name| {
+                    ListRow::style(name)
+                        .unsaved(
+                            matches!(pick, Pick::UnsavedList | Pick::UnsavedThumbnails)
+                                && name == "Legend",
+                        )
+                        .with_thumbnail(tile)
+                })
+                .collect(),
         };
         let accept_all: &dyn Fn(&str, &str) -> Result<(), String> = &accept;
         let list = if pick == Pick::Samples {
@@ -392,6 +404,12 @@ fn current_narrow(ui: &mut Ui, v: &mut Values) {
 fn current_thumbnails(ui: &mut Ui, v: &mut Values) {
     manage(ui, v, Pick::CurrentThumbnails);
 }
+fn unsaved_list(ui: &mut Ui, v: &mut Values) {
+    manage(ui, v, Pick::UnsavedList);
+}
+fn unsaved_thumbnails(ui: &mut Ui, v: &mut Values) {
+    manage(ui, v, Pick::UnsavedThumbnails);
+}
 
 /// A scene: its name, its size, what draws it, and the row whose name the
 /// pointer rests on for the last frames (a pill shows there).
@@ -402,7 +420,7 @@ type Scene = (
     Option<&'static str>,
 );
 
-const SCENES: [Scene; 9] = [
+const SCENES: [Scene; 11] = [
     ("1-list", WINDOW, list_view, None),
     ("2-thumbnails", WINDOW, thumbnails_view, None),
     ("3-rename-list", WINDOW, rename_list, None),
@@ -422,6 +440,8 @@ const SCENES: [Scene; 9] = [
         current_narrow,
         Some("Benchmark"),
     ),
+    ("10-unsaved-list", WINDOW, unsaved_list, None),
+    ("11-unsaved-thumbnails", WINDOW, unsaved_thumbnails, None),
 ];
 
 /// Where a text shape inside `shape` that reads `name` is drawn.

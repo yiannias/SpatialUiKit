@@ -36,6 +36,8 @@ struct Lists {
     current: Option<Option<String>>,
     /// Sample rects the thumbnail painter was asked to fill.
     samples: Rc<RefCell<Vec<Rect>>>,
+    /// The row that carries unapplied changes, if any.
+    unsaved: Option<String>,
 }
 
 /// What one frame produced.
@@ -107,9 +109,11 @@ impl Rig {
             wide,
             current,
             samples,
+            unsaved,
         } = lists;
         let samples = Rc::clone(samples);
         let (wide, selected) = (*wide, *selected);
+        let unsaved = unsaved.clone();
         self.frame_with(zoom, events, move |ui, b| {
             let validate = |_: &str, _: &str| -> Result<(), String> { Ok(()) };
             let mut list = StyleList::new(KEY, &validate).duplicate();
@@ -123,9 +127,11 @@ impl Rig {
                 .iter()
                 .map(|n| {
                     let samples = Rc::clone(&samples);
-                    ListRow::style(n.as_str()).with_thumbnail(move |_, area| {
-                        samples.borrow_mut().push(area);
-                    })
+                    ListRow::style(n.as_str())
+                        .unsaved(unsaved.as_deref() == Some(n.as_str()))
+                        .with_thumbnail(move |_, area| {
+                            samples.borrow_mut().push(area);
+                        })
                 })
                 .collect();
             let column = ListColumn {
@@ -1213,4 +1219,173 @@ fn clicking_the_changed_dot_in_a_manager_window_resets() {
             "{percent}%: the click on the dot resets"
         );
     }
+}
+
+/// Filled circles in `shapes` as `(center, radius, fill)`.
+fn circles_in(shapes: &[Shape]) -> Vec<(Pos2, f32, egui::Color32)> {
+    fn walk(shape: &Shape, out: &mut Vec<(Pos2, f32, egui::Color32)>) {
+        match shape {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            Shape::Circle(c) => out.push((c.center, c.radius, c.fill)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(s, &mut out));
+    out
+}
+
+/// The kit changed dot (radius, fill) painted in `rig` at 100% and 150%: the
+/// dot SDB already paints for a changed field, which the list's dot must
+/// match exactly at each scale.
+fn changed_dot_reference(rig: &mut Rig) -> (f32, egui::Color32) {
+    let at = Pos2::new(850.0, 550.0);
+    let frame = rig.frame_with(1.0, Vec::new(), move |ui, _| {
+        crate::settings::paint_changed_dot(ui, at);
+        None
+    });
+    circles_in(&frame.shapes)
+        .into_iter()
+        .find(|(c, _, _)| *c == at)
+        .map(|(_, r, fill)| (r, fill))
+        .expect("the reference changed dot")
+}
+
+#[test]
+fn an_unsaved_row_in_a_window_gets_the_changed_dot_and_its_hint() {
+    for percent in [100_u16, 150] {
+        let (radius, fill) = {
+            let mut rig = Rig::new(percent);
+            changed_dot_reference(&mut rig)
+        };
+        let mut rig = Rig::new(percent);
+        let mut lists = Lists {
+            names: vec!["Default".to_owned(), "Interiors".to_owned()],
+            view: Some(StyleListMode::List),
+            unsaved: Some("Interiors".to_owned()),
+            ..Default::default()
+        };
+        rig.list(1.0, &mut lists, Vec::new());
+        let frame = rig.list(1.0, &mut lists, Vec::new());
+        let dots = circles_in(&frame.shapes);
+        assert_eq!(dots.len(), 1, "{percent}%: one dot: {dots:?}");
+        let (center, dot_radius, dot_fill) = dots[0];
+        assert_eq!(
+            (dot_radius, dot_fill),
+            (radius, fill),
+            "{percent}%: the list dot matches the changed dot exactly"
+        );
+        let name = name_starting(&frame.shapes, "Interiors").expect("the name");
+        assert!(
+            center.x > name.pos.x + name.galley.size().x,
+            "{percent}%: the dot sits after the name: {center:?} vs {name:?}"
+        );
+        assert!(
+            (center.y - (name.pos.y + name.galley.size().y / 2.0)).abs() < 3.0,
+            "{percent}%: the dot is centred on the name's line: {center:?}"
+        );
+
+        // Hovering the dot shows the shared hint: move there once, then let
+        // the frames pass (a PointerMoved a frame would restart the hover).
+        rig.list(1.0, &mut lists, pointer(center));
+        let mut seen = false;
+        for _ in 0..80 {
+            let frame = rig.list(1.0, &mut lists, Vec::new());
+            seen |= text_shapes(&frame.shapes)
+                .iter()
+                .any(|t| t.galley.text() == crate::style_list::UNSAVED_HINT);
+            if seen {
+                break;
+            }
+        }
+        assert!(seen, "{percent}%: hovering the dot shows its hint");
+    }
+}
+
+#[test]
+fn a_window_without_an_unsaved_row_has_no_dot() {
+    let mut rig = Rig::new(100);
+    let mut lists = two_rows();
+    rig.list(1.0, &mut lists, Vec::new());
+    let frame = rig.list(1.0, &mut lists, Vec::new());
+    assert!(
+        circles_in(&frame.shapes).is_empty(),
+        "additive: no dot when no row asks for it"
+    );
+    assert!(name_text(&frame.shapes, "Interiors").is_some());
+}
+
+#[test]
+fn an_unsaved_current_row_keeps_its_dot_clear_of_current() {
+    let mut rig = Rig::new(100);
+    let mut lists = Lists {
+        names: vec!["Default".to_owned(), "Interiors".to_owned()],
+        view: Some(StyleListMode::List),
+        current: Some(Some("Default".to_owned())),
+        unsaved: Some("Default".to_owned()),
+        ..Default::default()
+    };
+    rig.list(1.0, &mut lists, Vec::new());
+    let frame = rig.list(1.0, &mut lists, Vec::new());
+    let dots = circles_in(&frame.shapes);
+    assert_eq!(dots.len(), 1, "the current row's dot: {dots:?}");
+    let word = name_text(&frame.shapes, "Current").expect("the word");
+    assert!(
+        dots[0].0.x + dots[0].1 < word.0.x,
+        "the dot ends before Current: {:?} vs {word:?}",
+        dots[0].0
+    );
+    assert!(name_text(&frame.shapes, "Default").is_some());
+}
+
+#[test]
+fn an_unsaved_row_with_pointer_shows_dot_and_pill_without_overlap() {
+    let mut rig = Rig::new(100);
+    let mut lists = Lists {
+        names: vec!["Default".to_owned(), "Interiors".to_owned()],
+        view: Some(StyleListMode::List),
+        current: Some(Some("Default".to_owned())),
+        unsaved: Some("Interiors".to_owned()),
+        ..Default::default()
+    };
+    rig.list(1.0, &mut lists, Vec::new());
+    // The pointer rests on Interiors for a few frames, so its pill shows.
+    let on_row = {
+        let frame = rig.list(1.0, &mut lists, Vec::new());
+        let name = name_starting(&frame.shapes, "Interiors").expect("the name");
+        Pos2::new(name.pos.x + 4.0, name.pos.y + name.galley.size().y / 2.0)
+    };
+    let mut frame = rig.list(1.0, &mut lists, pointer(on_row));
+    for _ in 0..3 {
+        frame = rig.list(1.0, &mut lists, pointer(on_row));
+    }
+    let dots = circles_in(&frame.shapes);
+    assert_eq!(dots.len(), 1, "the unsaved row's dot: {dots:?}");
+    let pill = name_starting(&frame.shapes, "Set Current").expect("the pill shows");
+    assert!(
+        dots[0].0.x + dots[0].1 < pill.pos.x,
+        "the dot ends before the pill: {:?} vs {pill:?}",
+        dots[0].0
+    );
+}
+
+#[test]
+fn an_unsaved_tile_in_a_window_gets_the_dot() {
+    let mut rig = Rig::new(100);
+    let mut lists = Lists {
+        names: vec!["Default".to_owned(), "Interiors".to_owned()],
+        view: Some(StyleListMode::Thumbnails),
+        unsaved: Some("Interiors".to_owned()),
+        ..Default::default()
+    };
+    rig.list(1.0, &mut lists, Vec::new());
+    let frame = rig.list(1.0, &mut lists, Vec::new());
+    let dots = circles_in(&frame.shapes);
+    assert_eq!(dots.len(), 1, "the unsaved tile's dot: {dots:?}");
+    let name = name_starting(&frame.shapes, "Interiors").expect("the tile name");
+    assert!(
+        dots[0].0.x > name.pos.x + name.galley.size().x,
+        "after the tile's name: {:?} vs {name:?}",
+        dots[0].0
+    );
 }
