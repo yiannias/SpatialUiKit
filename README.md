@@ -42,6 +42,12 @@ Look here before building a control, a list behavior, or a window part. If what 
 | `tree_branches` | `paint_elbow`, `elbow_points` | The one rounded branch from a parent's trunk to a child row. | "A tree's branch from parent to child" |
 | `settings` | `SettingsNode`, `Field`, `render_content`, `render_nav`, `render_nav_with_changes`; the changed mark: `with_changed_row` / `with_changed_row_default`, `changed_mark`, `changed_mark_center`, `paint_changed_dot`, `changed_mark_color`, `section_has_changes`; `.commit_on_enter()` on a text row; `SettingsHost::page_as_tree` (off by default) draws the page as a tree, with headings, a trunk to each child, and one control column | A declarative Settings tree: navigation, search, and rows. A setting changed from its default gets a small highlight-coloured dot before its label; pointing at the row (or focusing the dot) turns it into the reset arrow, hint "Changed from default (100%). Click to reset." The page list can carry the same dot. A text row is live per keystroke as before, or with `.commit_on_enter()` holds its text as a draft and sends it once on Enter, Tab, or a click away (Escape cancels). | None (kit guard rule "changed mark" keeps the old frame and far-right arrow out) |
 
+### Window State
+
+| Module | Main parts | What it's for | SDB rule |
+|---|---|---|---|
+| `undo_history` | `UndoHistory<T>` (`record`, `undo`, `redo`, `pop_undo`, `pop_redo`, `push_past`, `push_future`, `flush_open`, `discard_open`, `retarget`, `clear`, `can_undo`, `can_redo`; `with_depth`, `unbounded`, default depth 100) | The one undo history for a window's own edits: finished steps, undone steps, and one open typing or drag run that closes as a single step. Pure state with no egui input reads: the window says whether the keyboard or pointer is still busy (`active`), and a field being typed in keeps Ctrl+Z for its own text. The snapshot type is the caller's (a staged map, a draft map, or one named style's fields). | None yet (SDB TASK-943 adoption per window) |
+
 ### Windows, Menus, and Chrome
 
 | Module | Main parts | What it's for | SDB rule |
