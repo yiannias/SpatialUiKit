@@ -1453,3 +1453,83 @@ fn styled_choice_paints_thumbs_truncates_and_reports_the_pick() {
     frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
     assert_eq!(picked.get(), Some("Beta"), "the pick is reported");
 }
+
+/// The colour method: the shared swatch is painted in the control column, in
+/// its colour, and its click is reported as the inner response.
+#[test]
+fn color_field_paints_the_shared_swatch_and_reports_its_click() {
+    let ctx = ctx_at(100);
+    let colour = egui::Color32::from_rgb(0xC2, 0x6B, 0x3F);
+    let clicked = std::cell::Cell::new(false);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let swatch_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Accent").color(ui, &cols, colour);
+        control_at.set(out.control);
+        swatch_at.set(out.inner.rect);
+        clicked.set(clicked.get() | out.inner.clicked());
+    };
+    let out = settle(&ctx, 400.0, None, &mut body);
+    let (control, swatch) = (control_at.get(), swatch_at.get());
+    assert!(
+        (swatch.left() - control.left()).abs() < 0.01,
+        "the swatch starts at the control column: {swatch:?} in {control:?}"
+    );
+    assert_eq!(swatch.size(), crate::swatch::SWATCH_SIZE);
+    fn fills(shape: &Shape, found: &mut Vec<Rect>) {
+        match shape {
+            Shape::Rect(rect) if rect.fill != egui::Color32::TRANSPARENT => found.push(rect.rect),
+            Shape::Vec(v) => v.iter().for_each(|s| fills(s, found)),
+            _ => {}
+        }
+    }
+    let mut painted = Vec::new();
+    out.shapes
+        .iter()
+        .for_each(|s| fills(&s.shape, &mut painted));
+    assert!(
+        painted.contains(&swatch),
+        "the swatch is painted in the control column: {painted:?}"
+    );
+    click_at(&ctx, swatch.center(), &mut body);
+    assert!(clicked.get(), "the swatch's click is reported");
+}
+
+/// The colour method's mark and hint: a click on the changed dot reports the
+/// reset, and the row's hint shows over both the label and the swatch.
+#[test]
+fn color_field_reports_the_reset_and_shows_its_hint_on_label_and_swatch() {
+    let ctx = ctx_at(100);
+    let reset_seen = std::cell::Cell::new(false);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Accent")
+            .mark(PropertyMark::Set {
+                reset_to: Some("the theme's accent"),
+            })
+            .hint("Opens the Color Picker.")
+            .color(ui, &cols, egui::Color32::WHITE);
+        control_at.set(out.control);
+        reset_seen.set(reset_seen.get() | out.reset);
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let control = control_at.get();
+    let dot = Pos2::new(control.left() - 8.0, TOP + 15.0);
+    click_at(&ctx, dot, &mut body);
+    assert!(reset_seen.get(), "the click on the mark reports a reset");
+    for at in [
+        Pos2::new(LEFT + 10.0, TOP + 15.0),
+        Pos2::new(control.left() + 10.0, TOP + 15.0),
+    ] {
+        let hinted = settle(&ctx, 400.0, Some(at), &mut body);
+        assert!(
+            texts(&hinted)
+                .iter()
+                .any(|(t, _)| t == "Opens the Color Picker."),
+            "the hint at {at:?} is shown: {:?}",
+            texts(&hinted)
+        );
+    }
+}

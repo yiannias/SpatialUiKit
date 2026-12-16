@@ -560,6 +560,28 @@ impl<'a> SettingRow<'a> {
         })
     }
 
+    /// This row with a colour swatch in the control column: the shared
+    /// [`crate::swatch::color_swatch`], the changed mark, and the row's
+    /// [`hint`](Self::hint) on both the label and the swatch. `inner` is the
+    /// swatch's own response -- the caller opens its picker when it was
+    /// clicked -- and `reset` is the changed mark's click, for the caller to
+    /// put its default colour back. The kit never writes the colour.
+    pub fn color(
+        self,
+        ui: &mut Ui,
+        columns: &SettingColumns,
+        color: egui::Color32,
+    ) -> SettingRowOutput<egui::Response> {
+        let hint = self.hint;
+        self.show(ui, columns, |ui| {
+            let response = crate::swatch::color_swatch(ui, color);
+            if let Some(hint) = hint {
+                response.clone().hover_hint(hint);
+            }
+            response
+        })
+    }
+
     /// This row with a one-line text field filling the control column.
     /// `inner.0` is the field's text on a frame it changed, `None` otherwise,
     /// and `inner.1` is the field's own response. Unlike the number field a
