@@ -49,6 +49,59 @@ pub fn bottom_line(
     scale: impl FnOnce(&mut Ui),
     fold: impl FnOnce(&mut Ui),
 ) -> BottomLineRects {
+    layout_bottom_line(
+        ui,
+        coordinates,
+        font_size,
+        MIN_PROMPT,
+        true,
+        prompt,
+        scale,
+        fold,
+    )
+}
+
+/// [`bottom_line`] with no fold button: the scale ends at the line's
+/// right edge, 29 points (the fold's width plus a gap, at 100% text)
+/// further right than [`bottom_line`] puts it, and the prompt and the
+/// readout share the room the fold had. `prompt_min` is the least room
+/// the prompt keeps before the readout shrinks and drops (see
+/// [`MIN_PROMPT`]): pass 0 when no prompt is drawn, as a folded panel
+/// draws none, so the coordinates keep the whole shared room.
+///
+/// The returned [`BottomLineRects::fold`] is a zero-width rect at the
+/// line's right edge.
+pub fn bottom_line_without_fold(
+    ui: &mut Ui,
+    coordinates: Option<&str>,
+    font_size: f32,
+    prompt_min: f32,
+    prompt: impl FnOnce(&mut Ui),
+    scale: impl FnOnce(&mut Ui),
+) -> BottomLineRects {
+    layout_bottom_line(
+        ui,
+        coordinates,
+        font_size,
+        prompt_min,
+        false,
+        prompt,
+        scale,
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_bottom_line(
+    ui: &mut Ui,
+    coordinates: Option<&str>,
+    font_size: f32,
+    prompt_min: f32,
+    show_fold: bool,
+    prompt: impl FnOnce(&mut Ui),
+    scale: impl FnOnce(&mut Ui),
+    fold: impl FnOnce(&mut Ui),
+) -> BottomLineRects {
     let body = crate::spacing::row_text_font(ui);
     let height = crate::spacing::row_control_height(ui, &body);
     let grow = growth(ui, height);
@@ -57,16 +110,22 @@ pub fn bottom_line(
         Vec2::new(ui.available_width().max(0.0), height),
         Sense::hover(),
     );
+    let fold_w = if show_fold { FOLD_WIDTH * grow } else { 0.0 };
     let fold_rect = Rect::from_min_size(
-        egui::pos2(line.right() - FOLD_WIDTH * grow, line.top()),
-        Vec2::new(FOLD_WIDTH * grow, height),
+        egui::pos2(line.right() - fold_w, line.top()),
+        Vec2::new(fold_w, height),
     );
+    let scale_left = if show_fold {
+        fold_rect.left() - gap - SCALE_WIDTH * grow
+    } else {
+        line.right() - SCALE_WIDTH * grow
+    };
     let scale_rect = Rect::from_min_size(
-        egui::pos2(fold_rect.left() - gap - SCALE_WIDTH * grow, line.top()),
+        egui::pos2(scale_left, line.top()),
         Vec2::new(SCALE_WIDTH * grow, height),
     );
     // The prompt and the readout share what is left of the line. The prompt
-    // keeps `MIN_PROMPT` at least: the readout shrinks (to `SHRINK_FLOOR` of
+    // keeps `prompt_min` at least: the readout shrinks (to `SHRINK_FLOOR` of
     // its size) to leave it, and when even that does not fit, it drops out
     // until the panel is wider, rather than becoming too small to read.
     let left_end = scale_rect.left() - 2.0 * gap;
@@ -82,7 +141,7 @@ pub fn bottom_line(
                 .x
         };
         let natural = measure(font_size);
-        let room = shared - 2.0 * gap - MIN_PROMPT * grow;
+        let room = shared - 2.0 * gap - prompt_min * grow;
         if natural > 0.0 && room >= natural * SHRINK_FLOOR {
             let size = if natural > room {
                 font_size * room / natural
@@ -390,6 +449,85 @@ mod tests {
         run(&ctx, 700.0, Some("1.0, 2.0 mm"), vec![ev(true)], 1.1);
         let f = run(&ctx, 700.0, Some("1.0, 2.0 mm"), vec![ev(false)], 1.2);
         assert!(f.clicked_fold);
+    }
+
+    fn run_without_fold(
+        ctx: &egui::Context,
+        width: f32,
+        coordinates: Option<&str>,
+        prompt_min: f32,
+        time: f64,
+    ) -> BottomLineRects {
+        let mut rects = None;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let room = Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(width, 100.0));
+                let mut child = ui.new_child(UiBuilder::new().max_rect(room));
+                rects = Some(bottom_line_without_fold(
+                    &mut child,
+                    coordinates,
+                    10.0,
+                    prompt_min,
+                    |ui| {
+                        ui.label("prompt");
+                    },
+                    |ui| {
+                        ui.allocate_exact_size(ui.available_size(), Sense::hover());
+                    },
+                ));
+            },
+        );
+        out.textures_delta.clear();
+        rects.expect("drawn")
+    }
+
+    fn settled_without_fold(width: f32, coords: Option<&str>, prompt_min: f32) -> BottomLineRects {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        let mut rects = None;
+        for i in 0..3 {
+            rects = Some(run_without_fold(
+                &ctx,
+                width,
+                coords,
+                prompt_min,
+                f64::from(i) * 0.05,
+            ));
+        }
+        rects.expect("rects")
+    }
+
+    #[test]
+    fn without_a_fold_the_scale_ends_at_the_lines_right_edge_29_further_right() {
+        let (_, with) = settled(100, 700.0, Some("1500.000, 1000.000 mm"));
+        let without = settled_without_fold(700.0, Some("1500.000, 1000.000 mm"), MIN_PROMPT);
+        // FOLD_WIDTH plus one gap between the scale and the fold.
+        assert_eq!(
+            without.scale.left() - with.scale.left(),
+            FOLD_WIDTH + LINE_GAP
+        );
+        assert_eq!(without.scale.right(), 20.0 + 700.0);
+        assert_eq!(without.fold.width(), 0.0);
+        assert_eq!(without.scale.size(), egui::vec2(58.0, 22.0));
+    }
+
+    #[test]
+    fn with_no_prompt_room_reserved_the_coordinates_survive_a_folded_width() {
+        let text = "512.500, 286.250 mm";
+        // At this width the prompt's own minimum squeezes the readout
+        // out entirely...
+        let reserved = settled_without_fold(220.0, Some(text), MIN_PROMPT);
+        assert_eq!(reserved.coordinates, None, "{reserved:?}");
+        // ...and with no prompt drawn (a folded panel) it stays.
+        let folded = settled_without_fold(220.0, Some(text), 0.0);
+        let c = folded.coordinates.expect("coordinates survive folding");
+        assert!(c.right() <= folded.scale.left(), "{folded:?}");
+        assert!(folded.prompt.right() <= c.left(), "{folded:?}");
     }
 
     #[test]

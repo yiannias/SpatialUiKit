@@ -35,8 +35,10 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 mod bottom_line;
+mod collapse_pill;
 mod edges;
 pub use bottom_line::*;
+pub use collapse_pill::*;
 pub use edges::*;
 
 /// What kind of feed entry -- controls the text color.
@@ -162,11 +164,7 @@ pub fn capture_anchor_bottom(rect: egui::Rect, vp: egui::Rect) -> bool {
 /// Optional -- the host app uses this on its drag-captured margins, the host app doesn't call
 /// it at all.
 pub fn snap_edge(raw: f32, edge_margin: f32, threshold: f32) -> f32 {
-    if raw <= threshold {
-        edge_margin
-    } else {
-        raw
-    }
+    if raw <= threshold { edge_margin } else { raw }
 }
 
 // ---------------------------------------------------------------------------
