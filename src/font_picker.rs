@@ -6,8 +6,10 @@
 //! Affinity, Lunacy):
 //!
 //! - **Type to search.** The control row becomes a search field the moment the
-//!   list opens; typing filters by name (anywhere in the name, any case), so a
-//!   list of several hundred installed fonts is a few keystrokes deep.
+//!   list opens (or, with [`FontPicker::search_in_list`], the search takes its
+//!   own row inside the list); typing filters by name (anywhere in the name,
+//!   any case), so a list of several hundred installed fonts is a few
+//!   keystrokes deep.
 //! - **Groups with headings**: the caller's special choices first (no heading),
 //!   then *Recently used* (this session, kept per app across pickers), *Used in
 //!   this drawing*, *Built in*, *Installed on this computer*.
@@ -15,7 +17,10 @@
 //!   in its own face; that turns a symbol face (AMGDT, Wingdings) into an
 //!   unreadable row of symbols. Pages and Affinity keep the name readable and
 //!   show the face beside it, which is what this does: the name is always
-//!   legible, the sample on the right is the truth about the face.
+//!   legible, the sample on the right is the truth about the face. A caller
+//!   may ask for names in their own faces too
+//!   ([`FontPicker::labels_in_own_face`]); a face that cannot write its name
+//!   still falls back to the interface font.
 //! - **Keyboard**: arrows / Page Up / Page Down move, Enter picks, Escape
 //!   closes; the search field keeps focus throughout.
 //!
@@ -27,6 +32,7 @@
 
 use crate::dropdown::{choose_direction, paint_arrow, paint_text, row_rounding, DropdownStyle};
 use crate::runtime_fonts::{self, FaceState, FontBytes};
+use crate::tooltips::ResponseTooltipExt;
 use egui::{
     Align2, Color32, FontId, Id, Key, Modifiers, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, Vec2, WidgetInfo,
@@ -45,6 +51,9 @@ pub enum FontGroup {
     BuiltIn,
     /// Faces installed on this computer.
     System,
+    /// An action row after the faces ("More typefaces..."), listed last after
+    /// a separator line, with no heading.
+    More,
 }
 
 impl FontGroup {
@@ -55,6 +64,7 @@ impl FontGroup {
             FontGroup::Document => Some("Used in this drawing"),
             FontGroup::BuiltIn => Some("Built in"),
             FontGroup::System => Some("Installed on this computer"),
+            FontGroup::More => None,
         }
     }
 }
@@ -206,6 +216,12 @@ fn build_rows(
             rows.pop();
         }
     }
+    // The More row closes the list, with no heading of its own.
+    for (i, c) in choices.iter().enumerate() {
+        if c.group == FontGroup::More && matches(i) {
+            rows.push(Row::Choice(i));
+        }
+    }
     rows
 }
 
@@ -257,6 +273,8 @@ pub struct FontPicker<'a> {
     sample: String,
     visible_rows: f32,
     label: String,
+    labels_in_own_face: bool,
+    search_in_list: bool,
 }
 
 impl<'a> FontPicker<'a> {
@@ -280,6 +298,8 @@ impl<'a> FontPicker<'a> {
             sample: "Ag".to_owned(),
             visible_rows: 12.0,
             label: "Typeface".to_owned(),
+            labels_in_own_face: false,
+            search_in_list: false,
         }
     }
 
@@ -332,6 +352,24 @@ impl<'a> FontPicker<'a> {
     /// The sample each row draws in its face (default `Ag`).
     pub fn sample(mut self, text: impl Into<String>) -> Self {
         self.sample = text.into();
+        self
+    }
+
+    /// Draw each row's name in the face it names (default off: the name stays
+    /// in the interface font). A face that is not loaded or cannot write its
+    /// own name is still drawn in the interface font
+    /// ([`runtime_fonts::name_in_own_face`]); the sample on the right is in the
+    /// face either way.
+    pub fn labels_in_own_face(mut self, on: bool) -> Self {
+        self.labels_in_own_face = on;
+        self
+    }
+
+    /// Draw the search field inside the opened list, on its own row below the
+    /// control (default off: it takes the control's row, so the row keeps its
+    /// place and height). The list keys still reach the list first.
+    pub fn search_in_list(mut self, on: bool) -> Self {
+        self.search_in_list = on;
         self
     }
 
@@ -470,8 +508,12 @@ impl<'a> FontPicker<'a> {
             }
             let popup_w = control.width().max(320.0);
             let bounds = ctx.content_rect();
-            let wanted = ctx_h_total(ctrl_h, row_h, st.rows.len(), self.visible_rows);
-            let placement = choose_direction(control, wanted, bounds, ctrl_h + 5.0 * row_h);
+            // Inside the list, the search row takes a row of its own below
+            // the control.
+            let search_h = if self.search_in_list { ctrl_h } else { 0.0 };
+            let wanted = ctx_h_total(ctrl_h + search_h, row_h, st.rows.len(), self.visible_rows);
+            let placement =
+                choose_direction(control, wanted, bounds, ctrl_h + search_h + 5.0 * row_h);
             let up = placement.direction == crate::dropdown::Direction::Up;
             let mut x = control.left();
             if x + popup_w > bounds.right() {
@@ -488,10 +530,19 @@ impl<'a> FontPicker<'a> {
                     Vec2::new(popup_w, placement.height),
                 )
             };
-            // The search field sits on the control's own row, wherever the
-            // list extends, so the eye never leaves the control.
-            let search_rect =
-                Rect::from_min_size(Pos2::new(x, control.top()), Vec2::new(popup_w, ctrl_h));
+            // The search field sits on the control's own row by default, so
+            // the eye never leaves the control; asked for, it takes the first
+            // row inside the list instead (the approved mock's layout).
+            let search_rect = if self.search_in_list {
+                let top = if up {
+                    control.top() - ctrl_h
+                } else {
+                    control.bottom()
+                };
+                Rect::from_min_size(Pos2::new(x, top), Vec2::new(popup_w, ctrl_h))
+            } else {
+                Rect::from_min_size(Pos2::new(x, control.top()), Vec2::new(popup_w, ctrl_h))
+            };
             let body_rect = if up {
                 Rect::from_min_max(
                     Pos2::new(x, box_rect.top() + 1.0),
@@ -575,6 +626,7 @@ impl<'a> FontPicker<'a> {
             let scroll_to_cursor = std::mem::take(&mut st.scroll_to_cursor);
             let selected_key = self.selected_key.clone();
             let sample = self.sample.clone();
+            let labels_in_own_face = self.labels_in_own_face;
             let load = self.load;
             let search_id = id.with("search");
             let parent_layer = ui.layer_id();
@@ -588,6 +640,11 @@ impl<'a> FontPicker<'a> {
                 .constrain(false)
                 .sense(Sense::hover())
                 .show(&ctx, |pui| {
+                    // The contents are painted at absolute rectangles, so the
+                    // area would report no size and the pointer over the list
+                    // would not count as being over it: the wheel and hover
+                    // would go to whatever lies beneath.
+                    pui.set_min_size(box_rect.size());
                     pui.set_clip_rect(box_rect.expand(2.0));
                     let r = style.corner_radius;
                     pui.painter().rect_filled(box_rect, r, style.box_fill);
@@ -653,21 +710,39 @@ impl<'a> FontPicker<'a> {
                     }
                     let heading_font = FontId::proportional((font.size * 0.85).max(8.0));
                     let sample_w = (font.size * 3.2).min(popup_w * 0.35);
+                    // The More row is set off from the faces above it.
+                    let first_more = rows.iter().position(
+                        |r| matches!(r, Row::Choice(i) if choices[*i].group == FontGroup::More),
+                    );
+                    // The solid bar, as every framed kit part draws it; the
+                    // rows keep clear of it.
+                    let plain = body.style().clone();
+                    let scale = crate::theme::current_text_scale(&body);
+                    crate::manager_window::scroll_style(&mut body, scale);
                     egui::ScrollArea::vertical()
                         .id_salt(id.with("scroll"))
                         .max_height(body_rect.height())
                         .auto_shrink([false, false])
                         .show_rows(&mut body, row_h, rows.len(), |sui, range| {
+                            sui.set_style(plain);
                             sui.spacing_mut().item_spacing = Vec2::ZERO;
+                            let row_w = (sui.available_width() - 2.0).max(0.0);
                             for k in range {
                                 let (rect, row) = sui.allocate_exact_size(
-                                    Vec2::new(popup_w - 2.0, row_h),
+                                    Vec2::new(row_w, row_h),
                                     match rows[k] {
                                         Row::Heading(_) => Sense::hover(),
                                         Row::Choice(_) => Sense::click(),
                                     },
                                 );
                                 let rect = rect.translate(Vec2::new(1.0, 0.0));
+                                if Some(k) == first_more {
+                                    sui.painter().hline(
+                                        egui::Rangef::new(rect.left() + pad, rect.right() - pad),
+                                        rect.top(),
+                                        Stroke::new(1.0, style.text.gamma_multiply(0.15)),
+                                    );
+                                }
                                 let i = match rows[k] {
                                     Row::Heading(group) => {
                                         let text = group
@@ -713,13 +788,19 @@ impl<'a> FontPicker<'a> {
                                 } else {
                                     rect.right() - pad
                                 };
+                                let label_font = match (&c.face, labels_in_own_face) {
+                                    (Some(face), true) => {
+                                        runtime_fonts::name_in_own_face(sui.ctx(), face, font.size)
+                                    }
+                                    _ => font.clone(),
+                                };
                                 let shown = paint_text(
                                     sui,
                                     Pos2::new(rect.left() + pad, rect.center().y),
                                     label_right - rect.left() - pad,
                                     &c.label,
                                     false,
-                                    &font,
+                                    &label_font,
                                     style.text,
                                 );
                                 if let Some(face) = &c.face {
@@ -737,7 +818,7 @@ impl<'a> FontPicker<'a> {
                                     WidgetInfo::selected(Role::Button, true, is_current, &c.label)
                                 });
                                 let row = if shown != c.label {
-                                    row.on_hover_text(&c.label)
+                                    row.hover_hint(&c.label)
                                 } else {
                                     row
                                 };

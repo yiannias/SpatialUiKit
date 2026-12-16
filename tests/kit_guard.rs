@@ -59,7 +59,6 @@ const RULES: &[Rule] = &[
             ),
             ("command_status_panel.rs", 2, FOLLOW_UP_HOVER),
             ("dropdown.rs", 3, FOLLOW_UP_HOVER),
-            ("font_picker.rs", 1, FOLLOW_UP_HOVER),
             ("menu.rs", 3, FOLLOW_UP_HOVER),
             ("mini_ribbon.rs", 1, FOLLOW_UP_HOVER),
             ("search.rs", 2, FOLLOW_UP_HOVER),

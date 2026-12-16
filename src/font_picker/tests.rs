@@ -90,6 +90,31 @@ fn texts(out: &egui::FullOutput) -> Vec<(String, Pos2)> {
     v
 }
 
+/// Every painted text with the font family of its first section.
+fn text_families(out: &egui::FullOutput) -> Vec<(String, egui::FontFamily)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::FontFamily)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => {
+                let family = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map(|s| s.format.font_id.family.clone())
+                    .unwrap_or(egui::FontFamily::Proportional);
+                out.push((t.galley.text().to_owned(), family));
+            }
+            _ => {}
+        }
+    }
+    let mut v = Vec::new();
+    for c in &out.shapes {
+        walk(&c.shape, &mut v);
+    }
+    v
+}
+
 fn choices(n: usize) -> Vec<FontChoice> {
     let mut v = vec![FontChoice::special("inherit", "Each text's own")];
     v.push(FontChoice::face("Inter Doc", FontGroup::Document));
@@ -103,6 +128,27 @@ fn choices(n: usize) -> Vec<FontChoice> {
     v
 }
 
+/// The filled pills in `out`: the shared search field's well, by its shape.
+fn search_wells(out: &egui::FullOutput) -> Vec<Rect> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<Rect>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Rect(r)
+                if r.fill != Color32::TRANSPARENT
+                    && f32::from(r.corner_radius.nw) == (r.rect.height() / 2.0).round() =>
+            {
+                out.push(r.rect)
+            }
+            _ => {}
+        }
+    }
+    let mut wells = Vec::new();
+    for c in &out.shapes {
+        walk(&c.shape, &mut wells);
+    }
+    wells
+}
+
 /// One picker over `n` system faces; records picks, builder calls and loads.
 struct Fx {
     n: usize,
@@ -111,6 +157,7 @@ struct Fx {
     built: Cell<usize>,
     loads: RefCell<Vec<String>>,
     last: Option<Rect>,
+    search_in_list: bool,
 }
 
 impl Fx {
@@ -122,6 +169,7 @@ impl Fx {
             built: Cell::new(0),
             loads: RefCell::new(Vec::new()),
             last: None,
+            search_in_list: false,
         }
     }
     fn show(&mut self, ui: &mut Ui) {
@@ -135,6 +183,7 @@ impl Fx {
         let out = FontPicker::new("fp", &load)
             .selected(&self.current, &self.current, Some(&self.current))
             .at_rect(control())
+            .search_in_list(self.search_in_list)
             .choices(move || {
                 built.set(built.get() + 1);
                 choices(n)
@@ -456,23 +505,7 @@ fn the_search_field_sits_inset_in_the_control_row() {
     h.settle(2, &mut |ui| fx.show(ui));
     h.click(control().center(), &mut |ui| fx.show(ui));
     let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
-    // The shared field is the filled pill: corners of half its height.
-    let mut wells = Vec::new();
-    fn walk(shape: &egui::Shape, out: &mut Vec<Rect>) {
-        match shape {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            egui::Shape::Rect(r)
-                if r.fill != Color32::TRANSPARENT
-                    && f32::from(r.corner_radius.nw) == (r.rect.height() / 2.0).round() =>
-            {
-                out.push(r.rect)
-            }
-            _ => {}
-        }
-    }
-    for c in &out.shapes {
-        walk(&c.shape, &mut wells);
-    }
+    let wells = search_wells(&out);
     let want = Rect::from_min_size(control().min, Vec2::new(320.0, control().height()))
         .shrink2(Vec2::new(FIELD_INSET, 2.0));
     assert!(
@@ -481,6 +514,34 @@ fn the_search_field_sits_inset_in_the_control_row() {
             .any(|r| (r.min - want.min).length() < 0.01 && (r.max - want.max).length() < 0.01),
         "want {want:?}, wells {wells:?}"
     );
+}
+
+/// The search row can be drawn inside the opened list, under the control row,
+/// as the approved mock shows; the field still filters where it sits.
+#[test]
+fn the_search_row_can_sit_inside_the_opened_list() {
+    let mut h = Harness::new();
+    let mut fx = Fx::new(5);
+    fx.search_in_list = true;
+    h.settle(2, &mut |ui| fx.show(ui));
+    h.click(control().center(), &mut |ui| fx.show(ui));
+    h.settle(2, &mut |ui| fx.show(ui));
+    let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+    let wells = search_wells(&out);
+    let want = Rect::from_min_size(
+        Pos2::new(control().left() + FIELD_INSET, control().bottom() + 2.0),
+        Vec2::new(320.0 - 2.0 * FIELD_INSET, control().height() - 4.0),
+    );
+    assert!(
+        wells
+            .iter()
+            .any(|r| (r.min - want.min).length() < 0.01 && (r.max - want.max).length() < 0.01),
+        "want {want:?}, wells {wells:?}"
+    );
+    h.type_text("004", &mut |ui| fx.show(ui));
+    let t = texts(&h.frame(Vec::new(), &mut |ui| fx.show(ui)));
+    assert!(t.iter().any(|(s, _)| s == "System 004"), "{t:?}");
+    assert!(!t.iter().any(|(s, _)| s == "System 003"), "{t:?}");
 }
 
 /// Every closed control outlines itself in the one control line (a dropdown's,
@@ -560,4 +621,299 @@ fn the_closed_picker_is_one_row_control_tall() {
         }
         assert_eq!(height, want, "{percent}%");
     }
+}
+
+/// K1: a face's own name is drawn in that face only when the face is bound in
+/// this context and can write every letter of the name; a symbol face (whose
+/// name holds a character it lacks) and a face that was never loaded fall back
+/// to the interface font. The requested size is kept.
+#[test]
+fn a_name_is_drawn_in_its_own_face_only_when_it_can_write_it() {
+    let mut h = Harness::new();
+    h.settle(3, &mut |ui| {
+        let load = |_: &str| -> Option<FontBytes> { Some((std::borrow::Cow::Borrowed(INTER), 0)) };
+        let _ = runtime_fonts::face(ui.ctx(), "Inter", load);
+        let _ = runtime_fonts::face(ui.ctx(), "Symbols \u{6f22}", load);
+    });
+    let (mut text, mut symbol, mut missing) = (None, None, None);
+    h.frame(Vec::new(), &mut |ui| {
+        text = Some(runtime_fonts::name_in_own_face(ui.ctx(), "Inter", 14.0));
+        symbol = Some(runtime_fonts::name_in_own_face(
+            ui.ctx(),
+            "Symbols \u{6f22}",
+            14.0,
+        ));
+        missing = Some(runtime_fonts::name_in_own_face(ui.ctx(), "Nowhere", 14.0));
+    });
+    let text = text.unwrap();
+    assert_eq!(text.family, egui::FontFamily::Name("Inter".into()));
+    assert_eq!(text.size, 14.0);
+    assert_eq!(
+        symbol.unwrap().family,
+        egui::FontFamily::Proportional,
+        "a face that cannot write its name"
+    );
+    assert_eq!(
+        missing.unwrap().family,
+        egui::FontFamily::Proportional,
+        "a face not bound here"
+    );
+}
+
+/// K2: `labels_in_own_face` draws each row's name in the face it names, and
+/// only when that face is usable and can write the name; off (the default),
+/// rows keep the caller's font.
+#[test]
+fn row_labels_can_be_drawn_in_their_own_faces() {
+    let load = |name: &str| -> Option<FontBytes> {
+        (name == "Inter").then(|| (std::borrow::Cow::Borrowed(INTER), 0))
+    };
+    let mono = FontId::monospace(14.0);
+    let choices = || {
+        vec![
+            FontChoice::face("Inter", FontGroup::System),
+            FontChoice::face("Nowhere", FontGroup::System),
+        ]
+    };
+    // Off (the default): the row's name stays in the caller's font.
+    let mut h = Harness::new();
+    let mut plain = |ui: &mut Ui| {
+        let _ = FontPicker::new("fp-plain", &load)
+            .selected("Inter", "Current", Some("Inter"))
+            .at_rect(control())
+            .font(mono.clone())
+            .choices(choices)
+            .show(ui);
+    };
+    h.settle(2, &mut plain);
+    h.click(control().center(), &mut plain);
+    h.settle(6, &mut plain);
+    let t = text_families(&h.frame(Vec::new(), &mut plain));
+    assert!(
+        t.iter()
+            .any(|(s, f)| s == "Inter" && *f == egui::FontFamily::Monospace),
+        "{t:?}"
+    );
+
+    // On: the name is drawn in its face; a face that cannot be loaded falls
+    // back to the interface font.
+    let mut h = Harness::new();
+    let mut own = |ui: &mut Ui| {
+        let _ = FontPicker::new("fp-own", &load)
+            .selected("Inter", "Current", Some("Inter"))
+            .at_rect(control())
+            .font(mono.clone())
+            .labels_in_own_face(true)
+            .choices(choices)
+            .show(ui);
+    };
+    h.settle(2, &mut own);
+    h.click(control().center(), &mut own);
+    h.settle(6, &mut own);
+    let t = text_families(&h.frame(Vec::new(), &mut own));
+    let family = |name: &str| t.iter().find(|(s, _)| s == name).map(|(_, f)| f.clone());
+    assert_eq!(
+        family("Inter"),
+        Some(egui::FontFamily::Name("Inter".into())),
+        "{t:?}"
+    );
+    assert_eq!(
+        family("Nowhere"),
+        Some(egui::FontFamily::Proportional),
+        "{t:?}"
+    );
+}
+
+/// K3: the wheel scrolls the open list, and its bar is the solid one:
+/// always drawn, 7.5 wide, in the theme's grip ink.
+#[test]
+fn the_open_list_scrolls_with_the_wheel_and_has_the_solid_bar() {
+    let mut h = Harness::new();
+    let mut fx = Fx::new(60);
+    h.settle(2, &mut |ui| fx.show(ui));
+    h.click(control().center(), &mut |ui| fx.show(ui));
+    h.settle(4, &mut |ui| fx.show(ui));
+    // The pointer over the list, so the wheel goes to it.
+    h.frame(
+        vec![Event::PointerMoved(
+            control().center() + Vec2::new(0.0, 80.0),
+        )],
+        &mut |ui| fx.show(ui),
+    );
+    let row_y = |h: &mut Harness, fx: &mut Fx| {
+        texts(&h.frame(Vec::new(), &mut |ui| fx.show(ui)))
+            .into_iter()
+            .find(|(s, _)| s == "System 005")
+            .map(|(_, p)| p.y)
+    };
+    let before = row_y(&mut h, &mut fx).expect("row 5 visible");
+    h.frame(
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }],
+        &mut |ui| fx.show(ui),
+    );
+    h.settle(8, &mut |ui| fx.show(ui));
+    let after = row_y(&mut h, &mut fx).expect("row 5 still visible");
+    assert!(
+        after < before - 10.0,
+        "the wheel moved the list: {before} -> {after}"
+    );
+
+    let out = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+    let popup = fx.last.expect("open");
+    let mut fills = Vec::new();
+    fn walk(shape: &egui::Shape, out: &mut Vec<(Rect, Color32)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => out.push((r.rect, r.fill)),
+            _ => {}
+        }
+    }
+    for c in &out.shapes {
+        walk(&c.shape, &mut fills);
+    }
+    // Solid: an always-drawn, opaque bar the full width (a floating bar is a
+    // sliver and only shows its background while hovered).
+    let bar = fills
+        .iter()
+        .find(|(r, f)| {
+            f.a() == 255
+                && r.width() >= 7.0
+                && r.width() <= 8.5
+                && (r.right() - popup.right()).abs() < 0.5
+        })
+        .map(|(r, _)| *r)
+        .unwrap_or_else(|| panic!("no solid bar: {fills:?}"));
+    assert!(
+        fills
+            .iter()
+            .any(|(r, f)| f.a() == 255 && *r != bar && bar.contains_rect(*r)),
+        "no handle inside the bar: {fills:?}"
+    );
+}
+
+/// K4: a row whose name had to be shortened carries the full name as its
+/// hover hint, through the shared hint switch (nothing while hints are off).
+#[test]
+fn a_truncated_row_carries_the_full_label_as_its_hint() {
+    let long = "A very long face name that will not fit in a row";
+    let mut h = Harness::new();
+    let mut show = |ui: &mut Ui| {
+        let load = |_: &str| -> Option<FontBytes> { Some((std::borrow::Cow::Borrowed(INTER), 0)) };
+        let _ = FontPicker::new("fp-hint", &load)
+            .at_rect(control())
+            .choices(|| vec![FontChoice::face(long, FontGroup::System)])
+            .show(ui);
+    };
+    h.settle(2, &mut show);
+    h.click(control().center(), &mut show);
+    h.settle(2, &mut show);
+    let row_y = texts(&h.frame(Vec::new(), &mut show))
+        .into_iter()
+        .find(|(s, _)| s.starts_with("A very long"))
+        .map(|(_, p)| p.y)
+        .expect("the row is drawn");
+    h.frame(
+        vec![Event::PointerMoved(Pos2::new(100.0, row_y))],
+        &mut show,
+    );
+    crate::tooltips::set_enabled(&h.ctx, false);
+    h.settle(45, &mut show);
+    let t = texts(&h.frame(Vec::new(), &mut show));
+    assert!(!t.iter().any(|(s, _)| s == long), "hints off: {t:?}");
+    crate::tooltips::set_enabled(&h.ctx, true);
+    h.frame(
+        vec![Event::PointerMoved(Pos2::new(101.0, row_y))],
+        &mut show,
+    );
+    h.settle(45, &mut show);
+    let t = texts(&h.frame(Vec::new(), &mut show));
+    assert!(t.iter().any(|(s, _)| s == long), "hints on: {t:?}");
+}
+
+/// K5: the More row is listed last, under no heading of its own.
+#[test]
+fn more_is_listed_last_without_a_heading() {
+    let mut c = choices(2);
+    c.push(FontChoice {
+        key: "more".to_owned(),
+        label: "More typefaces...".to_owned(),
+        face: None,
+        group: FontGroup::More,
+    });
+    let lower: Vec<String> = c.iter().map(|c| c.label.to_lowercase()).collect();
+    let rows = build_rows(&c, &lower, "", &[]);
+    assert_eq!(rows.last(), Some(&Row::Choice(c.len() - 1)));
+    assert_eq!(FontGroup::More.heading(), None);
+    assert!(
+        !rows
+            .iter()
+            .any(|r| *r == Row::Heading(Some(FontGroup::More))),
+        "{rows:?}"
+    );
+    let n = rows.len();
+    assert!(
+        matches!(rows[n - 2], Row::Choice(i) if c[i].group == FontGroup::System),
+        "{rows:?}"
+    );
+}
+
+/// K5: the separator line is painted above the More row, inside the list.
+#[test]
+fn the_more_row_is_drawn_after_a_separator_line() {
+    let mut h = Harness::new();
+    let mut show = |ui: &mut Ui| {
+        let load = |_: &str| -> Option<FontBytes> { Some((std::borrow::Cow::Borrowed(INTER), 0)) };
+        let _ = FontPicker::new("fp-more", &load)
+            .at_rect(control())
+            .choices(|| {
+                vec![
+                    FontChoice::face("Inter", FontGroup::System),
+                    FontChoice {
+                        key: "more".to_owned(),
+                        label: "More typefaces...".to_owned(),
+                        face: None,
+                        group: FontGroup::More,
+                    },
+                ]
+            })
+            .show(ui);
+    };
+    h.settle(2, &mut show);
+    h.click(control().center(), &mut show);
+    h.settle(4, &mut show);
+    let out = h.frame(Vec::new(), &mut show);
+    let rows: Vec<(String, Pos2)> = texts(&out)
+        .into_iter()
+        .filter(|(_, p)| p.y > control().bottom())
+        .collect();
+    let y_of = |name: &str| rows.iter().find(|(s, _)| s == name).map(|(_, p)| p.y);
+    let more = y_of("More typefaces...").expect("the More row");
+    let inter = y_of("Inter").expect("the face row");
+    assert!(more > inter, "More is the last row: {rows:?}");
+    let mut lines = Vec::new();
+    fn walk(shape: &egui::Shape, out: &mut Vec<[Pos2; 2]>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::LineSegment { points, .. } => out.push(*points),
+            _ => {}
+        }
+    }
+    for c in &out.shapes {
+        walk(&c.shape, &mut lines);
+    }
+    assert!(
+        lines.iter().any(|[a, b]| {
+            (a.y - b.y).abs() < 0.01
+                && a.y < more
+                && a.y > more - 30.0
+                && a.x.min(b.x) >= control().left() - 2.0
+        }),
+        "no separator above More: {lines:?} (More at y {more})"
+    );
 }

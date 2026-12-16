@@ -130,6 +130,54 @@ pub fn is_requested(ctx: &egui::Context, name: &str) -> bool {
     })
 }
 
+fn readable_names_id() -> egui::Id {
+    egui::Id::unique("spatial_ui_kit_runtime_fonts_readable_names")
+}
+
+/// Whether `family` can draw every letter of its own name. A symbol or
+/// dingbat face shows pictures or boxes instead of letters, so its name is
+/// written in the interface font instead. Asked once per family and
+/// remembered in the context (a font's character table does not change).
+fn writes_its_name(ctx: &egui::Context, family: &str, font: &egui::FontId) -> bool {
+    let cache = ctx.data(|data| data.get_temp::<HashMap<String, bool>>(readable_names_id()));
+    if let Some(readable) = cache.as_ref().and_then(|cache| cache.get(family)) {
+        return *readable;
+    }
+    let readable = ctx.fonts_mut(|fonts| {
+        family
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .all(|c| fonts.has_glyph(font, c))
+    });
+    let mut cache = cache.unwrap_or_default();
+    cache.insert(family.to_owned(), readable);
+    ctx.data_mut(|data| data.insert_temp(readable_names_id(), cache));
+    readable
+}
+
+/// The font a face's own name is written in: the face itself when it is
+/// bound in this context and can write every letter of `family`, else the
+/// interface font (`Proportional`). `size` is kept either way.
+///
+/// Registers nothing: a face becomes usable through [`face`] (or
+/// [`prefetch`]) in an earlier frame, so a list that also draws each face's
+/// sample gets its names in their faces from the next frame on.
+pub fn name_in_own_face(ctx: &egui::Context, family: &str, size: f32) -> egui::FontId {
+    let bound_family = ctx.data(|d| {
+        d.get_temp::<Registry>(registry_id())
+            .and_then(|r| match r.entries.get(family) {
+                Some(Entry::Requested(family, _)) => Some(family.clone()),
+                _ => None,
+            })
+    });
+    let face = bound_family.filter(|family| bound(ctx, family));
+    let chosen = match face {
+        Some(face) if writes_its_name(ctx, family, &egui::FontId::new(size, face.clone())) => face,
+        _ => egui::FontFamily::Proportional,
+    };
+    egui::FontId::new(size, chosen)
+}
+
 fn bound(ctx: &egui::Context, family: &egui::FontFamily) -> bool {
     ctx.fonts(|f| f.definitions().families.contains_key(family))
 }
