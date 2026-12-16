@@ -27,12 +27,17 @@
 //! caller's value: every field method takes its value by copy or by reference
 //! and reports.
 //!
+//! A row whose control wraps to more than one line sets [`SettingRow::grow`]
+//! and takes that control's height. A caller that must act after the row is
+//! drawn (a reset side effect, help over the row collecting the control's
+//! responses) chains [`SettingRowOutput::after`] on the returned output.
+//!
 //! [`FoldingGroup`]: crate::folding_group::FoldingGroup
 //! [`GroupRows::row`]: crate::folding_group::GroupRows::row
 
 use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 
-use crate::property_rows::{draw_mark, ellipsize, PropertyMark};
+use crate::property_rows::{PropertyMark, draw_mark, ellipsize};
 use crate::tooltips::ResponseTooltipExt;
 use crate::{manager_window, spacing, text_centre, theme};
 
@@ -119,6 +124,7 @@ pub struct SettingRow<'a> {
     note: Option<&'a str>,
     hint: Option<&'a str>,
     disabled: Option<&'a str>,
+    grow: bool,
 }
 
 /// What a drawn row reports back.
@@ -129,8 +135,22 @@ pub struct SettingRowOutput<R> {
     pub reset: bool,
     /// The whole row.
     pub row: Rect,
-    /// The control's rectangle: the control column, 22 tall.
+    /// The control's rectangle: the control column, 22 tall (in a
+    /// [`SettingRow::grow`] row, the grown line). See [`SettingRow::grow`].
     pub control: Rect,
+}
+
+impl<R> SettingRowOutput<R> {
+    /// Runs `hook(ui, &output)` once, after the row and its control have been
+    /// drawn this frame, and returns the output unchanged, so the hook can be
+    /// chained on any row, [`SettingRow::show`] or a field method alike. The
+    /// Dimension window hangs its reset side effect and its row help (over
+    /// the whole row, collecting the inner responses) on it, exactly where
+    /// its own row wrapper does today; the kit draws, the caller decides.
+    pub fn after(self, ui: &mut Ui, hook: impl FnOnce(&mut Ui, &Self)) -> Self {
+        hook(ui, &self);
+        self
+    }
 }
 
 impl<'a> SettingRow<'a> {
@@ -142,6 +162,7 @@ impl<'a> SettingRow<'a> {
             note: None,
             hint: None,
             disabled: None,
+            grow: false,
         }
     }
 
@@ -178,6 +199,17 @@ impl<'a> SettingRow<'a> {
         self
     }
 
+    /// The row grows to its control's height (plus 8 points) when the control
+    /// is taller than one line, as a wrapping trigger list is in the Mouse
+    /// window. The control is drawn first, at the one-line height, and the
+    /// row then takes the taller of one line and what the control used, so
+    /// the next row starts below it. Off by default: a plain row allocates
+    /// its fixed line first, exactly as before.
+    pub fn grow(mut self) -> Self {
+        self.grow = true;
+        self
+    }
+
     /// Draws the row in `ui`, whose left edge is the label's (a group's rows
     /// are already indented by their group), and runs `add` in the control
     /// column.
@@ -205,41 +237,83 @@ impl<'a> SettingRow<'a> {
             0.0
         };
         let control_h = spacing::row_control_height(ui, &font);
-        let line_h = (ROW_HEIGHT * s).max(control_h + 8.0 * s);
+        let min_line_h = (ROW_HEIGHT * s).max(control_h + 8.0 * s);
 
         // One allocation to the right edge, with no gap after it: the host's
         // item spacing must not add to the 30 points.
         let width = (columns.right - label_x).max(0.0);
         let gap = ui.spacing().item_spacing.y;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let (row, _) = ui.allocate_exact_size(Vec2::new(width, line_h + note_h), Sense::hover());
-        ui.spacing_mut().item_spacing.y = gap;
-        let centre_y = row.top() + line_h / 2.0;
-
-        // The control: 22 tall, centred on the line, in the one column.
-        let control = Rect::from_min_max(
-            Pos2::new(columns.control, centre_y - control_h / 2.0),
-            Pos2::new(
-                columns.right.max(columns.control),
-                centre_y + control_h / 2.0,
-            ),
-        );
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .max_rect(control)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        if !enabled {
-            child.disable();
-        }
-        let inner = add(&mut child);
-        if let Some(suffix) = self.suffix {
-            child.add_space(SUFFIX_GAP * s);
-            let muted = manager_window::muted_ink(&child);
-            child.add(
-                egui::Label::new(RichText::new(suffix).font(font.clone()).color(muted)).extend(),
+        let (line_h, row, control, inner) = if self.grow {
+            // Draw the control first, at the one-line height, and measure it:
+            // a wrapping control (a trigger list) takes more lines than the
+            // one allocated here, and the row grows to what it used.
+            let top_y = ui.cursor().min.y;
+            let first = Rect::from_min_size(
+                Pos2::new(columns.control, top_y + (min_line_h - control_h) / 2.0),
+                Vec2::new((columns.right - columns.control).max(0.0), control_h),
             );
-        }
+            let mut child = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(first)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            if !enabled {
+                child.disable();
+            }
+            let inner = add(&mut child);
+            if let Some(suffix) = self.suffix {
+                child.add_space(SUFFIX_GAP * s);
+                let muted = manager_window::muted_ink(&child);
+                child.add(
+                    egui::Label::new(RichText::new(suffix).font(font.clone()).color(muted))
+                        .extend(),
+                );
+            }
+            let line_h = min_line_h.max(child.min_rect().height() + 8.0 * s);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (row, _) =
+                ui.allocate_exact_size(Vec2::new(width, line_h + note_h), Sense::hover());
+            ui.spacing_mut().item_spacing.y = gap;
+            let control = Rect::from_min_max(
+                Pos2::new(columns.control, row.top()),
+                Pos2::new(columns.right.max(columns.control), row.top() + line_h),
+            );
+            (line_h, row, control, inner)
+        } else {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (row, _) =
+                ui.allocate_exact_size(Vec2::new(width, min_line_h + note_h), Sense::hover());
+            ui.spacing_mut().item_spacing.y = gap;
+            let centre_y = row.top() + min_line_h / 2.0;
+
+            // The control: 22 tall, centred on the line, in the one column.
+            let control = Rect::from_min_max(
+                Pos2::new(columns.control, centre_y - control_h / 2.0),
+                Pos2::new(
+                    columns.right.max(columns.control),
+                    centre_y + control_h / 2.0,
+                ),
+            );
+            let mut child = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(control)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            if !enabled {
+                child.disable();
+            }
+            let inner = add(&mut child);
+            if let Some(suffix) = self.suffix {
+                child.add_space(SUFFIX_GAP * s);
+                let muted = manager_window::muted_ink(&child);
+                child.add(
+                    egui::Label::new(RichText::new(suffix).font(font.clone()).color(muted))
+                        .extend(),
+                );
+            }
+            (min_line_h, row, control, inner)
+        };
+        let centre_y = row.top() + line_h / 2.0;
 
         // The mark sits in the gutter before the control column, so it never
         // meets a group's branch at the label's left.
@@ -371,6 +445,41 @@ impl<'a> SettingRow<'a> {
         })
     }
 
+    /// This row with a number field that writes and reads through the
+    /// caller's `format` and `parse`, at the shared number width: the
+    /// Dimension window's line-weight field, shown "0.25 mm" and read back
+    /// with or without the "mm" either way. `inner.0` is the value when the
+    /// field committed one this frame (the same Done the plain
+    /// [`Self::number`] reports), `inner.1` is the field's own response, and
+    /// the caller's value is never written. A field whose text is in the
+    /// document's units is the caller's own, drawn through [`Self::show`]:
+    /// the kit formats only what the caller hands it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn formatted_number(
+        self,
+        ui: &mut Ui,
+        columns: &SettingColumns,
+        id: egui::Id,
+        value: f64,
+        range: std::ops::RangeInclusive<f64>,
+        followed: bool,
+        format: impl Fn(f64) -> String + 'a,
+        parse: impl Fn(&str) -> Option<f64> + 'a,
+    ) -> SettingRowOutput<(Option<f64>, egui::Response)> {
+        self.show(ui, columns, |ui| {
+            let mut next = value;
+            let out = crate::value_field::NumberField::new(&mut next, range)
+                .id(id)
+                .width(columns.number_width())
+                .followed(followed)
+                .formatter(format)
+                .parser(parse)
+                .show_edit(ui);
+            let committed = (out.edit == crate::value_field::NumberEdit::Done).then_some(next);
+            (committed, out.response)
+        })
+    }
+
     /// This row with a dropdown over `items` filling the control column.
     /// `inner.0` is the picked item when one was picked this frame, `None`
     /// otherwise, and `inner.1` is the dropdown's own response, for a caller
@@ -397,6 +506,52 @@ impl<'a> SettingRow<'a> {
             for item in items {
                 dropdown = dropdown.option(crate::dropdown::DropdownOption::new(label(item)));
             }
+            let picked = dropdown.show(ui);
+            (
+                picked.chosen.map(|index| items[index].clone()),
+                picked.response,
+            )
+        })
+    }
+
+    /// This row with a styled dropdown: [`Self::choice`] with the caller's
+    /// `followed` and `truncate` choices, a thumbnail painter per item
+    /// (`thumb` returns `None` for a plain entry), and `configure` applied to
+    /// the built dropdown with the control's own `Ui`, so a caller keeps its
+    /// exact font, bounds, placement, and custom face (the Dimension
+    /// window's choices and its end-mark dropdown, which paints its face by
+    /// hand). `inner.0` is the picked item when one was picked this frame,
+    /// `inner.1` is the dropdown's own response, and `reset` is the changed
+    /// mark's click, as in [`Self::choice`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn choice_with<T: Clone + PartialEq>(
+        self,
+        ui: &mut Ui,
+        columns: &SettingColumns,
+        id: impl std::hash::Hash + std::fmt::Debug,
+        current: &T,
+        items: &[T],
+        label: impl Fn(&T) -> String,
+        followed: bool,
+        truncate: bool,
+        thumb: impl Fn(&T) -> Option<crate::dropdown::ThumbPaint<'a>>,
+        configure: impl FnOnce(crate::dropdown::Dropdown<'a>, &Ui) -> crate::dropdown::Dropdown<'a>,
+    ) -> SettingRowOutput<(Option<T>, egui::Response)> {
+        self.show(ui, columns, |ui| {
+            let mut dropdown: crate::dropdown::Dropdown<'a> = crate::dropdown::Dropdown::new(id)
+                .width(ui.available_width())
+                .selected_text(label(current))
+                .selected(items.iter().position(|item| item == current))
+                .followed(followed);
+            if truncate {
+                dropdown = dropdown.truncate();
+            }
+            for item in items {
+                let mut option = crate::dropdown::DropdownOption::new(label(item));
+                option.thumb = thumb(item);
+                dropdown = dropdown.option(option);
+            }
+            let dropdown = configure(dropdown, ui);
             let picked = dropdown.show(ui);
             (
                 picked.chosen.map(|index| items[index].clone()),

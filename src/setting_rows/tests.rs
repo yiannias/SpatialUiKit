@@ -431,9 +431,11 @@ fn a_disabled_row_is_gray_cannot_be_pressed_and_says_why() {
     // The hint is there over the label too.
     let on_label = Pos2::new(cols.left + 10.0, TOP + 15.0);
     let hinted = settle(&ctx, 400.0, Some(on_label), &mut body);
-    assert!(texts(&hinted)
-        .iter()
-        .any(|(t, _)| t == "Turn on the tick line first."));
+    assert!(
+        texts(&hinted)
+            .iter()
+            .any(|(t, _)| t == "Turn on the tick line first.")
+    );
 }
 
 #[test]
@@ -1243,4 +1245,211 @@ fn setting_labels_read_in_every_theme_enabled_and_disabled() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// K8: a growing row takes the height of its wrapped control (the Mouse
+/// window's trigger lists wrap), so the next row starts below the control
+/// instead of under it, and the reported control rect spans the grown line.
+#[test]
+fn a_growing_row_grows_to_its_wrapped_control_and_clears_the_next_row() {
+    let ctx = ctx_at(100);
+    let first = std::cell::Cell::new(Rect::NOTHING);
+    let first_control = std::cell::Cell::new(Rect::NOTHING);
+    let second_top = std::cell::Cell::new(0.0f32);
+    let chips = std::cell::RefCell::new(Vec::<Rect>::new());
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Pan").grow().show(ui, &cols, |ui| {
+            let mut rects = Vec::new();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                for label in [
+                    "Left hold and drag",
+                    "Left click-move-click",
+                    "Middle button",
+                    "Right button",
+                ] {
+                    rects.push(ui.add(egui::Button::new(label)).rect);
+                }
+            });
+            rects
+        });
+        first.set(out.row);
+        first_control.set(out.control);
+        *chips.borrow_mut() = out.inner.clone();
+        let out = SettingRow::new("Next").show(ui, &cols, |ui| ui.add(egui::Button::new("x")));
+        second_top.set(out.row.top());
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let (row, control) = (first.get(), first_control.get());
+    let chips = chips.borrow();
+    assert!(row.height() > 30.0, "the row grew past one line: {row:?}");
+    assert!(
+        (second_top.get() - row.bottom()).abs() < 0.01,
+        "the next row starts at the grown row's bottom: top {} bottom {}",
+        second_top.get(),
+        row.bottom()
+    );
+    let last = chips.last().expect("chips drawn");
+    assert!(
+        last.bottom() <= row.bottom() + 0.01,
+        "the wrapped control fits inside the row: {last:?} in {row:?}"
+    );
+    assert!(
+        last.top() > chips[0].top(),
+        "the control really wrapped past one line: {last:?} in {row:?}"
+    );
+    assert!(
+        (control.height() - row.height()).abs() < 0.01 && control.left() == chips[0].left(),
+        "the reported control spans the grown line at the column: {control:?} in {row:?}"
+    );
+}
+
+/// K8: the post-show hook runs once with the finished output: the reset flag
+/// and the inner responses (the Dimension row's reset side effect and help).
+#[test]
+fn the_after_hook_sees_the_reset_and_the_inner_response() {
+    let ctx = ctx_at(100);
+    let hook_reset = std::cell::Cell::new(false);
+    let hook_inner = std::cell::Cell::new(Rect::NOTHING);
+    let hook_row = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Printable")
+            .mark(PropertyMark::Set {
+                reset_to: Some("Off"),
+            })
+            .switch(ui, &cols, false)
+            .after(ui, |_ui, out| {
+                hook_reset.set(hook_reset.get() | out.reset);
+                hook_inner.set(out.inner.1.rect);
+                hook_row.set(out.row);
+            });
+        let _ = out;
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let dot = Pos2::new(hook_inner.get().left() - 8.0, TOP + 15.0);
+    click_at(&ctx, dot, &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    assert!(hook_reset.get(), "the hook saw the mark's reset click");
+    assert!(
+        hook_inner.get().is_finite() && hook_inner.get().width() > 0.0,
+        "the hook saw the switch's own response: {:?}",
+        hook_inner.get()
+    );
+    assert!(
+        hook_row.get().contains_rect(hook_inner.get()),
+        "the hook saw the row around the control: {:?} in {:?}",
+        hook_inner.get(),
+        hook_row.get()
+    );
+}
+
+/// K8: a formatted number field writes and reads through the caller's format
+/// and parser (the Dimension line-weight field: "0.25 mm"), commits on Enter,
+/// and leaves the caller's value alone.
+#[test]
+fn formatted_number_commits_through_the_callers_format_and_parser() {
+    let ctx = ctx_at(100);
+    let committed = std::cell::Cell::new(None);
+    let response_rect = std::cell::Cell::new(Rect::NOTHING);
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let out = SettingRow::new("Tick line weight").formatted_number(
+            ui,
+            &cols,
+            Id::unique("formatted_weight_test"),
+            1.0,
+            0.0..=100.0,
+            false,
+            |v| format!("{v} mm"),
+            |text| {
+                let text = text.trim().strip_suffix("mm").unwrap_or(text.trim());
+                text.trim().parse::<f64>().ok().filter(|v| *v >= 0.0)
+            },
+        );
+        response_rect.set(out.inner.1.rect);
+        if out.inner.0.is_some() {
+            committed.set(out.inner.0);
+        }
+    };
+    let resting = settle(&ctx, 400.0, None, &mut body);
+    assert!(
+        texts(&resting).iter().any(|(t, _)| t == "1 mm"),
+        "resting shows the formatted value: {:?}",
+        texts(&resting)
+    );
+    assert_eq!(committed.get(), None, "resting commits nothing");
+    click_at(&ctx, response_rect.get().center(), &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    type_and_enter(&ctx, "2.5 mm", &mut body);
+    assert_eq!(
+        committed.get(),
+        Some(2.5),
+        "Enter commits the parsed, formatted number"
+    );
+}
+
+/// K8: the styled choice carries followed and truncated text fills the
+/// column, paints each option's thumbnail in the open dropdown, and reports
+/// the pick (the Dimension choices and end-mark dropdown).
+#[test]
+fn styled_choice_paints_thumbs_truncates_and_reports_the_pick() {
+    let ctx = ctx_at(100);
+    let items: [&str; 3] = ["A very long alpha name that will not fit", "Beta", "Gamma"];
+    let picked = std::cell::Cell::new(None);
+    let control_at = std::cell::Cell::new(Rect::NOTHING);
+    let response_rect = std::cell::Cell::new(Rect::NOTHING);
+    let thumbs = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Rect>::new()));
+    let thumbs_seen = thumbs.clone();
+    let mut body = |ui: &mut Ui| {
+        let cols = SettingColumns::for_ui(ui);
+        let seen = thumbs_seen.clone();
+        let out = SettingRow::new("Left end").choice_with(
+            ui,
+            &cols,
+            "styled_choice_test",
+            &items[0],
+            &items,
+            |s| (*s).to_owned(),
+            true,
+            true,
+            move |_item| {
+                let seen = seen.clone();
+                Some(Box::new(move |ui: &Ui, r: Rect| {
+                    seen.borrow_mut().push(r);
+                    ui.painter().rect_filled(r, 0.0, egui::Color32::RED);
+                }))
+            },
+            |dropdown, _ui| dropdown,
+        );
+        control_at.set(out.control);
+        response_rect.set(out.inner.1.rect);
+        if out.inner.0.is_some() {
+            picked.set(out.inner.0);
+        }
+    };
+    settle(&ctx, 400.0, None, &mut body);
+    let (response, control) = (response_rect.get(), control_at.get());
+    assert!(
+        (response.left() - control.left()).abs() < 1.0
+            && response.width() > control.width() - 20.0
+            && response.width() <= control.width() + 0.01,
+        "the truncated face fills the column: {response:?} in {control:?}"
+    );
+    click_at(&ctx, response.center(), &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    let opened = frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    assert!(
+        !thumbs.borrow().is_empty(),
+        "the open dropdown painted the option thumbnails"
+    );
+    let beta = texts(&opened)
+        .into_iter()
+        .find(|(t, _)| t == "Beta")
+        .map(|(_, p)| p)
+        .expect("the open dropdown paints its options");
+    click_at(&ctx, beta, &mut body);
+    frame(&ctx, next(&ctx), 400.0, Vec::new(), &mut body);
+    assert_eq!(picked.get(), Some("Beta"), "the pick is reported");
 }
