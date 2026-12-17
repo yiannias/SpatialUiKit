@@ -126,7 +126,11 @@ pub fn layout_with_list_width(window: Rect, scale: f32, list_width: f32) -> Mana
     );
     let top = window.top() + FRAME_TOP * scale;
     let bottom = (footer_top - GAP * scale).max(top);
-    let width = (window.width() * LIST_SHARE).clamp(LIST_MIN_WIDTH * scale, list_width * scale);
+    // A cap under the least width is the least width: a list can never be
+    // narrower than its rows need, and clamp would panic on the inverted range.
+    let least = LIST_MIN_WIDTH * scale;
+    let cap = (list_width * scale).max(least);
+    let width = (window.width() * LIST_SHARE).clamp(least, cap);
     let side_left = left + width + GAP * scale;
     ManagerLayout {
         list: Rect::from_min_max(Pos2::new(left, top), Pos2::new(left + width, bottom)),
@@ -182,6 +186,10 @@ pub struct FooterHints<'a> {
     pub primary: Option<&'a str>,
     /// Whether Close can be pressed. True unless a window says otherwise
     /// (the Image Editor, while a job is pending).
+    ///
+    /// This is the footer's Close button only. The window's own X is not it:
+    /// [`request_close`] decides that, and the app decides what X does. A
+    /// disabled Close leaves X as it was.
     pub close_enabled: bool,
 }
 
@@ -253,7 +261,9 @@ impl<'a> ManagerWindow<'a> {
     }
 
     /// Sets the hover hints of the footer's buttons, and whether Close can be
-    /// pressed (see [`FooterHints`]).
+    /// pressed (see [`FooterHints`]). A disabled Close is the footer's button
+    /// alone: the window's own X still closes at once ([`request_close`]),
+    /// because the app decides what X does.
     pub fn footer_hints(mut self, hints: FooterHints<'a>) -> Self {
         self.hints = hints;
         self

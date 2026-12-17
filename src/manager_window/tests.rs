@@ -242,6 +242,33 @@ fn a_wider_list_is_asked_for_and_the_side_follows() {
     assert!(near(layout(window, 1.0).list.width(), LIST_WIDTH));
 }
 
+/// A list width under the least width is the least width, not a panic: the
+/// button row asks for one narrower than the list can be (2026-12-17).
+#[test]
+fn a_list_width_under_the_least_width_takes_the_least_width() {
+    let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+    for scale in [1.0, 1.25] {
+        let l = layout_with_list_width(window, scale, 100.0);
+        assert!(
+            near(l.list.width(), LIST_MIN_WIDTH * scale),
+            "{scale}: {:?}",
+            l.list
+        );
+        // And the side still follows it, never left of the list.
+        assert!(near(l.side.left() - l.list.right(), GAP * scale), "{scale}");
+    }
+    // Through the window too: the drawn list frame is the least width.
+    let mut w = Window::new();
+    w.list_width = 100.0;
+    w.frame(Vec::new());
+    let (_, shapes) = w.frame(Vec::new());
+    let frames = outlines(&shapes, 1.0);
+    assert!(
+        frames.iter().any(|r| near(r.width(), LIST_MIN_WIDTH)),
+        "{frames:?}"
+    );
+}
+
 #[test]
 fn the_full_width_body_spans_both_columns_between_the_margin_and_the_footer() {
     for zoom in [1.0_f32, 1.25] {
@@ -871,6 +898,62 @@ fn close_can_be_disabled_and_its_hint_says_why() {
     let out = w.press("Close");
     assert!(!out.close, "a disabled Close takes no click");
     assert!(!w.asking(), "and asks nothing");
+}
+
+/// The Tab stops of a fresh window, in order, until they come round again.
+fn tab_stops(close_enabled: bool) -> Vec<Id> {
+    let mut w = Window::new();
+    w.hints = FooterHints {
+        close_enabled,
+        ..Default::default()
+    };
+    w.frame(Vec::new());
+    let mut stops: Vec<Id> = Vec::new();
+    for _ in 0..12 {
+        w.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+        w.frame(Vec::new());
+        let focus = w.ctx.memory(|m| m.focused()).expect("a Tab stop");
+        if stops.contains(&focus) {
+            break;
+        }
+        stops.push(focus);
+    }
+    stops
+}
+
+/// A disabled Close is no stop for Tab, and Enter or Space at any stop that is
+/// left fires nothing. With Close enabled, the same walk does fire it.
+#[test]
+fn a_disabled_close_takes_no_key_and_no_tab_stop() {
+    let enabled = tab_stops(true);
+    let disabled = tab_stops(false);
+    assert_eq!(
+        enabled.len(),
+        disabled.len() + 1,
+        "Tab skips the disabled Close: {enabled:?} then {disabled:?}"
+    );
+
+    let mut w = Window::new();
+    w.hints = FooterHints {
+        close_enabled: false,
+        ..Default::default()
+    };
+    for _ in 0..12 {
+        w.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+        for answer in [Key::Enter, Key::Space] {
+            let (out, _) = w.frame(vec![key(answer, Modifiers::NONE)]);
+            assert!(!out.close, "{answer:?} fired a disabled Close");
+        }
+    }
+
+    // Not vacuous: on the enabled Close, Enter does close the window.
+    let mut w = Window::new();
+    let mut closed = false;
+    for _ in 0..12 {
+        w.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+        closed |= w.frame(vec![key(Key::Enter, Modifiers::NONE)]).0.close;
+    }
+    assert!(closed, "Enter on the enabled Close stops the window");
 }
 
 #[test]
