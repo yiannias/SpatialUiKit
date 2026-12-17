@@ -559,6 +559,10 @@ pub struct SideRow<'a> {
     pub right: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// The List / Thumbnails / Details switch at the row's right corner.
     pub view: Option<(&'a mut crate::style_list::ViewChoice, Id)>,
+    /// The scroll area's id salt. A side keeps its place under it, so each
+    /// caller keeps its own, and an old one is never renamed: a window that
+    /// had "side_search" keeps it.
+    pub scroll_id: &'a str,
 }
 
 /// The window's body: draw the list, any previews, then the side.
@@ -976,6 +980,7 @@ impl ManagerBody {
             count: crate::search::SearchCount::Hidden,
             right: None,
             view: None,
+            scroll_id: "side_search",
         };
         self.side_with_row(ui, row, contents)
     }
@@ -996,6 +1001,7 @@ impl ManagerBody {
             count,
             right,
             view,
+            scroll_id,
         } = row;
         let s = self.scale;
         let mut frame = self.parts.side;
@@ -1058,7 +1064,7 @@ impl ManagerBody {
                 (frame.bottom() - side_inset).max(below),
             ),
         );
-        let id = self.id.with("side_row");
+        let id = self.id.with(scroll_id);
         ui.scope_builder(UiBuilder::new().max_rect(room), |ui| {
             self.scroll(ui, id, room, contents)
         })

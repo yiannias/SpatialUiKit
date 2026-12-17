@@ -403,6 +403,125 @@ fn a_column_heading_sits_at_the_list_size_and_the_heading_line() {
     }
 }
 
+/// What a side row shows: the search row, or a named scroll place.
+#[derive(Clone, Copy)]
+enum SideMode {
+    Search,
+    Row(&'static str),
+}
+
+/// One side in a fixed context, with the first row's top kept so a scroll can
+/// be seen.
+struct SideScroll {
+    ctx: egui::Context,
+    query: String,
+    top: f32,
+    mode: SideMode,
+}
+
+impl SideScroll {
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        Self {
+            ctx,
+            query: String::new(),
+            top: 0.0,
+            mode: SideMode::Search,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        let mode = self.mode;
+        let query = &mut self.query;
+        let mut top = self.top;
+        let out = self.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ManagerWindow::new(Id::unique("side_scroll"), 1.0)
+                    .footer(Footer::default())
+                    .show(ui, |ui, b| {
+                        let contents = |ui: &mut Ui| {
+                            for i in 0..80 {
+                                let row = ui.label(format!("Row {i}"));
+                                if i == 0 {
+                                    top = row.rect.top();
+                                }
+                            }
+                        };
+                        match mode {
+                            SideMode::Search => {
+                                b.side_with_search(ui, query, "Search", contents);
+                            }
+                            SideMode::Row(scroll_id) => {
+                                b.side_with_row(
+                                    ui,
+                                    SideRow {
+                                        search: (query, "Search"),
+                                        count: crate::search::SearchCount::Hidden,
+                                        right: None,
+                                        view: None,
+                                        scroll_id,
+                                    },
+                                    contents,
+                                );
+                            }
+                        }
+                        BodyState::default()
+                    });
+            },
+        );
+        crate::layout_output(out);
+        self.top = top;
+    }
+}
+
+/// The review's point 1: `side_with_search` must keep the scroll place it has
+/// always had, "side_search". Going through the new side row must not rename
+/// it, or every existing side forgets where it was. It keeps the place across
+/// frames and gets it back after another side row took "side_row".
+#[test]
+fn a_side_with_search_keeps_its_old_scroll_place() {
+    let mut rig = SideScroll::new();
+    let side = layout(Rect::from_min_size(Pos2::ZERO, SIZE), 1.0).side;
+    rig.frame(vec![Event::PointerMoved(side.center())]);
+    rig.frame(Vec::new());
+    let before = rig.top;
+    let wheel = Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    };
+    for _ in 0..3 {
+        rig.frame(vec![wheel.clone()]);
+    }
+    for _ in 0..20 {
+        rig.frame(Vec::new());
+    }
+    let scrolled = rig.top;
+    assert!(
+        scrolled < before - 1.0,
+        "the wheel scrolled the side: {before} to {scrolled}"
+    );
+    // The same id keeps it.
+    rig.frame(Vec::new());
+    assert!(near(rig.top, scrolled), "{} vs {scrolled}", rig.top);
+    // A different id starts over...
+    rig.mode = SideMode::Row("side_row");
+    rig.frame(Vec::new());
+    assert!(near(rig.top, before), "{} vs {before}", rig.top);
+    // ...and the old id gives the old place back.
+    rig.mode = SideMode::Row("side_search");
+    rig.frame(Vec::new());
+    assert!(near(rig.top, scrolled), "{} vs {scrolled}", rig.top);
+}
+
 #[test]
 fn the_side_row_holds_the_search_a_control_and_a_three_view_switch() {
     let mut query = String::new();
@@ -423,6 +542,7 @@ fn the_side_row_holds_the_search_a_control_and_a_three_view_switch() {
                     ui.painter().rect_filled(rect, 0.0, Color32::RED);
                 }),
                 view: Some((&mut view, Id::unique("three_views"))),
+                scroll_id: "side_row",
             },
             |ui| room_top = ui.max_rect().top(),
         );

@@ -1134,6 +1134,8 @@ mod finite_rect_tests {
         ]
     }
 
+    // `Id::new` is `Id::unique` (egui id.rs:102): the same id every frame.
+    #[allow(deprecated)]
     fn run(place: Where, text: &str, digits: bool, multiline: bool, password: bool, ppp: f32) {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(ppp);
@@ -1158,7 +1160,7 @@ mod finite_rect_tests {
                         }
                         let shown = field
                             .with(|e| {
-                                let e = e.id(egui::Id::unique("f")).desired_width(120.0);
+                                let e = e.id(egui::Id::new("f")).desired_width(120.0);
                                 if password {
                                     e.password(true)
                                 } else {
@@ -1227,6 +1229,7 @@ mod finite_rect_tests {
 /// point of the box's middle, for text read by its digits, its lowercase
 /// letters, or its mark.
 #[test]
+#[allow(deprecated)]
 fn a_field_put_in_a_rect_centres_its_text_by_the_rule() {
     for (text, which) in [("0.20", 0), ("BEHDA", 1), ("bdfhklt", 2), ("continuous", 2)] {
         for ppp in [1.0, 1.25] {
@@ -1247,7 +1250,7 @@ fn a_field_put_in_a_rect_centres_its_text_by_the_rule() {
                         let shown = ui.put(
                             rect,
                             ValueField::singleline(&mut buffer)
-                                .with(|e| e.id(egui::Id::unique("p")).desired_width(150.0)),
+                                .with(|e| e.id(egui::Id::new("p")).desired_width(150.0)),
                         );
                         let font = crate::spacing::row_text_font(ui);
                         let middle = match which {
@@ -1281,6 +1284,7 @@ fn a_field_put_in_a_rect_centres_its_text_by_the_rule() {
 /// Chris's coder, 2026-12-13: a field drawn in `ui.put` into a rectangle taller
 /// than a row stretched to fill it. It is one row tall and centred in the rect.
 #[test]
+#[allow(deprecated)]
 fn a_field_put_in_a_tall_rect_is_one_row_tall_and_centred() {
     let ctx = egui::Context::default();
     let mut buffer = "name".to_owned();
@@ -1298,7 +1302,7 @@ fn a_field_put_in_a_tall_rect_is_one_row_tall_and_centred() {
                     .put(
                         slot,
                         ValueField::singleline(&mut buffer)
-                            .with(|e| e.id(egui::Id::unique("tall")).desired_width(150.0)),
+                            .with(|e| e.id(egui::Id::new("tall")).desired_width(150.0)),
                     )
                     .rect;
             },

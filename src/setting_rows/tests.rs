@@ -431,11 +431,9 @@ fn a_disabled_row_is_gray_cannot_be_pressed_and_says_why() {
     // The hint is there over the label too.
     let on_label = Pos2::new(cols.left + 10.0, TOP + 15.0);
     let hinted = settle(&ctx, 400.0, Some(on_label), &mut body);
-    assert!(
-        texts(&hinted)
-            .iter()
-            .any(|(t, _)| t == "Turn on the tick line first.")
-    );
+    assert!(texts(&hinted)
+        .iter()
+        .any(|(t, _)| t == "Turn on the tick line first."));
 }
 
 #[test]
@@ -1532,4 +1530,24 @@ fn color_field_reports_the_reset_and_shows_its_hint_on_label_and_swatch() {
             texts(&hinted)
         );
     }
+}
+
+/// Two rows with one label are told apart by a count over that label only,
+/// and the count restarts every frame: a row above with another label never
+/// moves the first one's id.
+#[test]
+fn the_same_label_count_counts_only_that_label_and_restarts_each_frame() {
+    let ctx = ctx_at(100);
+    let seen = std::cell::RefCell::new(Vec::new());
+    let mut body = |ui: &mut Ui| {
+        let mut seen = seen.borrow_mut();
+        seen.clear();
+        seen.push(same_label_index(ui, "Width"));
+        seen.push(same_label_index(ui, "Gap"));
+        seen.push(same_label_index(ui, "Width"));
+    };
+    frame(&ctx, 0.1, 300.0, Vec::new(), &mut body);
+    assert_eq!(*seen.borrow(), vec![0, 0, 1]);
+    frame(&ctx, 0.2, 300.0, Vec::new(), &mut body);
+    assert_eq!(*seen.borrow(), vec![0, 0, 1], "restarts every frame");
 }

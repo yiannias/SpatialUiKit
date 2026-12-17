@@ -496,8 +496,6 @@ fn the_list_keys_drive_the_list_while_the_search_field_has_focus() {
     assert_eq!(fx.picked.len(), 1);
 }
 
-/// The filter row draws the shared search field inset 4 px across and 2 px
-/// down the control's own row, so the row keeps its height and place.
 /// The box starts at the search row when it is inside the list: no empty
 /// strip the height of the control above it (the fault TW3 point 6 saw, 24
 /// points). Opening up, it ends at the search row instead.
@@ -549,6 +547,8 @@ fn the_search_inside_the_list_leaves_no_empty_strip_in_the_real_picker() {
     );
 }
 
+/// The filter row draws the shared search field inset 4 px across and 2 px
+/// down the control's own row, so the row keeps its height and place.
 #[test]
 fn the_search_field_sits_inset_in_the_control_row() {
     let mut h = Harness::new();

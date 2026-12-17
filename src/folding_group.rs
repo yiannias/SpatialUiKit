@@ -64,14 +64,11 @@ pub struct GroupRows {
     /// Where each row's branch ends: its contents' left edge, and the middle
     /// of the row's first line (of the title, for a nested group).
     ends: Vec<Pos2>,
-    /// The group these rows belong to. It is part of every row's widget id,
-    /// so the same row label in two groups gets two ids (the fault fixed
-    /// 2026-12-16: `SettingRow` names its widgets by scope id and label, and
-    /// two groups shared one scope).
+    /// The group these rows belong to. It is the scope of every row, so a row
+    /// above another never moves its widget ids (a text field keeps its
+    /// cursor when a row appears). `SettingRow` adds its label inside it, and
+    /// counts only rows with the same label.
     group: egui::Id,
-    /// How many rows have been drawn: the other half of that id, so two rows
-    /// with one label in one group also differ.
-    drawn: usize,
 }
 
 impl Default for GroupRows {
@@ -79,24 +76,15 @@ impl Default for GroupRows {
         Self {
             ends: Vec::new(),
             group: egui::Id::NULL,
-            drawn: 0,
         }
     }
 }
 
 impl GroupRows {
-    /// The index of the row about to be drawn.
-    fn next_row(&mut self) -> usize {
-        let at = self.drawn;
-        self.drawn += 1;
-        at
-    }
-
     /// Adds one row, indented under the group's title. Its branch meets the
     /// middle of the row, however tall the row is.
     pub fn row<R>(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let at = self.next_row();
-        ui.push_id(("folding_row", self.group, at), |ui| {
+        ui.push_id(self.group, |ui| {
             let by = ROW_INDENT * current_text_scale(ui);
             let inner = indented(ui, by, |ui| ui.horizontal(add));
             let rect = inner.response.rect;
@@ -111,8 +99,7 @@ impl GroupRows {
     /// a button that belongs to it). The trunk still runs to the last row that
     /// has a branch.
     pub fn row_without_branch<R>(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let at = self.next_row();
-        ui.push_id(("folding_row", self.group, at), |ui| {
+        ui.push_id(self.group, |ui| {
             let by = ROW_INDENT * current_text_scale(ui);
             indented(ui, by, |ui| ui.horizontal(add)).inner
         })
@@ -128,8 +115,7 @@ impl GroupRows {
         line: impl FnOnce(&mut Ui) -> R,
         note: &str,
     ) -> R {
-        let at = self.next_row();
-        ui.push_id(("folding_row", self.group, at), |ui| {
+        ui.push_id(self.group, |ui| {
             let s = current_text_scale(ui);
             let (value, first) = indented(ui, ROW_INDENT * s, |ui| {
                 let mut first = Rect::NOTHING;
@@ -576,9 +562,53 @@ mod tests {
         frame(&ctx, Vec::new(), &mut body);
         frame(&ctx, Vec::new(), &mut body);
         assert_eq!(ids.len(), 4);
-        assert_ne!(ids[0], ids[1], "two rows with one label in one group");
         assert_ne!(ids[0], ids[2], "one row label in two groups");
         assert_ne!(ids[1], ids[3]);
+        // Two rows with one label in one group share the row scope: the group
+        // is the scope, deliberately, so a row above never moves it.
+        // `SettingRow` tells same-label rows apart by its own count.
+        assert_eq!(
+            ids[0], ids[1],
+            "the row's scope does not move with its place"
+        );
+    }
+
+    /// The review's point 3: a row appearing above a field must not move the
+    /// field's id. Someone is typing in it, the row above appears, and the
+    /// next letter lands at the cursor, not at the start.
+    #[test]
+    fn a_row_appearing_above_a_field_while_typing_keeps_its_cursor() {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        let text = std::cell::RefCell::new(String::new());
+        let field = std::cell::Cell::new(Id::NULL);
+        let extra = std::cell::Cell::new(false);
+        let mut body = |ui: &mut Ui| {
+            folding_group(ui, Id::unique("g"), "Notes", None, true, |rows, ui| {
+                if extra.get() {
+                    rows.row(ui, |ui| ui.label("Appeared"));
+                }
+                rows.row(ui, |ui| {
+                    let id = ui.scope_id().with("field");
+                    field.set(id);
+                    let mut text = text.borrow_mut();
+                    let response = ui.add(egui::TextEdit::singleline(&mut *text).id(id));
+                    if !extra.get() && !response.has_focus() {
+                        response.request_focus();
+                    }
+                });
+            });
+        };
+        frame(&ctx, Vec::new(), &mut body);
+        frame(&ctx, Vec::new(), &mut body);
+        frame(&ctx, vec![Event::Text("ab".to_owned())], &mut body);
+        assert_eq!(*text.borrow(), "ab");
+        let before = field.get();
+        extra.set(true);
+        frame(&ctx, Vec::new(), &mut body);
+        frame(&ctx, vec![Event::Text("c".to_owned())], &mut body);
+        assert_eq!(field.get(), before, "the field keeps its id");
+        assert_eq!(*text.borrow(), "abc", "the cursor stayed at the end");
     }
 
     /// The keys SDB's disclosure has: Tab to it, Left folds, Right opens,

@@ -37,7 +37,7 @@
 
 use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 
-use crate::property_rows::{PropertyMark, draw_mark, ellipsize};
+use crate::property_rows::{draw_mark, ellipsize, PropertyMark};
 use crate::tooltips::ResponseTooltipExt;
 use crate::{manager_window, spacing, text_centre, theme};
 
@@ -151,6 +151,22 @@ impl<R> SettingRowOutput<R> {
         hook(ui, &self);
         self
     }
+}
+
+/// The place of this row among rows with the same label in this scope, this
+/// frame: 0 for the first, 1 for the next. It restarts every frame, and it
+/// counts only that label, so a row with another label appearing above never
+/// moves this one's id.
+fn same_label_index(ui: &mut Ui, label: &str) -> usize {
+    let scope = ui.scope_id();
+    let frame = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| {
+        let key = scope.with(("setting_row_same_label", label));
+        let (stamp, n) = d.get_temp::<(u64, usize)>(key).unwrap_or((frame, 0));
+        let n = if stamp == frame { n } else { 0 };
+        d.insert_temp(key, (frame, n + 1));
+        n
+    })
 }
 
 impl<'a> SettingRow<'a> {
@@ -318,11 +334,16 @@ impl<'a> SettingRow<'a> {
         // The mark sits in the gutter before the control column, so it never
         // meets a group's branch at the label's left.
         let mark_centre = Pos2::new(columns.control - (MARK_ROOM - MARK_CENTRE) * s, centre_y);
+        // The count of rows with this label, in this scope, this frame: it
+        // keeps two same-label rows apart, while a row with another label
+        // appearing above moves nothing (the 2026-12-16 review: a field lost
+        // its cursor when a row above it appeared).
+        let same = same_label_index(ui, self.label);
         // The reset arrow reaches further right than the dot: it moves left,
         // the dot stays, so its end keeps 3 points clear of the control.
         let clear = ARROW_CLEAR * s + crate::settings::reset_arrow_reach(ui);
         let arrow_centre = Pos2::new(mark_centre.x.min(columns.control - clear), centre_y);
-        let mark_id = ui.scope_id().with(("setting_mark", self.label));
+        let mark_id = ui.scope_id().with(("setting_mark", self.label, same));
         let reset = if enabled {
             draw_mark(ui, self.mark, mark_id, mark_centre, arrow_centre, row)
         } else {
@@ -350,7 +371,7 @@ impl<'a> SettingRow<'a> {
             Pos2::new(label_x, row.top()),
             Pos2::new(label_x + room, row.top() + line_h),
         );
-        let label_id = ui.scope_id().with(("setting_label", self.label));
+        let label_id = ui.scope_id().with(("setting_label", self.label, same));
         let label_response = ui.interact(label_rect, label_id, Sense::hover());
         match (cut, self.hint) {
             (true, _) => {
@@ -377,7 +398,7 @@ impl<'a> SettingRow<'a> {
         // Why a disabled row can't be changed: pointing anywhere on its line.
         if let Some(why) = self.disabled {
             let line = Rect::from_min_size(row.min, Vec2::new(row.width(), line_h));
-            let id = ui.scope_id().with(("setting_disabled", self.label));
+            let id = ui.scope_id().with(("setting_disabled", self.label, same));
             let response = ui.interact(line, id, Sense::hover());
             response.clone().hover_hint(why);
             response.disabled_hover_hint(why);

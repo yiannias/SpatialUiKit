@@ -1157,6 +1157,7 @@ fn the_current_word_reads_on_the_picked_rows_fill_in_every_theme() {
 /// The changed dot's reset works inside a manager window: a row in the side,
 /// in a folding group, inside the scroll area. Hover, then press and release.
 #[test]
+#[allow(deprecated)]
 fn clicking_the_changed_dot_in_a_manager_window_resets() {
     use crate::folding_group::FoldingGroup;
     use crate::property_rows::PropertyMark;
@@ -1171,7 +1172,7 @@ fn clicking_the_changed_dot_in_a_manager_window_resets() {
                 b.side(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let cols = SettingColumns::for_ui(ui);
-                    FoldingGroup::new(Id::unique("g"), "Group")
+                    FoldingGroup::new(Id::new("g"), "Group")
                         .default_open(true)
                         .show(ui, |rows, ui| {
                             for label in ["First", "Left size"] {
