@@ -110,6 +110,14 @@ pub struct ManagerLayout {
 /// Lays out a window filling `window` at `scale`, the live text scale (which
 /// includes the window's zoom).
 pub fn layout(window: Rect, scale: f32) -> ManagerLayout {
+    layout_with_list_width(window, scale, LIST_WIDTH)
+}
+
+/// [`layout`] with the list column capped at `list_width` instead of
+/// [`LIST_WIDTH`], for lists whose rows show a name and a sample. The list
+/// still takes its 30% share of the window and never goes under its least
+/// width; only the cap moves.
+pub fn layout_with_list_width(window: Rect, scale: f32, list_width: f32) -> ManagerLayout {
     let footer_top = (window.bottom() - FOOTER_HEIGHT * scale).max(window.top());
     let footer = Rect::from_min_max(Pos2::new(window.left(), footer_top), window.max);
     let (left, right) = (
@@ -118,7 +126,7 @@ pub fn layout(window: Rect, scale: f32) -> ManagerLayout {
     );
     let top = window.top() + FRAME_TOP * scale;
     let bottom = (footer_top - GAP * scale).max(top);
-    let width = (window.width() * LIST_SHARE).clamp(LIST_MIN_WIDTH * scale, LIST_WIDTH * scale);
+    let width = (window.width() * LIST_SHARE).clamp(LIST_MIN_WIDTH * scale, list_width * scale);
     let side_left = left + width + GAP * scale;
     ManagerLayout {
         list: Rect::from_min_max(Pos2::new(left, top), Pos2::new(left + width, bottom)),
@@ -159,6 +167,35 @@ impl Default for Footer<'_> {
     }
 }
 
+/// The hover hints of a footer's buttons, and whether Close can be pressed,
+/// set with [`ManagerWindow::footer_hints`]. Its default is what every footer
+/// did before: no hints, Close enabled.
+#[derive(Clone, Copy, Debug)]
+pub struct FooterHints<'a> {
+    /// The leading button's hover hint; `None` (or empty) for none.
+    pub leading: Option<&'a str>,
+    /// Close's hover hint. While Close is disabled it says why, through
+    /// `disabled_hover_hint`.
+    pub close: Option<&'a str>,
+    /// The main action's hover hint while it is ready; a body's
+    /// [`BodyState::not_ready_hint`] speaks for it while it is not.
+    pub primary: Option<&'a str>,
+    /// Whether Close can be pressed. True unless a window says otherwise
+    /// (the Image Editor, while a job is pending).
+    pub close_enabled: bool,
+}
+
+impl Default for FooterHints<'_> {
+    fn default() -> Self {
+        Self {
+            leading: None,
+            close: None,
+            primary: None,
+            close_enabled: true,
+        }
+    }
+}
+
 /// What the body reports each frame.
 #[derive(Clone, Debug, Default)]
 pub struct BodyState {
@@ -191,6 +228,8 @@ pub struct ManagerWindow<'a> {
     id: Id,
     saved_zoom: f32,
     footer: Footer<'a>,
+    hints: FooterHints<'a>,
+    list_width: f32,
     extra: Option<&'a mut dyn FnMut(&mut Ui)>,
 }
 
@@ -201,6 +240,8 @@ impl<'a> ManagerWindow<'a> {
             id,
             saved_zoom,
             footer: Footer::default(),
+            hints: FooterHints::default(),
+            list_width: LIST_WIDTH,
             extra: None,
         }
     }
@@ -208,6 +249,22 @@ impl<'a> ManagerWindow<'a> {
     /// Sets the footer's buttons and message.
     pub fn footer(mut self, footer: Footer<'a>) -> Self {
         self.footer = footer;
+        self
+    }
+
+    /// Sets the hover hints of the footer's buttons, and whether Close can be
+    /// pressed (see [`FooterHints`]).
+    pub fn footer_hints(mut self, hints: FooterHints<'a>) -> Self {
+        self.hints = hints;
+        self
+    }
+
+    /// Sets the list column's widest width, [`LIST_WIDTH`] by default. A wider
+    /// one suits lists whose rows show a name and a sample (Line Patterns), so
+    /// the name is not cut; a small window still keeps the 30% share and the
+    /// list's least width (see [`layout_with_list_width`]).
+    pub fn list_width(mut self, width: f32) -> Self {
+        self.list_width = width;
         self
     }
 
@@ -227,6 +284,8 @@ impl<'a> ManagerWindow<'a> {
             id,
             saved_zoom,
             footer,
+            hints,
+            list_width,
             extra,
         } = self;
         let window = ui.available_rect_before_wrap();
@@ -242,7 +301,7 @@ impl<'a> ManagerWindow<'a> {
             let scale = crate::theme::current_text_scale(ui);
             ui.painter()
                 .rect_filled(window, 0.0, ui.visuals().panel_fill);
-            let parts = layout(window, scale);
+            let parts = layout_with_list_width(window, scale, list_width);
             let mut contents = ManagerBody {
                 id,
                 zoom,
@@ -258,7 +317,7 @@ impl<'a> ManagerWindow<'a> {
                 .inner;
             let viewport = viewport_id(ui.ctx());
             ui.data_mut(|d| d.insert_temp(viewport, (id, state.unsaved)));
-            let pressed = draw_footer(ui, parts.footer, zoom, scale, &footer, &state, extra);
+            let pressed = draw_footer(ui, parts.footer, zoom, scale, &footer, hints, &state, extra);
             out.primary = pressed.primary;
             out.leading = pressed.leading;
             if pressed.close {
@@ -438,12 +497,24 @@ fn footer_button(
     response
 }
 
+/// Attaches `hint` to `response`: as a hover hint while the widget is
+/// enabled, as a disabled one (saying why) while it is not. An empty hint
+/// attaches nothing.
+fn hinted(response: Response, hint: Option<&str>, enabled: bool) -> Response {
+    match hint.filter(|hint| !hint.is_empty()) {
+        Some(hint) if enabled => response.hover_hint(hint),
+        Some(hint) => response.disabled_hover_hint(hint),
+        None => response,
+    }
+}
+
 fn draw_footer(
     ui: &mut Ui,
     rect: Rect,
     zoom: f32,
     scale: f32,
     footer: &Footer<'_>,
+    hints: FooterHints<'_>,
     state: &BodyState,
     extra: Option<&mut dyn FnMut(&mut Ui)>,
 ) -> Pressed {
@@ -462,14 +533,28 @@ fn draw_footer(
     // Laid out from the right, so a missing button leaves no hole.
     if let Some(label) = footer.primary {
         let mut button = footer_button(ui, next(), zoom, scale, label, true, state.ready);
-        if !state.ready && !state.not_ready_hint.is_empty() {
-            button = button.disabled_hover_hint(state.not_ready_hint.as_str());
+        if !state.ready {
+            if !state.not_ready_hint.is_empty() {
+                button = button.disabled_hover_hint(state.not_ready_hint.as_str());
+            }
+        } else {
+            button = hinted(button, hints.primary, true);
         }
         pressed.primary = button.clicked();
     }
-    pressed.close = footer_button(ui, next(), zoom, scale, footer.close, false, true).clicked();
+    let close = footer_button(
+        ui,
+        next(),
+        zoom,
+        scale,
+        footer.close,
+        false,
+        hints.close_enabled,
+    );
+    pressed.close = hinted(close, hints.close, hints.close_enabled).clicked();
     if let Some(label) = footer.leading {
-        pressed.leading = footer_button(ui, next(), zoom, scale, label, false, true).clicked();
+        let leading = footer_button(ui, next(), zoom, scale, label, false, true);
+        pressed.leading = hinted(leading, hints.leading, true).clicked();
     }
 
     // The zoom text, the small controls and the message share what is left.

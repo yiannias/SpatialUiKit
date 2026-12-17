@@ -59,7 +59,9 @@ const SAMPLE_ROW: f32 = 32.0;
 /// The sample's inset from the row's top and bottom, and from its right edge.
 const SAMPLE_INSET_Y: f32 = 4.0;
 const SAMPLE_INSET_RIGHT: f32 = 8.0;
-/// Where the sample starts, as a share of the row's width.
+/// Where the sample starts, as a share of the row's width. A share, not a
+/// fixed x, so a wider list ([`crate::manager_window::ManagerWindow::list_width`])
+/// gives the name and the sample the extra width together.
 const SAMPLE_START: f32 = 0.52;
 /// A row's text inset. Rows touch: their pitch is the row's height.
 const PAD: f32 = 8.0;

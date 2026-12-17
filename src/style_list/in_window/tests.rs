@@ -1,6 +1,6 @@
 use super::*;
 use crate::manager_window::{
-    layout, list_row, BodyState, Footer, ListColumn, ManagerBody, ManagerWindow,
+    layout, list_row, BodyState, Footer, ListColumn, ManagerBody, ManagerWindow, LIST_WIDTH,
 };
 use crate::manager_window::{SCROLL_BAR, SCROLL_TO_CONTENTS, SCROLL_TO_FRAME};
 use crate::sketch::StyleListMode;
@@ -22,6 +22,8 @@ struct Rig {
     id: egui::Id,
     size: Vec2,
     percent: f32,
+    /// The list column's widest width (248 unless a test asks for more).
+    list_width: f32,
 }
 
 /// The state of the one list in the rig.
@@ -65,6 +67,7 @@ impl Rig {
             id: egui::Id::unique("in_window_rig"),
             size: WINDOW,
             percent: f32::from(percent) / 100.0,
+            list_width: LIST_WIDTH,
         }
     }
 
@@ -77,6 +80,7 @@ impl Rig {
     ) -> Frame {
         self.time += 0.05;
         let (id, size) = (self.id, self.size);
+        let list_width = self.list_width;
         let mut list = None;
         let output = crate::layout_output(self.ctx.run_ui(
             RawInput {
@@ -88,6 +92,7 @@ impl Rig {
             |ui| {
                 ManagerWindow::new(id, zoom)
                     .footer(Footer::default())
+                    .list_width(list_width)
                     .show(ui, |ui, b| {
                         list = body(ui, b);
                         BodyState::default()
@@ -454,6 +459,69 @@ fn wide_samples_are_32_tall_and_their_samples_sit_inside_the_row() {
         );
     }
     assert!(samples.len() >= 2, "both rows drew a sample");
+}
+
+/// One row with a wide sample at `list_width`: its row rect, its sample rect,
+/// and the name as painted.
+fn name_and_sample(list_width: f32, name: &str) -> (Rect, Rect, String) {
+    let mut rig = Rig::new(100);
+    // Wide enough that the list's 30% share is over any width asked for.
+    rig.size = Vec2::new(1200.0, 600.0);
+    rig.list_width = list_width;
+    let mut lists = Lists {
+        names: vec![name.to_owned()],
+        view: Some(StyleListMode::List),
+        wide: true,
+        ..Default::default()
+    };
+    rig.list(1.0, &mut lists, Vec::new());
+    let room = rig.room(1.0);
+    let at = Pos2::new(room.left() + 40.0, room.top() + 16.0);
+    let frame = hovering(&mut rig, 1.0, &mut lists, at);
+    let window = Rect::from_min_size(Pos2::ZERO, rig.size);
+    let row = filled(&frame.shapes, window)
+        .into_iter()
+        .find(|r| r.contains(at) && r.height() < 40.0)
+        .expect("the pointed row");
+    let sample = *lists
+        .samples
+        .borrow()
+        .last()
+        .expect("the sample was asked for");
+    let shown = text_shapes(&frame.shapes)
+        .into_iter()
+        .find(|t| t.galley.text().starts_with("Medium"))
+        .expect("the name")
+        .galley
+        .text()
+        .to_owned();
+    (row, sample, shown)
+}
+
+/// The sample starts at 52% of the row, so a wider list gives the name and
+/// the sample the extra width in the same share: the name stops being cut.
+#[test]
+fn a_wider_list_shares_the_extra_width_between_name_and_sample_at_52_percent() {
+    let name = "Medium Dashed Line Pattern";
+    let (narrow_row, narrow_sample, narrow_name) = name_and_sample(LIST_WIDTH, name);
+    let (wide_row, wide_sample, wide_name) = name_and_sample(320.0, name);
+    assert!(
+        wide_row.width() > narrow_row.width(),
+        "{wide_row:?} vs {narrow_row:?}"
+    );
+    let share = |row: Rect, sample: Rect| (sample.left() - row.left()) / row.width();
+    for (row, sample) in [(narrow_row, narrow_sample), (wide_row, wide_sample)] {
+        assert!(
+            (share(row, sample) - 0.52).abs() < 0.01,
+            "{}",
+            share(row, sample)
+        );
+    }
+    assert_ne!(narrow_name, name, "cut at 248");
+    assert!(
+        wide_name.len() > narrow_name.len(),
+        "{wide_name:?} vs {narrow_name:?}"
+    );
 }
 
 #[test]

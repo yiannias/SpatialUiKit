@@ -10,6 +10,8 @@ struct Window {
     saved_zoom: f32,
     state: BodyState,
     footer: Footer<'static>,
+    hints: FooterHints<'static>,
+    list_width: f32,
     lines: usize,
     /// How much wider than its room each side row is.
     too_wide: f32,
@@ -27,6 +29,8 @@ impl Window {
             saved_zoom: 1.0,
             state: BodyState::default(),
             footer: Footer::default(),
+            hints: FooterHints::default(),
+            list_width: LIST_WIDTH,
             lines: 3,
             too_wide: 0.0,
             side_rows: Vec::new(),
@@ -58,7 +62,9 @@ impl Window {
                 ..Default::default()
             },
             |ui| {
-                let window = ManagerWindow::new(Id::unique("test"), self.saved_zoom);
+                let window = ManagerWindow::new(Id::unique("test"), self.saved_zoom)
+                    .footer_hints(self.hints)
+                    .list_width(self.list_width);
                 output = window.footer(self.footer).show(ui, |ui, body| {
                     let column = ListColumn {
                         heading: "Dimension Styles",
@@ -117,6 +123,28 @@ impl Window {
         let (_, shapes) = self.frame(Vec::new());
         let at = text(&shapes, label).expect(label).center();
         self.click(at)
+    }
+
+    /// Hovers the button captioned `label` until `hint` is drawn, and says
+    /// whether it was. egui hides a tooltip after a click until the pointer
+    /// moves, so the first frame moves the pointer.
+    fn hinted(&mut self, label: &str, hint: &str) -> bool {
+        let (_, shapes) = self.frame(Vec::new());
+        let at = text(&shapes, label)
+            .unwrap_or_else(|| panic!("{label}"))
+            .center();
+        for i in 0..60 {
+            let events = if i == 0 {
+                vec![Event::PointerMoved(at)]
+            } else {
+                Vec::new()
+            };
+            let (_, shapes) = self.frame(events);
+            if text(&shapes, hint).is_some() {
+                return true;
+            }
+        }
+        false
     }
 
     fn asking(&mut self) -> bool {
@@ -195,6 +223,23 @@ fn a_small_windows_list_takes_30_percent_and_never_under_180() {
     assert!(near(width(700.0).list.width(), 210.0));
     assert_eq!(width(400.0).list.width(), 180.0);
     assert!(width(200.0).side.width() >= 0.0);
+}
+
+#[test]
+fn a_wider_list_is_asked_for_and_the_side_follows() {
+    let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+    let wider = layout_with_list_width(window, 1.0, 320.0);
+    assert!(near(wider.list.width(), 320.0), "{:?}", wider.list);
+    assert!(near(wider.side.left() - wider.list.right(), GAP));
+    assert!(near(wider.side.right(), window.right() - MARGIN));
+    // A small window keeps the 30% share and the least width.
+    let small = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 500.0));
+    assert!(near(
+        layout_with_list_width(small, 1.0, 320.0).list.width(),
+        210.0
+    ));
+    // And the default is still 248.
+    assert!(near(layout(window, 1.0).list.width(), LIST_WIDTH));
 }
 
 #[test]
@@ -694,6 +739,23 @@ fn the_drawn_frames_and_footer_buttons_match_the_layout() {
     }
 }
 
+#[test]
+fn the_windows_own_list_width_is_the_one_it_draws() {
+    let mut w = Window::new();
+    w.list_width = 260.0;
+    w.frame(Vec::new());
+    let (_, shapes) = w.frame(Vec::new());
+    let l = layout_with_list_width(Rect::from_min_size(Pos2::ZERO, SIZE), 1.0, 260.0);
+    let frames = outlines(&shapes, 1.0);
+    assert!(
+        frames
+            .iter()
+            .any(|r| near(r.width(), 260.0) && near(r.left(), l.list.left())),
+        "{frames:?}"
+    );
+    assert!(frames.contains(&l.side), "{frames:?}");
+}
+
 /// Nothing sits beside or behind the bar, and it is there only when needed.
 #[test]
 fn the_sides_contents_keep_clear_of_the_scroll_bar_and_do_not_move() {
@@ -792,6 +854,53 @@ fn a_cancel_does_not_ask() {
     };
     let out = w.press("Cancel");
     assert!(out.close && out.discard);
+}
+
+#[test]
+fn close_can_be_disabled_and_its_hint_says_why() {
+    let hint = "Wait for the job to finish";
+    let mut w = Window::new();
+    w.hints = FooterHints {
+        close: Some(hint),
+        close_enabled: false,
+        ..Default::default()
+    };
+    let (out, _) = w.frame(Vec::new());
+    assert!(!out.close);
+    assert!(w.hinted("Close", hint), "it says why on hover");
+    let out = w.press("Close");
+    assert!(!out.close, "a disabled Close takes no click");
+    assert!(!w.asking(), "and asks nothing");
+}
+
+#[test]
+fn enabled_footer_buttons_show_their_hints() {
+    let hint = "What this button does";
+    for label in ["Reset", "Close", "Apply"] {
+        let mut w = Window::new();
+        w.state.ready = true;
+        w.footer.leading = Some("Reset");
+        w.hints = FooterHints {
+            leading: (label == "Reset").then_some(hint),
+            close: (label == "Close").then_some(hint),
+            primary: (label == "Apply").then_some(hint),
+            ..Default::default()
+        };
+        w.frame(Vec::new());
+        assert!(w.hinted(label, hint), "{label} shows its hint");
+    }
+}
+
+#[test]
+fn a_not_ready_primary_keeps_the_bodys_hint() {
+    let mut w = Window::new();
+    w.state.not_ready_hint = "Pick a style first".into();
+    w.hints = FooterHints {
+        primary: Some("Saves the style"),
+        ..Default::default()
+    };
+    w.frame(Vec::new());
+    assert!(w.hinted("Apply", "Pick a style first"));
 }
 
 #[test]
