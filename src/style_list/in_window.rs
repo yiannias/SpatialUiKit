@@ -210,6 +210,7 @@ pub(super) fn rows(
                         true,
                         0.0,
                         0.0,
+                        &[],
                         NameStyle::default(),
                         |_, _| {},
                     );
@@ -274,6 +275,7 @@ pub(super) fn rows(
                     selected == Some(index),
                     0.0,
                     0.0,
+                    &[],
                     name,
                     |_, _| {},
                 );

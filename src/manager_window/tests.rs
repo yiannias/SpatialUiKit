@@ -198,6 +198,359 @@ fn a_small_windows_list_takes_30_percent_and_never_under_180() {
 }
 
 #[test]
+fn the_full_width_body_spans_both_columns_between_the_margin_and_the_footer() {
+    for zoom in [1.0_f32, 1.25] {
+        let mut room = Rect::NOTHING;
+        draw(SIZE, 100, zoom, |_ui, b| {
+            room = b.full_width();
+        });
+        let l = layout(Rect::from_min_size(Pos2::ZERO, SIZE), zoom);
+        assert!(near(room.left(), l.list.left()), "{zoom}: {room:?}");
+        assert!(near(room.right(), l.side.right()), "{zoom}: {room:?}");
+        assert!(near(room.top(), l.list.top()), "{zoom}: {room:?}");
+        assert!(near(room.bottom(), l.side.bottom()), "{zoom}: {room:?}");
+        assert!(room.contains_rect(l.list) && room.contains_rect(l.side));
+        assert!(room.height() > 0.0);
+    }
+}
+
+/// The painted size of the first text `want`.
+fn text_size(shapes: &[Shape], want: &str) -> Option<f32> {
+    shapes.iter().find_map(|s| match s {
+        Shape::Text(t) if t.galley.text() == want => {
+            Some(t.galley.job.sections[0].format.font_id.size)
+        }
+        Shape::Vec(v) => text_size(v, want),
+        _ => None,
+    })
+}
+
+/// The first text shape whose text `want` accepts.
+fn text_where<'a>(
+    shapes: &'a [Shape],
+    want: &dyn Fn(&str) -> bool,
+) -> Option<&'a egui::epaint::TextShape> {
+    shapes.iter().find_map(|s| match s {
+        Shape::Text(t) if want(t.galley.text()) => Some(t),
+        Shape::Vec(v) => text_where(v, want),
+        _ => None,
+    })
+}
+
+/// Every filled rectangle's rect, in paint order.
+fn filled_rects(shapes: &[Shape], out: &mut Vec<Rect>) {
+    for s in shapes {
+        match s {
+            Shape::Rect(r) if r.fill != Color32::TRANSPARENT => out.push(r.rect),
+            Shape::Vec(v) => filled_rects(v, out),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_list_heading_can_carry_a_trailing_word_at_the_frames_right() {
+    for zoom in [1.0_f32, 1.25] {
+        let shapes = draw(SIZE, 100, zoom, |ui, b| {
+            let column = ListColumn {
+                heading: "Line Patterns",
+                search: None,
+                view: None,
+                button_rows: 0,
+            };
+            let _ = b.list_frame(ui, column);
+            b.list_heading_trailing(ui, "Used by");
+        });
+        let list = layout(Rect::from_min_size(Pos2::ZERO, SIZE), zoom).list;
+        let trailing = text(&shapes, "Used by").expect("trailing");
+        assert!(
+            near(trailing.right(), list.right() - 6.0 * zoom),
+            "{zoom}: {trailing:?} in {list:?}"
+        );
+        assert!(near(trailing.center().y, HEADING_Y * zoom), "{zoom}");
+        assert!(near(
+            text_size(&shapes, "Used by").unwrap(),
+            LIST_TEXT * zoom
+        ));
+        let heading = text(&shapes, "Line Patterns").expect("heading");
+        assert!(near(heading.left(), list.left() + 6.0 * zoom));
+        // A trailing longer than the frame is cut, never run over the heading.
+        let long = "Used by every category ".repeat(20);
+        let shapes = draw(SIZE, 100, zoom, |ui, b| {
+            let column = ListColumn {
+                heading: "Line Patterns",
+                search: None,
+                view: None,
+                button_rows: 0,
+            };
+            let _ = b.list_frame(ui, column);
+            b.list_heading_trailing(ui, &long);
+        });
+        let painted = shapes.iter().find_map(|s| match s {
+            Shape::Text(t) if t.galley.text().starts_with("Used by") => Some(t),
+            _ => None,
+        });
+        let painted = painted.expect("the long trailing is painted");
+        assert!(painted.galley.elided, "{zoom}: it is cut");
+        assert!(
+            painted.pos.x >= list.left() + 6.0 * zoom - 0.1,
+            "{zoom}: {:?}",
+            painted.pos
+        );
+    }
+}
+
+#[test]
+fn controls_can_sit_between_the_preview_and_the_side_frame() {
+    let mut control = Rect::NOTHING;
+    let mut preview = Rect::NOTHING;
+    let mut side = Rect::NOTHING;
+    let shapes = draw(SIZE, 100, 1.0, |ui, b| {
+        side = b.parts().side;
+        preview = b.preview(ui, 120.0);
+        b.between_preview_and_side(ui, |ui| {
+            control = ui
+                .allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click())
+                .0;
+        });
+        b.side(ui, |_| {});
+    });
+    assert!(near(control.top(), preview.bottom() + 10.0), "{control:?}");
+    assert!(near(control.width(), side.width()), "{control:?}");
+    let frames = outlines(&shapes, 1.0);
+    assert!(
+        frames
+            .iter()
+            .any(|r| near(r.top(), control.bottom() + 10.0) && near(r.left(), side.left())),
+        "{frames:?}"
+    );
+}
+
+#[test]
+fn an_aside_with_a_preview_stacks_the_well_over_the_frame() {
+    let mut room = Rect::NOTHING;
+    let mut side_after = Rect::NOTHING;
+    let mut side_before = Rect::NOTHING;
+    let shapes = draw(Vec2::new(1200.0, 800.0), 100, 1.0, |ui, b| {
+        side_before = b.parts().side;
+        room = b.aside_with_preview(ui, "Preview", 480.0, 120.0);
+        side_after = b.parts().side;
+    });
+    assert!(side_after.right() < side_before.right());
+    let frames: Vec<Rect> = outlines(&shapes, 1.0)
+        .into_iter()
+        .filter(|r| near(r.right(), side_before.right()))
+        .collect();
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    let mut sorted = frames;
+    sorted.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    for f in &sorted {
+        assert!(near(f.width(), 480.0), "{f:?}");
+    }
+    assert!(near(sorted[0].height(), 120.0), "{sorted:?}");
+    assert!(
+        near(sorted[1].top() - sorted[0].bottom(), 10.0),
+        "{sorted:?}"
+    );
+    assert!(near(sorted[1].bottom(), side_before.bottom()), "{sorted:?}");
+    assert!(near(room.left(), sorted[1].left() + 14.0), "{room:?}");
+    assert!(near(room.top(), sorted[1].top() + 14.0), "{room:?}");
+    assert!(text(&shapes, "Preview").is_some());
+}
+
+#[test]
+fn a_side_list_insets_its_rows_7_from_the_frame() {
+    let mut room = Rect::NOTHING;
+    let shapes = draw(SIZE, 100, 1.0, |ui, b| {
+        b.side_list(ui, |ui| {
+            room = ui.max_rect();
+            list_row(ui, "Default", "", true);
+        });
+    });
+    let side = layout(Rect::from_min_size(Pos2::ZERO, SIZE), 1.0).side;
+    assert!(near(room.left(), side.left() + SIDE_ROW_INSET), "{room:?}");
+    assert!(near(room.top(), side.top() + SIDE_ROW_INSET), "{room:?}");
+    let mut fills = Vec::new();
+    filled_rects(&shapes, &mut fills);
+    assert!(
+        fills
+            .iter()
+            .any(|r| near(r.left(), side.left() + SIDE_ROW_INSET) && near(r.height(), 22.0)),
+        "{fills:?}"
+    );
+}
+
+#[test]
+fn a_column_heading_sits_at_the_list_size_and_the_heading_line() {
+    for zoom in [1.0_f32, 1.25] {
+        let mut side = Rect::NOTHING;
+        let shapes = draw(SIZE, 100, zoom, |ui, b| {
+            side = b.parts().side;
+            b.column_heading(ui, "Elements");
+        });
+        let heading = text(&shapes, "Elements").expect("heading");
+        assert!(near(heading.center().y, HEADING_Y * zoom), "{zoom}");
+        assert!(near(heading.left(), side.left() + 6.0 * zoom), "{zoom}");
+        assert!(near(
+            text_size(&shapes, "Elements").unwrap(),
+            LIST_TEXT * zoom
+        ));
+        // It is not the window's name: 13.7, not 17.
+        assert!(!near(
+            text_size(&shapes, "Elements").unwrap(),
+            NAME_TEXT * zoom
+        ));
+    }
+}
+
+#[test]
+fn the_side_row_holds_the_search_a_control_and_a_three_view_switch() {
+    let mut query = String::new();
+    let mut view = crate::style_list::ViewChoice::List;
+    let mut control = Rect::NOTHING;
+    let mut room_top = 0.0;
+    let mut side = Rect::NOTHING;
+    let shapes = draw(SIZE, 100, 1.0, |ui, b| {
+        side = b.parts().side;
+        b.side_with_row(
+            ui,
+            SideRow {
+                search: (&mut query, "Search things"),
+                count: crate::search::SearchCount::Results(3),
+                right: Some(&mut |ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(60.0, 22.0), Sense::click());
+                    control = rect;
+                    ui.painter().rect_filled(rect, 0.0, Color32::RED);
+                }),
+                view: Some((&mut view, Id::unique("three_views"))),
+            },
+            |ui| room_top = ui.max_rect().top(),
+        );
+    });
+    assert!(near(control.height(), 22.0), "{control:?}");
+    assert!(near(control.top(), side.top() + 8.0), "{control:?}");
+    assert!(control.right() <= side.right() - 8.0, "{control:?}");
+    let mut fills = Vec::new();
+    filled_rects(&shapes, &mut fills);
+    assert!(fills.contains(&control), "the caller's control is drawn");
+    // The view switch takes the row's right corner, past the control.
+    assert!(
+        fills
+            .iter()
+            .any(|r| r.left() >= control.right() - 0.5 && r.right() <= side.right() - 7.9),
+        "{fills:?}"
+    );
+    // The search takes the room left of the control.
+    let hint = text(&shapes, "Search things").expect("search hint");
+    assert!(hint.right() < control.left(), "{hint:?} vs {control:?}");
+    // The room below starts one gap under the row.
+    assert!(near(room_top, side.top() + 8.0 + 22.0 + 8.0), "{room_top}");
+}
+
+#[test]
+fn a_list_row_with_chips_keeps_them_inside_the_row_before_the_trailing_word() {
+    for percent in [100_u16, 150] {
+        let s = f32::from(percent) / 100.0;
+        let chips = [
+            ListChip::new("Moved").hint("Moved by two"),
+            ListChip::new("Edited"),
+        ];
+        let mut row = Rect::NOTHING;
+        let shapes = draw(Vec2::new(420.0, 600.0), percent, 1.0, |ui, _b| {
+            row = list_row_with_chips(
+                ui,
+                "A link name too long to fit beside its chips and its trailing word",
+                &chips,
+                "used",
+                true,
+            )
+            .rect;
+        });
+        assert!(near(row.height(), LIST_ROW * s), "{percent}: {row:?}");
+        let chip_outlines: Vec<Rect> = outlines(&shapes, 1.0)
+            .into_iter()
+            .filter(|r| near(r.height(), CHIP_HEIGHT * s))
+            .collect();
+        assert_eq!(chip_outlines.len(), 2, "{percent}: {chip_outlines:?}");
+        assert!(chip_outlines[0].left() < chip_outlines[1].left());
+        for chip in &chip_outlines {
+            assert!(row.contains_rect(*chip), "{percent}: {chip:?} in {row:?}");
+        }
+        assert!(
+            near(
+                chip_outlines[1].left() - chip_outlines[0].right(),
+                CHIP_GAP * s
+            ),
+            "{percent}: {chip_outlines:?}"
+        );
+        let trailing = text(&shapes, "used").expect("trailing");
+        assert!(
+            chip_outlines[1].right() <= trailing.left() - 8.0 * s + 0.5,
+            "{percent}: {chip_outlines:?} over {trailing:?}"
+        );
+        let name = text_where(&shapes, &|t| t.starts_with("A link name")).expect("name");
+        assert!(name.galley.elided, "{percent}: the name is cut");
+        assert!(
+            name.pos.x + name.galley.size().x <= chip_outlines[0].left() + 0.5,
+            "{percent}: the name runs under the first chip"
+        );
+        // The picked fill is the whole row, not just the name.
+        let mut fills = Vec::new();
+        filled_rects(&shapes, &mut fills);
+        assert!(
+            fills.iter().any(|r| r.size() == row.size()),
+            "{percent}: the picked fill spans the row: {fills:?}"
+        );
+    }
+}
+
+#[test]
+fn the_name_with_a_subtitle_moves_the_name_up_and_keeps_the_subtitle_above_the_frames() {
+    for zoom in [1.0_f32, 1.25] {
+        let mut side = Rect::NOTHING;
+        let shapes = draw(SIZE, 100, zoom, |ui, b| {
+            b.name_with_subtitle(ui, "Framing", "Workspace in Plan.sds");
+            side = b.parts().side;
+        });
+        let name = text(&shapes, "Framing").expect("name");
+        let subtitle = text(&shapes, "Workspace in Plan.sds").expect("subtitle");
+        assert!(
+            near(name.center().y, (HEADING_Y - SUBHEADING_SHIFT) * zoom),
+            "{zoom}: {name:?}"
+        );
+        assert!(
+            near(subtitle.center().y, (HEADING_Y + SUBHEADING_SHIFT) * zoom),
+            "{zoom}: {subtitle:?}"
+        );
+        for part in [name, subtitle] {
+            assert!(
+                near(part.left(), side.left() + 6.0 * zoom),
+                "{zoom}: {part:?}"
+            );
+        }
+        assert!(name.center().y < subtitle.center().y);
+        assert!(
+            subtitle.bottom() <= FRAME_TOP * zoom + 0.1,
+            "{zoom}: {subtitle:?} meets the frame"
+        );
+        assert!(near(
+            text_size(&shapes, "Framing").unwrap(),
+            NAME_TEXT * zoom
+        ));
+        assert!(near(
+            text_size(&shapes, "Workspace in Plan.sds").unwrap(),
+            SUBHEADING_SIZE * zoom
+        ));
+        // The plain name keeps its own place.
+        let shapes = draw(SIZE, 100, zoom, |ui, b| b.name(ui, "Framing"));
+        assert!(near(
+            text(&shapes, "Framing").unwrap().center().y,
+            HEADING_Y * zoom
+        ));
+    }
+}
+
+#[test]
 fn the_drawn_frames_and_footer_buttons_match_the_layout() {
     let mut w = Window::new();
     let (_, shapes) = w.frame(Vec::new());

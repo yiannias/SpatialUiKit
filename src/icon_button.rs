@@ -13,7 +13,9 @@
 
 use crate::interface_tokens::InterfaceColors;
 use crate::tooltips::ResponseTooltipExt;
-use egui::{Color32, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetText};
+use egui::{
+    Color32, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetText,
+};
 
 /// Corner radius of the hover wash and the on-state tint and frame.
 pub const RADIUS: f32 = 6.0;
@@ -265,6 +267,48 @@ pub const GROUP_GAP: f32 = 2.0;
 /// Corner radius of a group's outline: the buttons' [`RADIUS`] plus the gap,
 /// so the corners nest.
 pub const GROUP_RADIUS: f32 = RADIUS + GROUP_GAP;
+
+/// The small framed plus's box, corner radius, the + across it, and its click
+/// area, at 100% (One Look, 2026-12-12: box 16 x 16, the + 8 across, the
+/// clickable area 22 x 22).
+pub const PLUS_BOX: f32 = 16.0;
+pub const PLUS_RADIUS: f32 = 4.0;
+pub const PLUS_ARM: f32 = 8.0;
+pub const PLUS_CLICK: f32 = 22.0;
+
+/// The small framed plus (Commands & Shortcuts' add): a [`PLUS_BOX`] square,
+/// 1 point line, [`PLUS_RADIUS`] corners, the + [`PLUS_ARM`] across, inside a
+/// [`PLUS_CLICK`] click area. It is [`IconButton`] with the box as its glyph,
+/// not a new kind of button: hover, disabled, and the hint are the icon
+/// button's own.
+pub fn plus_button(ui: &mut Ui, hint: impl Into<WidgetText>) -> Response {
+    let s = crate::theme::current_text_scale(ui);
+    let highlight = crate::interface_tokens::theme_colors(ui)
+        .map_or(ui.visuals().selection.stroke.color, |c| c.highlight);
+    let paint = move |p: &Painter, rect: Rect, color: Color32| {
+        let box_rect = Rect::from_center_size(rect.center(), Vec2::splat(PLUS_BOX * s));
+        p.rect_stroke(
+            box_rect,
+            (PLUS_RADIUS * s).round() as u8,
+            Stroke::new(1.0, color),
+            StrokeKind::Inside,
+        );
+        let arm = PLUS_ARM * s / 2.0;
+        let c = box_rect.center();
+        let stroke = Stroke::new(1.0, color);
+        p.line_segment(
+            [Pos2::new(c.x - arm, c.y), Pos2::new(c.x + arm, c.y)],
+            stroke,
+        );
+        p.line_segment(
+            [Pos2::new(c.x, c.y - arm), Pos2::new(c.x, c.y + arm)],
+            stroke,
+        );
+    };
+    IconButton::glyph(&paint, Vec2::splat(PLUS_CLICK * s), highlight)
+        .hint(hint)
+        .show(ui)
+}
 
 /// The outline colour of a group: the theme's `frame` token (framed regions),
 /// else the egui separator colour.

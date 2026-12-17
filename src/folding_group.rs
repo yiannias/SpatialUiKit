@@ -60,22 +60,50 @@ pub enum TitleStyle {
 }
 
 /// Collects the rows of an open group so each can get its branch.
-#[derive(Default)]
 pub struct GroupRows {
     /// Where each row's branch ends: its contents' left edge, and the middle
     /// of the row's first line (of the title, for a nested group).
     ends: Vec<Pos2>,
+    /// The group these rows belong to. It is part of every row's widget id,
+    /// so the same row label in two groups gets two ids (the fault fixed
+    /// 2026-12-16: `SettingRow` names its widgets by scope id and label, and
+    /// two groups shared one scope).
+    group: egui::Id,
+    /// How many rows have been drawn: the other half of that id, so two rows
+    /// with one label in one group also differ.
+    drawn: usize,
+}
+
+impl Default for GroupRows {
+    fn default() -> Self {
+        Self {
+            ends: Vec::new(),
+            group: egui::Id::NULL,
+            drawn: 0,
+        }
+    }
 }
 
 impl GroupRows {
+    /// The index of the row about to be drawn.
+    fn next_row(&mut self) -> usize {
+        let at = self.drawn;
+        self.drawn += 1;
+        at
+    }
+
     /// Adds one row, indented under the group's title. Its branch meets the
     /// middle of the row, however tall the row is.
     pub fn row<R>(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let by = ROW_INDENT * current_text_scale(ui);
-        let inner = indented(ui, by, |ui| ui.horizontal(add));
-        let rect = inner.response.rect;
-        self.ends.push(Pos2::new(rect.left(), rect.center().y));
-        inner.inner
+        let at = self.next_row();
+        ui.push_id(("folding_row", self.group, at), |ui| {
+            let by = ROW_INDENT * current_text_scale(ui);
+            let inner = indented(ui, by, |ui| ui.horizontal(add));
+            let rect = inner.response.rect;
+            self.ends.push(Pos2::new(rect.left(), rect.center().y));
+            inner.inner
+        })
+        .inner
     }
 
     /// Adds one row indented like [`Self::row`] but with no branch of its own:
@@ -83,8 +111,12 @@ impl GroupRows {
     /// a button that belongs to it). The trunk still runs to the last row that
     /// has a branch.
     pub fn row_without_branch<R>(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let by = ROW_INDENT * current_text_scale(ui);
-        indented(ui, by, |ui| ui.horizontal(add)).inner
+        let at = self.next_row();
+        ui.push_id(("folding_row", self.group, at), |ui| {
+            let by = ROW_INDENT * current_text_scale(ui);
+            indented(ui, by, |ui| ui.horizontal(add)).inner
+        })
+        .inner
     }
 
     /// Adds a row of one horizontal `line`, with a wrapped, muted `note` under
@@ -96,19 +128,23 @@ impl GroupRows {
         line: impl FnOnce(&mut Ui) -> R,
         note: &str,
     ) -> R {
-        let s = current_text_scale(ui);
-        let (value, first) = indented(ui, ROW_INDENT * s, |ui| {
-            let mut first = Rect::NOTHING;
-            let value = ui.vertical(|ui| {
-                let inner = ui.horizontal(line);
-                first = inner.response.rect;
-                ui.add(egui::Label::new(RichText::new(note).size(NOTE_SIZE * s).weak()).wrap());
-                inner.inner
+        let at = self.next_row();
+        ui.push_id(("folding_row", self.group, at), |ui| {
+            let s = current_text_scale(ui);
+            let (value, first) = indented(ui, ROW_INDENT * s, |ui| {
+                let mut first = Rect::NOTHING;
+                let value = ui.vertical(|ui| {
+                    let inner = ui.horizontal(line);
+                    first = inner.response.rect;
+                    ui.add(egui::Label::new(RichText::new(note).size(NOTE_SIZE * s).weak()).wrap());
+                    inner.inner
+                });
+                (value.inner, first)
             });
-            (value.inner, first)
-        });
-        self.ends.push(Pos2::new(first.left(), first.center().y));
-        value
+            self.ends.push(Pos2::new(first.left(), first.center().y));
+            value
+        })
+        .inner
     }
 
     /// Adds a nested group as a row. Its branch ends at its title, however
@@ -208,22 +244,31 @@ impl<'a> FoldingGroup<'a> {
 
     /// Draws a group; returns whether it is open, and its header's rectangle.
     fn draw(self, ui: &mut Ui, add_rows: impl FnOnce(&mut GroupRows, &mut Ui)) -> (bool, Rect) {
-        let mut open = ui
-            .data(|d| d.get_temp::<bool>(self.id))
-            .unwrap_or(self.default_open);
-        let (toggled, rect) =
-            header_styled(ui, self.title, self.trailing, self.nested, open, self.style);
-        if toggled {
-            open = !open;
-            ui.data_mut(|d| d.insert_temp(self.id, open));
-            ui.ctx().request_repaint();
-        }
-        if open {
-            let mut rows = GroupRows::default();
-            add_rows(&mut rows, ui);
-            paint_branches(ui, rect, &rows.ends);
-        }
-        (open, rect)
+        // The group's id is the scope of everything it draws: two groups with
+        // one title, or one row label, get two sets of widget ids. The open
+        // state stays in `ui.data` under the group's id, exactly as before.
+        ui.push_id(self.id, |ui| {
+            let mut open = ui
+                .data(|d| d.get_temp::<bool>(self.id))
+                .unwrap_or(self.default_open);
+            let (toggled, rect) =
+                header_styled(ui, self.title, self.trailing, self.nested, open, self.style);
+            if toggled {
+                open = !open;
+                ui.data_mut(|d| d.insert_temp(self.id, open));
+                ui.ctx().request_repaint();
+            }
+            if open {
+                let mut rows = GroupRows {
+                    group: self.id,
+                    ..Default::default()
+                };
+                add_rows(&mut rows, ui);
+                paint_branches(ui, rect, &rows.ends);
+            }
+            (open, rect)
+        })
+        .inner
     }
 }
 
@@ -500,6 +545,40 @@ mod tests {
             title < deep.top() - 30.0,
             "title {title}, last row {deep:?}"
         );
+    }
+
+    /// The group is part of every widget id: the same row label in two groups,
+    /// and twice in one group, gives ids that differ. The open state stays
+    /// under the group's own id, so it is remembered as before (see
+    /// `two_groups_with_one_title_fold_separately`).
+    #[test]
+    fn the_same_row_label_in_two_groups_gets_two_widget_ids() {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        let mut ids = Vec::new();
+        let mut body = |ui: &mut Ui| {
+            ids.clear();
+            for key in ["a", "b"] {
+                folding_group(
+                    ui,
+                    ui.scope_id().with(key),
+                    "Notes",
+                    None,
+                    true,
+                    |rows, ui| {
+                        for _ in 0..2 {
+                            rows.row(ui, |ui| ids.push(ui.scope_id().with("setting_label")));
+                        }
+                    },
+                );
+            }
+        };
+        frame(&ctx, Vec::new(), &mut body);
+        frame(&ctx, Vec::new(), &mut body);
+        assert_eq!(ids.len(), 4);
+        assert_ne!(ids[0], ids[1], "two rows with one label in one group");
+        assert_ne!(ids[0], ids[2], "one row label in two groups");
+        assert_ne!(ids[1], ids[3]);
     }
 
     /// The keys SDB's disclosure has: Tab to it, Left folds, Right opens,

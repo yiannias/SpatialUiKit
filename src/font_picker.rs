@@ -554,6 +554,9 @@ impl<'a> FontPicker<'a> {
                     Pos2::new(x + popup_w, box_rect.bottom() - 1.0),
                 )
             };
+            // With the search inside the list, the box starts at the search
+            // row: its own row is the control's, not a second empty one.
+            let box_rect = open_box(control, box_rect, search_rect, self.search_in_list);
             popup_rect = Some(box_rect);
 
             // Keys, consumed before the search field sees them.
@@ -876,6 +879,20 @@ impl<'a> FontPicker<'a> {
 /// Height of the open box: the search row plus up to `visible` rows.
 fn ctx_h_total(ctrl_h: f32, row_h: f32, rows: usize, visible: f32) -> f32 {
     ctrl_h + (rows.max(1) as f32).min(visible) * row_h + 1.0
+}
+
+/// The open box, trimmed to the search row when the search sits inside the
+/// list: the box then starts (opening down) or ends (opening up) at that row,
+/// with no empty strip the height of the control between them.
+fn open_box(control: Rect, box_rect: Rect, search: Rect, search_in_list: bool) -> Rect {
+    if !search_in_list {
+        return box_rect;
+    }
+    if search.center().y > control.center().y {
+        Rect::from_min_max(Pos2::new(box_rect.min.x, search.top()), box_rect.max)
+    } else {
+        Rect::from_min_max(box_rect.min, Pos2::new(box_rect.max.x, search.bottom()))
+    }
 }
 
 /// Draws `sample` in `face`, fitted into `rect` and clipped to it. While the

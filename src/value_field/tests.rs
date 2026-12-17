@@ -1158,7 +1158,7 @@ mod finite_rect_tests {
                         }
                         let shown = field
                             .with(|e| {
-                                let e = e.id(egui::Id::new("f")).desired_width(120.0);
+                                let e = e.id(egui::Id::unique("f")).desired_width(120.0);
                                 if password {
                                     e.password(true)
                                 } else {
@@ -1247,7 +1247,7 @@ fn a_field_put_in_a_rect_centres_its_text_by_the_rule() {
                         let shown = ui.put(
                             rect,
                             ValueField::singleline(&mut buffer)
-                                .with(|e| e.id(egui::Id::new("p")).desired_width(150.0)),
+                                .with(|e| e.id(egui::Id::unique("p")).desired_width(150.0)),
                         );
                         let font = crate::spacing::row_text_font(ui);
                         let middle = match which {
@@ -1298,7 +1298,7 @@ fn a_field_put_in_a_tall_rect_is_one_row_tall_and_centred() {
                     .put(
                         slot,
                         ValueField::singleline(&mut buffer)
-                            .with(|e| e.id(egui::Id::new("tall")).desired_width(150.0)),
+                            .with(|e| e.id(egui::Id::unique("tall")).desired_width(150.0)),
                     )
                     .rect;
             },

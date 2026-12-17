@@ -498,6 +498,57 @@ fn the_list_keys_drive_the_list_while_the_search_field_has_focus() {
 
 /// The filter row draws the shared search field inset 4 px across and 2 px
 /// down the control's own row, so the row keeps its height and place.
+/// The box starts at the search row when it is inside the list: no empty
+/// strip the height of the control above it (the fault TW3 point 6 saw, 24
+/// points). Opening up, it ends at the search row instead.
+#[test]
+fn the_open_box_meets_the_search_row_above_and_below_the_control() {
+    let control = Rect::from_min_size(Pos2::new(10.0, 100.0), Vec2::new(200.0, 22.0));
+    // Down: the search is the first row under the control.
+    let search = Rect::from_min_size(Pos2::new(10.0, 122.0), Vec2::new(200.0, 22.0));
+    let full = Rect::from_min_max(control.min, Pos2::new(210.0, 260.0));
+    let boxed = open_box(control, full, search, true);
+    assert_eq!(boxed.top(), search.top(), "no strip above the search");
+    assert_eq!(boxed.bottom(), full.bottom());
+    // Up: the search is the last row above it.
+    let search = Rect::from_min_size(Pos2::new(10.0, 78.0), Vec2::new(200.0, 22.0));
+    let full = Rect::from_min_max(Pos2::new(10.0, 0.0), Pos2::new(210.0, 122.0));
+    let boxed = open_box(control, full, search, true);
+    assert_eq!(boxed.bottom(), search.bottom(), "no strip below the search");
+    assert_eq!(boxed.top(), full.top());
+    // With the search on the control's own row, the box keeps its height.
+    let full = Rect::from_min_max(control.min, Pos2::new(210.0, 260.0));
+    assert_eq!(open_box(control, full, control, false), full);
+}
+
+/// The real picker: with the search inside the list, the opened box's top is
+/// the control's bottom, so the first row in it is the search.
+#[test]
+fn the_search_inside_the_list_leaves_no_empty_strip_in_the_real_picker() {
+    let mut h = Harness::new();
+    let mut fx = Fx::new(5);
+    fx.search_in_list = true;
+    h.settle(2, &mut |ui| fx.show(ui));
+    h.click(control().center(), &mut |ui| fx.show(ui));
+    h.settle(2, &mut |ui| fx.show(ui));
+    let _ = h.frame(Vec::new(), &mut |ui| fx.show(ui));
+    let boxed = fx.last.expect("open");
+    assert!(
+        (boxed.top() - control().bottom()).abs() < 0.01,
+        "box {boxed:?} starts at the control's bottom {:?}",
+        control().bottom()
+    );
+    let wells = search_wells(&h.frame(Vec::new(), &mut |ui| fx.show(ui)));
+    let search = wells
+        .iter()
+        .find(|r| (r.width() - (320.0 - 2.0 * FIELD_INSET)).abs() < 0.01)
+        .expect("the search well");
+    assert!(
+        (search.top() - 2.0 - boxed.top()).abs() < 0.01,
+        "search {search:?} is the box's first row {boxed:?}"
+    );
+}
+
 #[test]
 fn the_search_field_sits_inset_in_the_control_row() {
     let mut h = Harness::new();

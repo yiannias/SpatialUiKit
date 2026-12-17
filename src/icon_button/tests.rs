@@ -33,6 +33,22 @@ fn texts(out: &egui::FullOutput) -> Vec<(String, Color32)> {
     v
 }
 
+/// Every line segment's two ends.
+fn lines(out: &egui::FullOutput) -> Vec<[Pos2; 2]> {
+    fn walk(s: &egui::Shape, out: &mut Vec<[Pos2; 2]>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::LineSegment { points, .. } => out.push(*points),
+            _ => {}
+        }
+    }
+    let mut v = Vec::new();
+    for c in &out.shapes {
+        walk(&c.shape, &mut v);
+    }
+    v
+}
+
 struct Fx {
     ctx: egui::Context,
     frame: u32,
@@ -468,5 +484,51 @@ fn on_in_dark_mint_orange_and_yellow_paint_exactly_as_before() {
             ]
         );
         assert_eq!(texts(&out), vec![("B".to_owned(), hi)]);
+    }
+}
+
+/// The small plus: a 16 x 16 box, 1 line, radius 4, the + 8 across, inside a
+/// 22 x 22 click area, at 100% and 150% text.
+#[test]
+fn the_small_plus_is_a_16_box_with_an_8_plus_in_a_22_click_area() {
+    for percent in [100_u16, 150] {
+        let s = f32::from(percent) / 100.0;
+        let mut fx = Fx::new(true);
+        crate::theme::apply_text_scale(&fx.ctx, crate::theme::TextScale::new(percent));
+        let mut click_area = Rect::NOTHING;
+        let mut show = |ui: &mut Ui| {
+            click_area = plus_button(ui, "Add a command").rect;
+        };
+        fx.run(Vec::new(), &mut show);
+        let out = fx.run(Vec::new(), &mut show);
+        assert!(
+            (click_area.width() - PLUS_CLICK * s).abs() < 0.01
+                && (click_area.height() - PLUS_CLICK * s).abs() < 0.01,
+            "{percent}%: {click_area:?}"
+        );
+        let boxes: Vec<Rect> = rects(&out)
+            .into_iter()
+            .filter(|(r, _, w, _)| *w == 1.0 && (r.width() - PLUS_BOX * s).abs() < 0.01)
+            .map(|(r, ..)| r)
+            .collect();
+        assert_eq!(boxes.len(), 1, "{percent}%: {boxes:?}");
+        assert!(
+            (boxes[0].center() - click_area.center()).length() < 0.01,
+            "{percent}%: {:?} in {:?}",
+            boxes[0],
+            click_area
+        );
+        let arms = lines(&out);
+        assert_eq!(arms.len(), 2, "{percent}%: {arms:?}");
+        for [a, b] in arms {
+            assert!(
+                ((b - a).length() - PLUS_ARM * s).abs() < 0.01,
+                "{percent}%: {a:?} to {b:?}"
+            );
+            assert!(
+                (a.x - b.x).abs() < 0.01 || (a.y - b.y).abs() < 0.01,
+                "{percent}%: a straight + arm"
+            );
+        }
     }
 }

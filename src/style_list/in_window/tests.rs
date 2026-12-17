@@ -1165,13 +1165,13 @@ fn clicking_the_changed_dot_in_a_manager_window_resets() {
         let mut rig = Rig::new(percent);
         let s = f32::from(percent) / 100.0;
         let found: Rc<Cell<Option<(Pos2, bool)>>> = Rc::new(Cell::new(None));
-        let mut run = |rig: &mut Rig, events: Vec<Event>| {
+        let run = |rig: &mut Rig, events: Vec<Event>| {
             let slot = Rc::clone(&found);
             rig.frame_with(1.0, events, move |ui, b| {
                 b.side(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let cols = SettingColumns::for_ui(ui);
-                    FoldingGroup::new(Id::new("g"), "Group")
+                    FoldingGroup::new(Id::unique("g"), "Group")
                         .default_open(true)
                         .show(ui, |rows, ui| {
                             for label in ["First", "Left size"] {

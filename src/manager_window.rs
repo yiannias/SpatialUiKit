@@ -51,6 +51,12 @@ pub const LIST_ROW: f32 = 22.0;
 pub const LIST_TEXT: f32 = 13.7;
 /// The name of the thing being edited. Nothing else in a window is this big.
 pub const NAME_TEXT: f32 = 17.0;
+/// The subtitle under a window's name: the helper text, 12.
+pub const SUBHEADING_SIZE: f32 = 12.0;
+/// How far the name moves up, and the subtitle down, from [`HEADING_Y`] when a
+/// subtitle is shown: 8 each, so the pair keeps the heading row's middle
+/// between them.
+pub const SUBHEADING_SHIFT: f32 = 8.0;
 /// The footer, from its line to the window's bottom.
 pub const FOOTER_HEIGHT: f32 = 56.0;
 /// A footer button, the gap between two, and the space under them.
@@ -68,6 +74,9 @@ const SEARCH_INSET: f32 = 8.0;
 const SIDE_MIN_WIDTH: f32 = 240.0;
 /// A side's contents, in from its frame.
 const SIDE_INSET: f32 = 14.0;
+/// A picked row of a side list sits this far in from its frame at 100%, not
+/// the 14 of a settings row: the rows line up with the list's own rows.
+pub const SIDE_ROW_INSET: f32 = 7.0;
 /// Between a preview and the frame under it.
 const PREVIEW_GAP: f32 = 10.0;
 /// A heading's indent from its frame.
@@ -538,6 +547,20 @@ pub struct ListColumn<'a> {
     pub button_rows: usize,
 }
 
+/// The first row of a side (see [`ManagerBody::side_with_row`]): the search,
+/// what it reports, and what sits beside it.
+pub struct SideRow<'a> {
+    /// The search text and its placeholder.
+    pub search: (&'a mut String, &'a str),
+    /// What the search reports at its right: a match count, or hidden.
+    pub count: crate::search::SearchCount,
+    /// The caller's own control at the right of the row, before the view
+    /// switch (the Library's Publish / Import toggle).
+    pub right: Option<&'a mut dyn FnMut(&mut Ui)>,
+    /// The List / Thumbnails / Details switch at the row's right corner.
+    pub view: Option<(&'a mut crate::style_list::ViewChoice, Id)>,
+}
+
 /// The window's body: draw the list, any previews, then the side.
 pub struct ManagerBody {
     id: Id,
@@ -562,6 +585,21 @@ impl ManagerBody {
     /// Where the parts are.
     pub fn parts(&self) -> ManagerLayout {
         self.parts
+    }
+
+    /// The whole body of a window with no list and no side of its own (a
+    /// table or an editor filling the window): the room from the window's
+    /// margin to the footer, across both columns. Its top is [`FRAME_TOP`],
+    /// its sides are the list's left and the side's right, and its bottom is
+    /// where the side ends, [`GAP`] above the footer's line. A body drawn in
+    /// it keeps the same margin as a list and a side, so a window without
+    /// them still lines up with every other manager.
+    pub fn full_width(&self) -> Rect {
+        let parts = self.parts;
+        Rect::from_min_max(
+            parts.list.min,
+            Pos2::new(parts.side.right(), parts.side.bottom()),
+        )
     }
 
     /// The key of the height the list's buttons took last frame.
@@ -734,25 +772,98 @@ impl ManagerBody {
 
     /// The name of the thing being edited, over the side.
     pub fn name(&self, ui: &mut Ui, name: &str) {
+        self.heading(ui, self.parts.side, name, NAME_TEXT, self.name_ink(ui));
+    }
+
+    /// A quiet word at the right of the list's heading line, over the column
+    /// it names (a count column's "Used by"). It is a call beside
+    /// [`Self::list_frame`] rather than a [`ListColumn`] field so every
+    /// existing column literal still builds; call it after the frame is
+    /// drawn, in the same frame. 13.7 muted, 6 in from the frame, cut short
+    /// rather than running over the heading.
+    pub fn list_heading_trailing(&self, ui: &Ui, text: &str) {
+        let s = self.scale;
+        let area = self.parts.list;
+        let ink = muted_ink(ui);
+        let room = (area.width() - 2.0 * HEADING_INDENT * s).max(0.0);
+        let galley = self.heading_galley(ui, text, LIST_TEXT, ink, room);
+        let at = Pos2::new(
+            area.right() - HEADING_INDENT * s - galley.size().x,
+            area.top() - (FRAME_TOP - HEADING_Y) * s - galley.size().y / 2.0,
+        );
+        ui.painter().galley(at, galley, ink);
+    }
+
+    /// [`Self::name`] with a muted subtitle under it (the file a workspace
+    /// lives in, the parent of a category). The name moves up
+    /// [`SUBHEADING_SHIFT`] and the subtitle sits as far below the heading's
+    /// middle, so the two read as one block and the subtitle stays above the
+    /// frames.
+    pub fn name_with_subtitle(&self, ui: &mut Ui, name: &str, subtitle: &str) {
+        let side = self.parts.side;
+        self.heading_at(
+            ui,
+            side,
+            name,
+            NAME_TEXT,
+            self.name_ink(ui),
+            HEADING_Y - SUBHEADING_SHIFT,
+        );
+        self.heading_at(
+            ui,
+            side,
+            subtitle,
+            SUBHEADING_SIZE,
+            muted_ink(ui),
+            HEADING_Y + SUBHEADING_SHIFT,
+        );
+    }
+
+    /// The name's ink: the theme's strong text, or the built-in Light theme's.
+    fn name_ink(&self, ui: &Ui) -> Color32 {
         let ink = colors(ui).text_strong;
-        let ink = crate::interface_tokens::theme_colors(ui)
-            .map_or_else(|| ui.visuals().strong_text_color(), |_| ink);
-        self.heading(ui, self.parts.side, name, NAME_TEXT, ink);
+        crate::interface_tokens::theme_colors(ui)
+            .map_or_else(|| ui.visuals().strong_text_color(), |_| ink)
+    }
+
+    /// A muted heading over a side's column (the Library's "Elements"): 13.7,
+    /// centred on [`HEADING_Y`], 6 in from the frame, cut with an ellipsis like
+    /// a list heading. Unlike [`Self::name`] it does not title the window, so
+    /// it stays at the list's size.
+    pub fn column_heading(&self, ui: &mut Ui, text: &str) {
+        self.heading(ui, self.parts.side, text, LIST_TEXT, muted_ink(ui));
     }
 
     fn heading(&self, ui: &Ui, area: Rect, text: &str, size: f32, ink: Color32) {
+        self.heading_at(ui, area, text, size, ink, HEADING_Y);
+    }
+
+    fn heading_at(&self, ui: &Ui, area: Rect, text: &str, size: f32, ink: Color32, y: f32) {
         let s = self.scale;
         let ink = match crate::interface_tokens::theme_colors(ui) {
             None if size == LIST_TEXT => ui.visuals().weak_text_color(),
             _ => ink,
         };
         let left = area.left() + HEADING_INDENT * s;
-        let font = FontId::proportional(size * s);
-        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((area.right() - left).max(0.0));
-        let galley = ui.painter().layout_job(job);
-        let y = area.top() - (FRAME_TOP - HEADING_Y) * s - galley.size().y / 2.0;
+        let galley = self.heading_galley(ui, text, size, ink, area.right() - left);
+        let y = area.top() - (FRAME_TOP - y) * s - galley.size().y / 2.0;
         ui.painter().galley(Pos2::new(left, y), galley, ink);
+    }
+
+    /// A heading's text, laid out at `size` and `ink`, cut with an ellipsis
+    /// past `room`.
+    fn heading_galley(
+        &self,
+        ui: &Ui,
+        text: &str,
+        size: f32,
+        ink: Color32,
+        room: f32,
+    ) -> std::sync::Arc<egui::Galley> {
+        let font = FontId::proportional(size * self.scale);
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
+        ui.painter().layout_job(job)
     }
 
     /// A framed drawing area `height` tall over the side. Previews stack, each
@@ -810,6 +921,27 @@ impl ManagerBody {
         rooms
     }
 
+    /// Draws `add` between the previews and the side's frame: a row of
+    /// controls that belongs to the side but not inside its frame (Units'
+    /// "Use for the Current Dimension Style"). The row gets the side's width,
+    /// and the frame starts one gap under it. Returns what `add` returned.
+    /// An empty row moves nothing.
+    pub fn between_preview_and_side<R>(
+        &mut self,
+        ui: &mut Ui,
+        add: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        let s = self.scale;
+        let side = self.parts.side;
+        let room = Rect::from_min_max(Pos2::new(side.left(), self.side_top), side.max);
+        let drawn = ui.scope_builder(UiBuilder::new().max_rect(room), add);
+        let used = drawn.response.rect;
+        if used.height() > 0.0 {
+            self.side_top = (used.bottom() + PREVIEW_GAP * s).min(side.bottom());
+        }
+        drawn.inner
+    }
+
     /// The framed side, filling what the previews left. Its contents scroll up
     /// and down, with the bar inside the frame, and must fit its width; put a
     /// part that cannot in [`sideways`].
@@ -839,31 +971,94 @@ impl ManagerBody {
         hint: &str,
         contents: impl FnOnce(&mut Ui) -> R,
     ) -> R {
+        let row = SideRow {
+            search: (query, hint),
+            count: crate::search::SearchCount::Hidden,
+            right: None,
+            view: None,
+        };
+        self.side_with_row(ui, row, contents)
+    }
+
+    /// [`Self::side`] with a first row that holds more than the search: the
+    /// search field at the left, then the caller's own control, then a
+    /// List / Thumbnails / Details switch, all in one control-height row 8 in
+    /// from the frame's edges. Returns the room below the row, with the bar
+    /// inside the frame at 6.5.
+    pub fn side_with_row<R>(
+        &mut self,
+        ui: &mut Ui,
+        row: SideRow<'_>,
+        contents: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        let SideRow {
+            search: (query, hint),
+            count,
+            right,
+            view,
+        } = row;
         let s = self.scale;
         let mut frame = self.parts.side;
         frame.min.y = self.side_top.min(frame.bottom());
         outline(ui, frame, FRAME_RADIUS * s, 1.0);
         let control = control_height(ui);
         let inset = SEARCH_INSET * s;
-        let at = search_rect(frame, s, control, (frame.right() - inset).max(frame.left()));
+        let top = frame.top() + inset;
+        let mut right_edge = frame.right() - inset;
+        // Right to left: the view switch keeps the row's corner, then the
+        // caller's control, then the search takes the rest.
+        if let Some((view, id)) = view {
+            let natural = crate::choice_toggle::icon_choice_toggle_size(3, 1.0);
+            let size = natural * (control / natural.y);
+            let at = Rect::from_min_size(Pos2::new(right_edge - size.x, top), size);
+            let views = [
+                crate::style_list::ViewChoice::List,
+                crate::style_list::ViewChoice::Thumbnails,
+                crate::style_list::ViewChoice::Details,
+            ];
+            crate::style_list::view_choice_switch_at(ui, at, id, view, &views);
+            right_edge = at.left() - 8.0 * s;
+        }
+        if let Some(add) = right {
+            let room = Rect::from_min_max(
+                Pos2::new(frame.left() + inset, top),
+                Pos2::new(right_edge.max(frame.left() + inset), top + control),
+            );
+            let used = ui
+                .scope_builder(
+                    UiBuilder::new()
+                        .max_rect(room)
+                        .layout(Layout::right_to_left(Align::Center)),
+                    |ui| {
+                        add(ui);
+                        ui.min_rect().width()
+                    },
+                )
+                .inner;
+            right_edge = (right_edge - used - 8.0 * s).max(frame.left() + inset);
+        }
+        let at = Rect::from_min_max(
+            Pos2::new(frame.left() + inset, top),
+            Pos2::new(right_edge, top + control),
+        );
         ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
             let options = crate::search::SearchFieldOptions {
                 hint,
                 height: control,
-                count: crate::search::SearchCount::Hidden,
+                count,
             };
             crate::search::render_field(ui, query, options);
         });
-        let top = at.bottom() + SEARCH_INSET * s;
+        let below = at.bottom() + SEARCH_INSET * s;
         let side_inset = SIDE_INSET * s;
         let room = Rect::from_min_max(
-            Pos2::new(frame.left() + side_inset, top),
+            Pos2::new(frame.left() + side_inset, below),
             Pos2::new(
                 frame.right() - SCROLL_TO_FRAME * s,
-                (frame.bottom() - side_inset).max(top),
+                (frame.bottom() - side_inset).max(below),
             ),
         );
-        let id = self.id.with("side_search");
+        let id = self.id.with("side_row");
         ui.scope_builder(UiBuilder::new().max_rect(room), |ui| {
             self.scroll(ui, id, room, contents)
         })
@@ -890,6 +1085,70 @@ impl ManagerBody {
         outline(ui, frame, FRAME_RADIUS * s, 1.0);
         if w > 0.0 {
             self.parts.side.max.x = (frame.left() - gap).max(side.left());
+        }
+        frame.shrink(SIDE_INSET * s)
+    }
+
+    /// The framed side for a list of rows rather than settings: the same frame
+    /// and inside scroll as [`Self::side`], but its contents start
+    /// [`SIDE_ROW_INSET`] in from the frame, so a picked row's fill sits 7 from
+    /// it, as the list's own rows do.
+    pub fn side_list<R>(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
+        let s = self.scale;
+        let mut frame = self.parts.side;
+        frame.min.y = self.side_top.min(frame.bottom());
+        outline(ui, frame, FRAME_RADIUS * s, 1.0);
+        let inset = SIDE_ROW_INSET * s;
+        let room = Rect::from_min_max(
+            frame.min + Vec2::splat(inset),
+            frame.max - Vec2::new(SCROLL_TO_FRAME * s, inset),
+        );
+        let id = self.id.with("side_list");
+        ui.scope_builder(UiBuilder::new().max_rect(room), |ui| {
+            self.scroll(ui, id, room, contents)
+        })
+        .inner
+    }
+
+    /// [`Self::aside`] with a preview well above its frame: the well is the
+    /// aside's width and `preview_height` tall from the frames' top, and the
+    /// aside's frame starts [`PREVIEW_GAP`] under it. Returns the room inside
+    /// the aside's frame.
+    pub fn aside_with_preview(
+        &mut self,
+        ui: &mut Ui,
+        heading: &str,
+        width: f32,
+        preview_height: f32,
+    ) -> Rect {
+        let s = self.scale;
+        let side = self.parts.side;
+        let gap = GAP * s;
+        let room_for_aside = side.width() - gap - SIDE_MIN_WIDTH * s;
+        let w = (width * s).min(room_for_aside).max(0.0);
+        let column = Rect::from_min_max(
+            Pos2::new(side.right() - w, side.top()),
+            Pos2::new(side.right(), side.bottom()),
+        );
+        let muted = muted_ink(ui);
+        self.heading(ui, column, heading, LIST_TEXT, muted);
+        let well = Rect::from_min_max(
+            column.min,
+            Pos2::new(
+                column.right(),
+                (column.top() + preview_height * s).min(column.bottom()),
+            ),
+        );
+        let fill = well_fill(ui);
+        ui.painter().rect_filled(well, FRAME_RADIUS * s, fill);
+        outline(ui, well, FRAME_RADIUS * s, 1.0);
+        let frame = Rect::from_min_max(
+            Pos2::new(column.left(), well.bottom() + PREVIEW_GAP * s),
+            column.max,
+        );
+        outline(ui, frame, FRAME_RADIUS * s, 1.0);
+        if w > 0.0 {
+            self.parts.side.max.x = (column.left() - gap).max(side.left());
         }
         frame.shrink(SIDE_INSET * s)
     }
@@ -1155,6 +1414,40 @@ pub fn list_row(ui: &mut Ui, label: &str, trailing: &str, picked: bool) -> Respo
         picked,
         0.0,
         0.0,
+        &[],
+        NameStyle::default(),
+        |_, _| {},
+    );
+    if cut {
+        response.hover_hint(label)
+    } else {
+        response
+    }
+}
+
+/// [`list_row`] with chips beside its name (a link's tags, a state that has a
+/// word): the name is cut short of them, each chip is a small outlined word
+/// with its own hover hint, and the quiet `trailing` word stays at the right.
+/// A picked row is plain gray across the whole row, as [`list_row`]'s is.
+pub fn list_row_with_chips(
+    ui: &mut Ui,
+    label: &str,
+    chips: &[ListChip<'_>],
+    trailing: &str,
+    picked: bool,
+) -> Response {
+    let scale = crate::theme::current_text_scale(ui);
+    let (rect, response) = allocate_row(ui, LIST_ROW * scale, label, picked);
+    let cut = paint_row(
+        ui,
+        rect,
+        &response,
+        label,
+        trailing,
+        picked,
+        0.0,
+        0.0,
+        chips,
         NameStyle::default(),
         |_, _| {},
     );
@@ -1187,6 +1480,7 @@ pub fn list_row_with(
         picked,
         lead * scale,
         0.0,
+        &[],
         NameStyle::default(),
         paint,
     );
@@ -1233,6 +1527,7 @@ pub fn list_row_current(ui: &mut Ui, label: &str, picked: bool, current: bool) -
         picked,
         0.0,
         reserve,
+        &[],
         NameStyle::default(),
         |_, _| {},
     );
@@ -1337,12 +1632,42 @@ pub(crate) struct NameStyle {
     pub right_limit: Option<f32>,
 }
 
+/// One chip beside a list row's name: its words, and what they mean on hover.
+#[derive(Clone, Copy, Debug)]
+pub struct ListChip<'a> {
+    pub label: &'a str,
+    pub hint: &'a str,
+}
+
+impl<'a> ListChip<'a> {
+    /// A chip with no hover hint.
+    pub fn new(label: &'a str) -> Self {
+        Self { label, hint: "" }
+    }
+
+    /// Sets the hover hint.
+    pub fn hint(mut self, hint: &'a str) -> Self {
+        self.hint = hint;
+        self
+    }
+}
+
+/// A chip's text size, its padding on each side, the gap after it, its height,
+/// and its corner radius, at 100%: a small outlined word that stays well
+/// inside a 22 row. The text is the note's size (11); the height leaves 3
+/// above and below it.
+const CHIP_TEXT: f32 = 11.0;
+const CHIP_PAD: f32 = 4.0;
+const CHIP_GAP: f32 = 6.0;
+const CHIP_HEIGHT: f32 = 16.0;
+const CHIP_RADIUS: f32 = 3.0;
+
 /// Paints a row in `rect`: its fill, the `lead` room (for `paint`), the quiet
-/// `trailing` word, and the label cut short of `reserve` on the right. Returns
-/// whether the label was cut.
+/// `trailing` word, the `chips` after the label, and the label cut short of
+/// them and of `reserve` on the right. Returns whether the label was cut.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_row(
-    ui: &Ui,
+    ui: &mut Ui,
     rect: Rect,
     response: &Response,
     label: &str,
@@ -1350,6 +1675,7 @@ pub(crate) fn paint_row(
     picked: bool,
     lead: f32,
     reserve: f32,
+    chips: &[ListChip<'_>],
     name: NameStyle,
     paint: impl FnOnce(&egui::Painter, Rect),
 ) -> bool {
@@ -1371,7 +1697,7 @@ pub(crate) fn paint_row(
     // The pill sits over the row, so the row's own hover is lost to it: the
     // pointer over the row's rectangle still counts.
     let hovered = response.hovered() || ui.rect_contains_pointer(rect);
-    let painter = ui.painter();
+    let painter = ui.painter().clone();
     let radius = 5.0 * scale;
     if picked {
         painter.rect_filled(rect, radius, gray);
@@ -1383,7 +1709,7 @@ pub(crate) fn paint_row(
         Pos2::new(rect.left() + lead, rect.bottom()),
     );
     if lead > 0.0 {
-        paint(painter, lead_room);
+        paint(&painter, lead_room);
     }
     let pad = 8.0 * scale;
     let mut right = name.right_limit.unwrap_or(rect.right() - pad - reserve);
@@ -1408,6 +1734,22 @@ pub(crate) fn paint_row(
         let word = painter.text(at, Align2::RIGHT_CENTER, trailing, font, quiet);
         right = word.left() - pad;
     }
+    // The chips, laid out after the name: their room comes off the name's
+    // right, before the trailing word.
+    let chip_font = FontId::proportional(CHIP_TEXT * scale);
+    let chip_ink = ui.visuals().warn_fg_color;
+    let chip_galleys: Vec<_> = chips
+        .iter()
+        .map(|chip| painter.layout_no_wrap(chip.label.to_owned(), chip_font.clone(), chip_ink))
+        .collect();
+    let chips_width: f32 = chip_galleys
+        .iter()
+        .map(|g| g.size().x + 2.0 * CHIP_PAD * scale)
+        .sum::<f32>()
+        + CHIP_GAP * scale * chips.len().saturating_sub(1) as f32;
+    if !chips.is_empty() {
+        right -= chips_width + CHIP_GAP * scale;
+    }
     let left = rect.left() + pad + lead;
     let font = FontId::proportional(LIST_TEXT * scale);
     let format = egui::TextFormat {
@@ -1421,7 +1763,37 @@ pub(crate) fn paint_row(
     let galley = painter.layout_job(job);
     let cut = galley.elided;
     let at = Pos2::new(left, rect.center().y - galley.size().y / 2.0);
+    let name_right = at.x + galley.size().x;
     painter.galley(at, galley, ink);
+    let mut chip_left = name_right + CHIP_GAP * scale;
+    for (i, (chip, galley)) in chips.iter().zip(chip_galleys).enumerate() {
+        let size = Vec2::new(
+            galley.size().x + 2.0 * CHIP_PAD * scale,
+            CHIP_HEIGHT * scale,
+        );
+        let chip_rect =
+            Rect::from_min_size(Pos2::new(chip_left, rect.center().y - size.y / 2.0), size);
+        painter.rect_stroke(
+            chip_rect,
+            CHIP_RADIUS * scale,
+            Stroke::new(1.0, chip_ink),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            chip_rect.left_top() + Vec2::new(CHIP_PAD * scale, (size.y - galley.size().y) / 2.0),
+            galley,
+            chip_ink,
+        );
+        if !chip.hint.is_empty() {
+            let hint = ui.interact(
+                chip_rect,
+                response.id.with(("list_chip", i)),
+                Sense::hover(),
+            );
+            hint.hover_hint(chip.hint);
+        }
+        chip_left = chip_rect.right() + CHIP_GAP * scale;
+    }
     if response.has_focus() {
         painter.rect_stroke(rect, radius, selection, StrokeKind::Inside);
     }
