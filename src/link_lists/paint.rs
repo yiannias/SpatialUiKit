@@ -203,9 +203,11 @@ pub fn paint_row(
             painter.rect_stroke(rect, m.corner, stroke, StrokeKind::Inside);
         }
         FramePattern::Dashed => {
+            // The stroke is centered on the outline, so the outline sits half a
+            // stroke width inside the row and the dashes stay within it.
             // Stretch the dash and gap so the outline holds a whole number of
             // periods, so the loop closes without a seam.
-            let outline = rounded_outline(rect.shrink(0.5), m.corner);
+            let outline = rounded_outline(rect.shrink(stroke.width / 2.0), m.corner);
             let len = outline_length(&outline);
             let period = m.dash + m.dash_gap;
             let factor = if len > 0.0 {
@@ -222,18 +224,20 @@ pub fn paint_row(
             ));
         }
         FramePattern::Dotted => {
+            let radius = if p.picked {
+                m.dot_radius * 1.6
+            } else {
+                m.dot_radius
+            };
+            // Each dot is centered on the outline, so the outline sits one dot
+            // radius inside the row and every dot stays within it.
+            let outline = rounded_outline(rect.shrink(radius), m.corner);
             // Space the dots so the outline holds a whole number of them.
-            let outline = rounded_outline(rect.shrink(0.5), m.corner);
             let len = outline_length(&outline);
             let spacing = if len > 0.0 {
                 len / (len / m.dot_spacing).round().max(1.0)
             } else {
                 m.dot_spacing
-            };
-            let radius = if p.picked {
-                m.dot_radius * 1.6
-            } else {
-                m.dot_radius
             };
             painter.extend(Shape::dotted_line(&outline, frame_color, spacing, radius));
         }
@@ -649,6 +653,58 @@ mod tests {
         let period = m.dash + m.dash_gap;
         let n = (len / period).round().max(1.0) as usize;
         assert_eq!(dashes, n, "{dashes} dashes on an outline of {len} points");
+    }
+
+    #[test]
+    fn a_picked_dashed_or_dotted_frame_stays_inside_its_row() {
+        let m = Measures::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, m.row_height));
+        for look in [RowLook::Proposed, RowLook::Unlinked] {
+            let row = LinkRow::new("Row").look(look);
+            let shapes = shapes_of(true, |painter, ui| {
+                let colors = LinkColors::for_ui(ui);
+                paint_row(
+                    painter,
+                    &RowPaint {
+                        row: &row,
+                        rect,
+                        node: None,
+                        picked: true,
+                        hovered: false,
+                    },
+                    &colors,
+                    &m,
+                    FontId::proportional(13.0),
+                );
+            });
+            let mut flat = Vec::new();
+            flatten(&shapes, &mut flat);
+            let mut checked = 0;
+            for shape in &flat {
+                match shape {
+                    // A dash is centered on its endpoints: its half width must fit inside.
+                    Shape::LineSegment { points, stroke } => {
+                        let inner = rect.shrink(stroke.width / 2.0 - 0.01);
+                        for p in points {
+                            assert!(inner.contains(*p), "{look:?} dash point {p:?} leaves {rect:?}");
+                        }
+                        checked += 1;
+                    }
+                    // A dot is centered on the outline: its whole radius must fit inside.
+                    Shape::Circle(dot) => {
+                        let inner = rect.shrink(dot.radius - 0.01);
+                        assert!(
+                            inner.contains(dot.center),
+                            "{look:?} dot at {:?} leaves {rect:?}",
+                            dot.center
+                        );
+                        checked += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(checked > 10, "{look:?} drew only {checked} dashes and dots");
+        }
     }
 
     #[test]

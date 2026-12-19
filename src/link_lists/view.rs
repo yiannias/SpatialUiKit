@@ -13,6 +13,7 @@
 //! cursor row to its first partner on the other list.
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use egui::{pos2, vec2, FontId, Key, Modifiers, Painter, Rect, Role, Sense, Stroke, StrokeKind, UiBuilder, WidgetInfo};
 
@@ -35,7 +36,7 @@ pub enum Picked {
 }
 
 /// What the caller keeps between frames.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct LinkListsState {
     /// The row or link the user picked, if any.
     pub picked: Option<Picked>,
@@ -45,6 +46,9 @@ pub struct LinkListsState {
     last: [Option<ListWindow>; 2],
     /// The keyboard cursor row of each list: `[left, right]`.
     cursor: [Option<usize>; 2],
+    /// The context of the last show, so a scroll asked for between frames
+    /// can ask for the frame that applies it.
+    ctx: Option<egui::Context>,
 }
 
 /// The list index for `side`: 0 for the left list, 1 for the right.
@@ -62,24 +66,32 @@ impl LinkListsState {
     }
 
     /// Asks the list on `side` to center `row` on the next show. Does nothing
-    /// before the first shown frame. The next [`LinkLists::show`] applies it; a
-    /// caller that asks after `show` in a frame should also call
-    /// `ctx.request_repaint()`.
+    /// before the first shown frame. The next [`LinkLists::show`] applies it,
+    /// and this asks the context for a repaint so that frame comes at once.
     pub fn scroll_to_center(&mut self, side: Side, row: usize) {
         let i = slot(side);
         if let Some(window) = self.last[i] {
             self.pending[i] = Some(window.offset_to_center(row));
+            self.request_repaint();
         }
     }
 
     /// Asks the list on `side` to scroll the least that shows the whole `row`.
     /// Does nothing before the first shown frame. The next [`LinkLists::show`]
-    /// applies it; a caller that asks after `show` in a frame should also call
-    /// `ctx.request_repaint()`.
+    /// applies it, and this asks the context for a repaint so that frame comes
+    /// at once.
     pub fn reveal(&mut self, side: Side, row: usize) {
         let i = slot(side);
         if let Some(window) = self.last[i] {
             self.pending[i] = Some(window.offset_to_reveal(row));
+            self.request_repaint();
+        }
+    }
+
+    /// Asks the context of the last show for a frame, when it has one.
+    fn request_repaint(&self) {
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
         }
     }
 
@@ -98,6 +110,7 @@ impl LinkListsState {
         };
         let revealed = last.offset_to_reveal(row);
         self.pending[s] = Some(revealed);
+        self.request_repaint();
         if !follow {
             return;
         }
@@ -128,8 +141,8 @@ impl LinkListsState {
     /// Show Match. For a picked row, centers its first partner in the other
     /// list and returns that side and row. For a picked link, centers both of
     /// its ends and returns the right end. Returns `None` when nothing is picked
-    /// or there is no partner. Call `ctx.request_repaint()` after it so the
-    /// scroll applies at once.
+    /// or there is no partner. The scroll applies on the next frame, and this
+    /// asks for that frame at once.
     pub fn show_match(&mut self, links: &[Link]) -> Option<(Side, usize)> {
         match self.picked? {
             Picked::Row(side, index) => {
@@ -225,18 +238,35 @@ impl<'a> LinkLists<'a> {
         );
         let cols = [left_col, right_col];
 
-        let owned;
-        let index: &LinkIndex = match self.index {
+        // The caller's index when it matches these links. Otherwise a cached
+        // index in egui's memory: rebuilt once per change, not every frame.
+        let (left_len, right_len) = (self.left.len(), self.right.len());
+        let owned: Arc<LinkIndex>;
+        let index: &LinkIndex = match self
+            .index
+            .filter(|index| index.matches(self.links, left_len, right_len))
+        {
             Some(index) => index,
             None => {
-                owned = LinkIndex::new(self.links, self.left.len(), self.right.len());
-                &owned
+                let key = id.with("link_index");
+                let cached: Option<Arc<LinkIndex>> = ui.data(|d| d.get_temp(key));
+                owned = match cached {
+                    Some(index) if index.matches(self.links, left_len, right_len) => index,
+                    _ => {
+                        let fresh =
+                            Arc::new(LinkIndex::new(self.links, left_len, right_len));
+                        ui.data_mut(|d| d.insert_temp(key, Arc::clone(&fresh)));
+                        fresh
+                    }
+                };
+                &*owned
             }
         };
         let rows_of = |side: Side| match side {
             Side::Left => self.left,
             Side::Right => self.right,
         };
+        state.ctx = Some(ui.ctx().clone());
 
         // One Tab stop per list. Focusable, but it paints nothing and takes no clicks.
         let list_ids = [id.with(("list", 0usize)), id.with(("list", 1usize))];
@@ -253,6 +283,17 @@ impl<'a> LinkLists<'a> {
             if !list_stops[s].has_focus() {
                 continue;
             }
+            // Up and Down belong to the list, so they never move focus to a
+            // neighbor. Left and Right stay free: they move between the lists.
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    list_ids[s],
+                    egui::EventFilter {
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                )
+            });
             let count = rows_of(side).len();
             let keys = list_nav::consume_keys(ui);
             let enter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
@@ -370,7 +411,9 @@ impl<'a> LinkLists<'a> {
             for (k, path) in &layout.paths {
                 let picked = link_picked(state.picked, index, *k);
                 if picked == pass_picked {
-                    paint_path(&painter, path, self.links[*k].look, picked, &colors, &m);
+                    if let Some(link) = self.links.get(*k) {
+                        paint_path(&painter, path, link.look, picked, &colors, &m);
+                    }
                 }
             }
         }
@@ -389,7 +432,10 @@ impl<'a> LinkLists<'a> {
                 Side::Right => gap.right(),
             };
             for i in window.on_screen() {
-                if let Some((_, look)) = node_of(index, self.links, side, i, &rows[i]) {
+                let Some(link_row) = rows.get(i) else {
+                    continue;
+                };
+                if let Some((_, look)) = node_of(index, self.links, side, i, link_row) {
                     paint_node(
                         &node_painter,
                         pos2(x, window.row_center_y(i)),
@@ -558,7 +604,9 @@ fn show_list(
             count: rows.len(),
         };
         for i in window.on_screen() {
-            let row = &rows[i];
+            let Some(row) = rows.get(i) else {
+                continue;
+            };
             let row_rect =
                 Rect::from_min_size(pos2(x0, window.row_top(i)), vec2(row_w, m.row_height));
             let response =
@@ -726,8 +774,8 @@ fn node_of(
     row: usize,
     link_row: &LinkRow,
 ) -> Option<(Side, LinkLook)> {
-    if let Some(&k) = index.of(side, row).first() {
-        return Some((side, links[k].look));
+    if let Some(link) = index.of(side, row).first().and_then(|&k| links.get(k)) {
+        return Some((side, link.look));
     }
     match link_row.look {
         RowLook::Confirmed => Some((side, LinkLook::Confirmed)),
@@ -740,6 +788,7 @@ fn node_of(
 mod tests {
     use super::*;
     use crate::interface_tokens::InterfaceColors;
+    use std::time::Duration;
     use crate::link_lists::{cubic_point, distance_to_curve, Path, Place};
     use egui::epaint::ClippedShape;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Visuals};
@@ -1283,5 +1332,191 @@ mod tests {
         let long = bar_handle(track, &window(1000, 0.0), 24.0);
         assert_eq!(long.height(), 24.0);
         assert_eq!(long.width(), SCROLL_BAR);
+    }
+
+    /// Draws the widget between a button above it and one below it, with a
+    /// button beside it, so arrow keys have neighbors to move focus to. Returns
+    /// the response and the left list's focus id.
+    fn frame_with_neighbors(
+        h: &Harness,
+        events: Vec<Event>,
+        state: &mut LinkListsState,
+    ) -> (LinkListsResponse, egui::Id) {
+        let mut out = None;
+        let mut left_id = None;
+        h.ctx
+            .run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = ui.button("Above");
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui(vec2(600.0, 300.0), |ui| {
+                            let lists = LinkLists::new("nb", &h.left, &h.right, &h.links)
+                                .index(&h.index);
+                            left_id = Some(ui.make_persistent_id(lists.id).with(("list", 0usize)));
+                            out = Some(lists.show(ui, state));
+                        });
+                        let _ = ui.button("Beside");
+                    });
+                    let _ = ui.button("Below");
+                },
+            )
+            .drop_without_applying_deltas();
+        (out.expect("the frame ran"), left_id.expect("the list ran"))
+    }
+
+    #[test]
+    fn arrow_keys_keep_focus_on_the_list_with_neighbors() {
+        let h = Harness::new();
+        let mut s = LinkListsState::default();
+        let (_, left) = frame_with_neighbors(&h, vec![], &mut s);
+        h.ctx.memory_mut(|m| m.request_focus(left));
+        // The first frame gives the focus; the second lets the list set its lock.
+        frame_with_neighbors(&h, vec![], &mut s);
+        frame_with_neighbors(&h, vec![], &mut s);
+        assert_eq!(focused(&h), Some(left), "the list did not take the focus");
+        for _ in 0..3 {
+            frame_with_neighbors(&h, key(Key::ArrowDown), &mut s);
+        }
+        assert_eq!(s.picked, Some(Picked::Row(Side::Left, 2)));
+        assert_eq!(focused(&h), Some(left), "Down moved the focus off the list");
+
+        frame_with_neighbors(&h, key(Key::End), &mut s);
+        assert_eq!(s.picked, Some(Picked::Row(Side::Left, 99)));
+        for _ in 0..3 {
+            frame_with_neighbors(&h, key(Key::ArrowUp), &mut s);
+        }
+        assert_eq!(s.picked, Some(Picked::Row(Side::Left, 96)));
+        assert_eq!(focused(&h), Some(left), "Up moved the focus off the list");
+    }
+
+    /// The paths a fresh widget draws for `links`, with the index given or not.
+    fn layout_of(links: &[Link], index: Option<&LinkIndex>) -> Layout {
+        let rows: Vec<LinkRow> = (0..100).map(|i| LinkRow::new(format!("Row {i:03}"))).collect();
+        let ctx = egui::Context::default();
+        ctx.set_visuals(Visuals::dark());
+        let mut state = LinkListsState::default();
+        let mut out = None;
+        for _ in 0..2 {
+            ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut lists = LinkLists::new("stale", &rows, &rows, links);
+                    if let Some(index) = index {
+                        lists = lists.index(index);
+                    }
+                    out = Some(lists.show(ui, &mut state).layout);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        out.expect("a frame ran")
+    }
+
+    #[test]
+    fn a_stale_index_with_the_same_count_draws_the_new_links() {
+        let h = Harness::new();
+        let old = &h.links;
+        let new: Vec<Link> = old
+            .iter()
+            .map(|link| Link {
+                right: (link.right * 11 + 3) % 100,
+                ..*link
+            })
+            .collect();
+        assert_ne!(old, &new);
+        let stale = LinkIndex::new(old, 100, 100);
+        let fresh = layout_of(&new, None);
+        assert!(!fresh.paths.is_empty(), "no line is on screen");
+        let got = layout_of(&new, Some(&stale));
+        assert_eq!(got.paths, fresh.paths, "the stale index drew the old lines");
+        assert_eq!(got.more_above, fresh.more_above);
+        assert_eq!(got.more_below, fresh.more_below);
+    }
+
+    #[test]
+    fn a_stale_index_after_links_shrink_does_not_panic() {
+        let h = Harness::new();
+        let index = LinkIndex::new(&h.links, 100, 100);
+        let ten = layout_of(&h.links[..10], Some(&index));
+        assert!(ten.paths.iter().all(|(k, _)| *k < 10), "a link past the end was drawn");
+        let none = layout_of(&[], Some(&index));
+        assert!(none.paths.is_empty());
+    }
+
+    /// One frame of the widget with rows and links given, returning the index
+    /// it cached in memory (under the id `link_index`) after the frame.
+    fn cached_after_frame(
+        ctx: &egui::Context,
+        rows: &[LinkRow],
+        links: &[Link],
+        state: &mut LinkListsState,
+    ) -> Option<Arc<LinkIndex>> {
+        let mut cached = None;
+        ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let lists = LinkLists::new("cache", rows, rows, links);
+                let key = ui.make_persistent_id(lists.id).with("link_index");
+                lists.show(ui, state);
+                cached = ui.data(|d| d.get_temp::<Arc<LinkIndex>>(key));
+            },
+        )
+        .drop_without_applying_deltas();
+        cached
+    }
+
+    #[test]
+    fn the_fallback_index_is_built_once_per_change() {
+        let h = Harness::new();
+        let rows: Vec<LinkRow> = (0..100).map(|i| LinkRow::new(format!("Row {i:03}"))).collect();
+        let other: Vec<Link> = h
+            .links
+            .iter()
+            .map(|link| Link {
+                right: (link.right * 11 + 3) % 100,
+                ..*link
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        ctx.set_visuals(Visuals::dark());
+        let mut state = LinkListsState::default();
+        let first = cached_after_frame(&ctx, &rows, &h.links, &mut state).expect("a first index");
+        let second = cached_after_frame(&ctx, &rows, &h.links, &mut state).expect("a second index");
+        assert!(Arc::ptr_eq(&first, &second), "a frame with the same links rebuilt the index");
+        let changed = cached_after_frame(&ctx, &rows, &other, &mut state).expect("a third index");
+        assert!(!Arc::ptr_eq(&second, &changed), "changed links kept the old index");
+        assert!(changed.matches(&other, 100, 100));
+    }
+
+    #[test]
+    fn show_match_requests_a_repaint_by_itself() {
+        let h = Harness::new();
+        let mut s = LinkListsState::default();
+        h.frame(vec![], &mut s);
+        // The observer sees every request, the widget's own delayed ones too,
+        // so look only at what Show Match adds: an immediate (zero delay) one.
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        h.ctx.set_repaint_observer(move |info| sink.lock().unwrap().push(info.delay));
+        seen.lock().unwrap().clear();
+        s.picked = Some(Picked::Row(Side::Left, 5));
+        assert_eq!(s.show_match(&h.links), Some((Side::Right, 35)));
+        let asked = seen.lock().unwrap().clone();
+        assert!(
+            asked.contains(&Duration::ZERO),
+            "Show Match asked for no immediate repaint: {asked:?}"
+        );
+        assert!(h.ctx.has_requested_repaint());
     }
 }

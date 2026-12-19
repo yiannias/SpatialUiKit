@@ -204,8 +204,6 @@ impl eframe::App for Demo {
                     }
                     None => "No partner to show.".to_owned(),
                 };
-                // The scroll applies on the next frame, so ask for one now.
-                ui.ctx().request_repaint();
             }
             ui.label(describe(&self.scene, self.state.picked));
             ui.label(&self.note);

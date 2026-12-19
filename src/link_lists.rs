@@ -456,7 +456,6 @@ pub fn lay_out_indexed(
     right: &ListWindow,
     gap: Rect,
 ) -> Layout {
-    debug_assert_eq!(index.link_count(), links.len(), "stale link index");
     let (visited, candidates) = visible_candidates(index, left, right);
     let mut layout = lay_out_candidates(links, candidates.into_iter(), left, right, gap);
     layout.visited = visited;
@@ -498,7 +497,10 @@ fn lay_out_candidates(
     let mut stubs: Vec<(usize, Side, bool, Pos2)> = Vec::new();
 
     for index in candidates {
-        let link = &links[index];
+        // A stale index can name a link that is gone: skip it.
+        let Some(link) = links.get(index) else {
+            continue;
+        };
         if link.left >= left.count || link.right >= right.count {
             continue;
         }
@@ -603,13 +605,43 @@ pub fn partner(links: &[Link], side: Side, index: usize) -> Option<usize> {
         .map(|link| row_of(link, side.other()))
 }
 
+/// A fingerprint of `links` and the two list lengths: an FNV-1a fold over the
+/// counts and over each link's `left`, `right`, and look (0 or 1). It makes one
+/// pass over the links and allocates nothing, so it is cheap enough to check
+/// every frame. A rebuild of a [`LinkIndex`] costs far more.
+pub fn links_fingerprint(links: &[Link], left_count: usize, right_count: usize) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    let mut fold = |value: u64| {
+        for byte in value.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    };
+    fold(left_count as u64);
+    fold(right_count as u64);
+    fold(links.len() as u64);
+    for link in links {
+        fold(link.left as u64);
+        fold(link.right as u64);
+        fold(match link.look {
+            LinkLook::Confirmed => 0,
+            LinkLook::Proposed => 1,
+        });
+    }
+    hash
+}
+
 /// Links indexed by row on each side. Build it once when the links change
-/// (not every frame); lookups then cost only the links of one row.
+/// (not every frame); lookups then cost only the links of one row. Check it
+/// with [`LinkIndex::matches`] before use: an index built for other links
+/// draws wrong lines, so the widget rebuilds it instead.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LinkIndex {
     by_left: Vec<Vec<usize>>,
     by_right: Vec<Vec<usize>>,
-    link_count: usize,
+    fingerprint: u64,
 }
 
 impl LinkIndex {
@@ -628,8 +660,14 @@ impl LinkIndex {
         Self {
             by_left,
             by_right,
-            link_count: links.len(),
+            fingerprint: links_fingerprint(links, left_count, right_count),
         }
+    }
+
+    /// Whether this index was built for `links` and lists of these lengths.
+    /// One pass over the links with no allocation, so it is cheap every frame.
+    pub fn matches(&self, links: &[Link], left_count: usize, right_count: usize) -> bool {
+        self.fingerprint == links_fingerprint(links, left_count, right_count)
     }
 
     /// The link indices touching row `row` on `side`, in link order (empty for
@@ -643,12 +681,6 @@ impl LinkIndex {
             Some(indices) => indices.as_slice(),
             None => &[],
         }
-    }
-
-    /// How many links were indexed from (the `links.len()` it was built for),
-    /// so a caller can tell a stale index.
-    pub fn link_count(&self) -> usize {
-        self.link_count
     }
 
     /// The first partner row on the other side of row `row` (as [`partner`],
@@ -692,7 +724,6 @@ pub fn nearest_off_screen_indexed(
     right: &ListWindow,
     up: bool,
 ) -> Option<(Side, usize)> {
-    debug_assert_eq!(index.link_count(), links.len(), "stale link index");
     let (_, candidates) = visible_candidates(index, left, right);
     nearest_among(links, candidates.into_iter(), left, right, up)
 }
@@ -714,7 +745,10 @@ fn nearest_among(
         }
     };
     for index in candidates {
-        let link = &links[index];
+        // A stale index can name a link that is gone: skip it.
+        let Some(link) = links.get(index) else {
+            continue;
+        };
         if link.left >= left.count || link.right >= right.count {
             continue;
         }
@@ -1246,7 +1280,8 @@ mod tests {
             },
         ];
         let index = LinkIndex::new(&links, 3, 2);
-        assert_eq!(index.link_count(), 3);
+        assert!(index.matches(&links, 3, 2));
+        assert!(!index.matches(&links[..2], 3, 2));
         assert_eq!(index.of(Side::Right, 0).to_vec(), vec![0, 1]);
         assert_eq!(index.of(Side::Left, 1).to_vec(), vec![1, 2]);
         assert!(index.of(Side::Right, 5).is_empty());
@@ -1281,5 +1316,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fingerprint_changes_with_pairs_looks_and_counts() {
+        let a = wide_links();
+        let base = links_fingerprint(&a, 100, 100);
+        assert_eq!(base, links_fingerprint(&a.clone(), 100, 100), "same input, same print");
+        let mut moved = a.clone();
+        moved[3].right = (moved[3].right + 1) % 100;
+        assert_ne!(base, links_fingerprint(&moved, 100, 100), "a moved end");
+        let mut restyled = a.clone();
+        restyled[3].look = match restyled[3].look {
+            LinkLook::Confirmed => LinkLook::Proposed,
+            LinkLook::Proposed => LinkLook::Confirmed,
+        };
+        assert_ne!(base, links_fingerprint(&restyled, 100, 100), "a changed look");
+        assert_ne!(base, links_fingerprint(&a, 101, 100), "a longer left list");
+        assert_ne!(base, links_fingerprint(&a, 100, 99), "a shorter right list");
+        assert_ne!(base, links_fingerprint(&a[..a.len() - 1], 100, 100), "a dropped link");
+    }
+
+    #[test]
+    fn index_matches_only_its_own_links_and_counts() {
+        let a = wide_links();
+        let index = LinkIndex::new(&a, 100, 100);
+        assert!(index.matches(&a, 100, 100));
+        let mut b = a.clone();
+        b[0].left = 1;
+        assert!(!index.matches(&b, 100, 100), "same count, other pairs");
+        assert!(!index.matches(&a[..10], 100, 100), "fewer links");
+        assert!(!index.matches(&a, 100, 50), "fewer right rows");
+    }
+
+    #[test]
+    fn indexed_layout_with_a_stale_index_is_safe() {
+        // An index built for 103 links, used with only the first 10: no panic,
+        // and no link past the end is drawn.
+        let big = wide_links();
+        let index = LinkIndex::new(&big, 100, 100);
+        let small = &big[..10];
+        let left = list(0.0, 400.0, 100);
+        let right = list(0.0, 400.0, 100);
+        let layout = lay_out_indexed(small, &index, &left, &right, gap());
+        assert!(layout.paths.iter().all(|(k, _)| *k < small.len()));
+        let empty = lay_out_indexed(&[], &index, &left, &right, gap());
+        assert!(empty.paths.is_empty());
+        let _ = nearest_off_screen_indexed(small, &index, &left, &right, true);
+        let _ = nearest_off_screen_indexed(&[], &index, &left, &right, false);
     }
 }
