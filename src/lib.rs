@@ -43,6 +43,9 @@ mod pictures {
     mod manager_lists {
         mod tests;
     }
+    mod link_lists {
+        mod tests;
+    }
     mod sliding {
         mod tests;
     }

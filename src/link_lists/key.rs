@@ -7,11 +7,12 @@
 //! clicks; the host keeps the `shown` flag and filters its rows.
 
 use egui::{
-    pos2, vec2, Color32, FontId, Painter, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind,
-    TextStyle, Ui, WidgetInfo,
+    pos2, vec2, Color32, FontId, Painter, Rect, Response, Role, Sense, Shape, Stroke, TextStyle, Ui,
+    WidgetInfo,
 };
 
 use super::paint::{paint_row, LinkColors, RowPaint};
+use crate::icon_button::{paint_state, IconButtonState};
 use super::{LinkLook, LinkRow, Measures, RowLook};
 
 /// What the key's small picture shows.
@@ -48,6 +49,7 @@ fn dimmed(c: &LinkColors) -> LinkColors {
         muted_text: k(c.muted_text),
         picked: k(c.picked),
         well: k(c.well),
+        focus: k(c.focus),
     }
 }
 
@@ -113,8 +115,11 @@ pub fn paint_sample(
 }
 
 /// A framed toggle: the sample, then the label, e.g. "82 Confirmed". A click
-/// flips `shown`. A shown key takes its sample's color and the text color;
-/// a hidden key takes the frame color and the muted text color.
+/// flips `shown`. The chrome is the icon button's on look
+/// ([`crate::icon_button::paint_state`]): a shown key has the sample's color
+/// as a tint and a 1 point frame, and a hidden key has no chrome at rest, only
+/// the hover wash. The label takes the color `paint_state` returns. A hidden
+/// sample is dimmed and struck through, so the state never rests on color alone.
 pub fn key_toggle(ui: &mut Ui, sample: KeySample, label: &str, shown: &mut bool) -> Response {
     let scale = crate::theme::current_text_scale(ui);
     let m = Measures::default().scaled(scale);
@@ -139,39 +144,39 @@ pub fn key_toggle(ui: &mut Ui, sample: KeySample, label: &str, shown: &mut bool)
     }
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *shown, label));
 
-    let painter = ui.painter_at(rect);
-    if response.hovered() {
-        painter.rect_filled(rect, m.corner, colors.text.gamma_multiply(0.06));
-    }
-    let frame_color = if *shown {
-        sample_color(sample, &colors)
-    } else {
-        colors.frame
-    };
-    painter.rect_stroke(
+    let fg = paint_state(
+        ui,
         rect,
-        m.corner,
-        Stroke::new(1.0, frame_color),
-        StrokeKind::Inside,
+        sample_color(sample, &colors),
+        IconButtonState {
+            on: *shown,
+            enabled: ui.is_enabled(),
+            hovered: response.hovered(),
+        },
     );
 
+    let painter = ui.painter_at(rect);
     let sample_rect = Rect::from_min_size(
         pos2(rect.left() + pad, rect.top() + 4.0 * scale),
         vec2(sample_w, height - 8.0 * scale),
     );
     paint_sample(&painter, sample_rect, sample, *shown, &colors, &m);
+    if !*shown {
+        painter.line_segment(
+            [
+                pos2(sample_rect.left(), sample_rect.bottom()),
+                pos2(sample_rect.right(), sample_rect.top()),
+            ],
+            Stroke::new(1.0, fg),
+        );
+    }
 
-    let text_color = if *shown {
-        colors.text
-    } else {
-        colors.muted_text
-    };
-    let galley = painter.layout_no_wrap(label.to_owned(), font, text_color);
+    let galley = painter.layout_no_wrap(label.to_owned(), font, fg);
     let pos = pos2(
         rect.left() + pad + sample_w + gap,
         rect.center().y - galley.size().y / 2.0,
     );
-    painter.galley(pos, galley, text_color);
+    painter.galley(pos, galley, fg);
 
     response
 }
@@ -179,6 +184,7 @@ pub fn key_toggle(ui: &mut Ui, sample: KeySample, label: &str, shown: &mut bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icon_button::{on_color, ON_FRAME, ON_TINT};
     use crate::interface_tokens::InterfaceColors;
     use egui::epaint::TextShape;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Visuals};
@@ -312,12 +318,98 @@ mod tests {
                 .expect("the label is painted")
         };
 
+        let visuals = Visuals::dark();
+        let state = |on| IconButtonState {
+            on,
+            enabled: true,
+            hovered: false,
+        };
+
         let mut shown = true;
         let (_, shapes) = toggle_frame(&ctx, vec![], &mut shown, sample);
-        assert_eq!(label_color(&shapes), colors.text);
+        assert_eq!(
+            label_color(&shapes),
+            crate::icon_button::content_color(&visuals, colors.confirmed_line, state(true))
+        );
 
         let mut shown = false;
         let (_, shapes) = toggle_frame(&ctx, vec![], &mut shown, sample);
-        assert_eq!(label_color(&shapes), colors.muted_text);
+        assert_eq!(
+            label_color(&shapes),
+            crate::icon_button::content_color(&visuals, colors.confirmed_line, state(false))
+        );
+    }
+
+    #[test]
+    fn a_shown_key_has_the_icon_button_tint_and_frame() {
+        let ctx = dark_ctx();
+        let colors = LinkColors::from_interface(&InterfaceColors::DARK);
+        let highlight = colors.confirmed_line;
+        let sample = KeySample::Line(LinkLook::Confirmed);
+
+        let mut shown = true;
+        let (rect, shapes) = toggle_frame(&ctx, vec![], &mut shown, sample);
+        let mut flat = Vec::new();
+        flatten(&shapes, &mut flat);
+        let chrome: Vec<&egui::epaint::RectShape> = flat
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect(r) if r.rect == rect => Some(r),
+                _ => None,
+            })
+            .collect();
+
+        let tint = highlight.gamma_multiply(ON_TINT);
+        assert!(
+            chrome.iter().any(|r| r.fill == tint),
+            "no tint of {tint:?} in {chrome:?}"
+        );
+        let frame = on_color(&Visuals::dark(), highlight).gamma_multiply(ON_FRAME);
+        assert!(
+            chrome
+                .iter()
+                .any(|r| r.fill == Color32::TRANSPARENT && r.stroke.color == frame),
+            "no 1 px frame of {frame:?} in {chrome:?}"
+        );
+
+        let mut shown = false;
+        let (rect, shapes) = toggle_frame(&ctx, vec![], &mut shown, sample);
+        let mut flat = Vec::new();
+        flatten(&shapes, &mut flat);
+        let hidden_chrome = flat
+            .iter()
+            .filter(|s| matches!(s, Shape::Rect(r) if r.rect == rect))
+            .count();
+        assert_eq!(hidden_chrome, 0, "a hidden key at rest has no chrome");
+    }
+
+    #[test]
+    fn a_hidden_key_is_struck_through() {
+        let ctx = dark_ctx();
+        let sample = KeySample::Line(LinkLook::Confirmed);
+        let strikes = |shapes: &[Shape], rect: Rect| {
+            let mut flat = Vec::new();
+            flatten(shapes, &mut flat);
+            flat.iter()
+                .filter(|s| match s {
+                    Shape::LineSegment { points, stroke } => {
+                        stroke.width == 1.0
+                            && rect.contains(points[0])
+                            && rect.contains(points[1])
+                            && (points[0].x - points[1].x).abs() > 0.0
+                            && (points[0].y - points[1].y).abs() > 0.0
+                    }
+                    _ => false,
+                })
+                .count()
+        };
+
+        let mut shown = false;
+        let (rect, shapes) = toggle_frame(&ctx, vec![], &mut shown, sample);
+        assert_eq!(strikes(&shapes, rect), 1, "a hidden key has one strike");
+
+        let mut shown = true;
+        let (rect, shapes) = toggle_frame(&ctx, vec![], &mut shown, sample);
+        assert_eq!(strikes(&shapes, rect), 0, "a shown key has no strike");
     }
 }

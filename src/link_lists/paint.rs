@@ -35,6 +35,8 @@ pub struct LinkColors {
     pub picked: Color32,
     /// The fill of a node ring.
     pub well: Color32,
+    /// The keyboard focus ring and the keyboard cursor's outline.
+    pub focus: Color32,
 }
 
 impl LinkColors {
@@ -60,6 +62,7 @@ impl LinkColors {
             muted_text: c.text_muted,
             picked: c.pill_active.lerp_to_gamma(c.text_strong, 0.5),
             well: c.well,
+            focus: c.text_strong,
         }
     }
 
@@ -77,6 +80,7 @@ impl LinkColors {
             muted_text: v.weak_text_color(),
             picked: v.selection.stroke.color,
             well: v.extreme_bg_color,
+            focus: v.strong_text_color(),
         }
     }
 
@@ -124,6 +128,11 @@ pub fn rounded_outline(rect: Rect, radius: f32) -> Vec<Pos2> {
         points.push(first);
     }
     points
+}
+
+/// The length of an open polyline: the sum of its segment lengths.
+fn outline_length(points: &[Pos2]) -> f32 {
+    points.windows(2).map(|w| (w[1] - w[0]).length()).sum()
 }
 
 /// One row to paint.
@@ -187,23 +196,46 @@ pub fn paint_row(
             RowLook::Plain => colors.frame,
         }
     };
-    let stroke = Stroke::new(1.0, frame_color);
+    // A picked frame is twice as wide; its pattern stays.
+    let stroke = Stroke::new(if p.picked { 2.0 } else { 1.0 }, frame_color);
     match frame_pattern(look) {
         FramePattern::Solid => {
             painter.rect_stroke(rect, m.corner, stroke, StrokeKind::Inside);
         }
         FramePattern::Dashed => {
+            // Stretch the dash and gap so the outline holds a whole number of
+            // periods, so the loop closes without a seam.
             let outline = rounded_outline(rect.shrink(0.5), m.corner);
-            painter.extend(Shape::dashed_line(&outline, stroke, m.dash, m.dash_gap));
+            let len = outline_length(&outline);
+            let period = m.dash + m.dash_gap;
+            let factor = if len > 0.0 {
+                let n = (len / period).round().max(1.0);
+                len / (n * period)
+            } else {
+                1.0
+            };
+            painter.extend(Shape::dashed_line(
+                &outline,
+                stroke,
+                m.dash * factor,
+                m.dash_gap * factor,
+            ));
         }
         FramePattern::Dotted => {
+            // Space the dots so the outline holds a whole number of them.
             let outline = rounded_outline(rect.shrink(0.5), m.corner);
-            painter.extend(Shape::dotted_line(
-                &outline,
-                frame_color,
-                m.dot_spacing,
-                m.dot_radius,
-            ));
+            let len = outline_length(&outline);
+            let spacing = if len > 0.0 {
+                len / (len / m.dot_spacing).round().max(1.0)
+            } else {
+                m.dot_spacing
+            };
+            let radius = if p.picked {
+                m.dot_radius * 1.6
+            } else {
+                m.dot_radius
+            };
+            painter.extend(Shape::dotted_line(&outline, frame_color, spacing, radius));
         }
     }
 
@@ -250,13 +282,26 @@ pub fn paint_row(
             Side::Left => rect.right(),
             Side::Right => rect.left(),
         };
-        painter.circle(
-            pos2(x, rect.center().y),
-            m.node_radius,
-            colors.well,
-            Stroke::new(1.0, colors.line(node_look)),
-        );
+        paint_node(painter, pos2(x, rect.center().y), node_look, colors, m);
     }
+}
+
+/// Paints one node ring centered on `center`: a circle filled with the well
+/// color and stroked in the color of `look`. The host decides where the node
+/// goes, so it can clip the ring to the gap.
+pub fn paint_node(
+    painter: &Painter,
+    center: Pos2,
+    look: LinkLook,
+    colors: &LinkColors,
+    m: &Measures,
+) {
+    painter.circle(
+        center,
+        m.node_radius,
+        colors.well,
+        Stroke::new(1.0, colors.line(look)),
+    );
 }
 
 /// Paints one link's curve. A confirmed link is solid and a proposed link is
@@ -555,6 +600,55 @@ mod tests {
                 .any(|l| l.starts_with("dashes") && l.ends_with(&hex(picked))),
             "no picked dashes in {lines:?}"
         );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("dashes") && l.contains("width 2.0")),
+            "the picked frame is not 2.0 wide: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_dashed_frame_closes_on_a_whole_period() {
+        let m = Measures::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, m.row_height));
+        let row = LinkRow::new("Row").look(RowLook::Proposed);
+        let shapes = shapes_of(true, |painter, ui| {
+            let colors = LinkColors::for_ui(ui);
+            paint_row(
+                painter,
+                &RowPaint {
+                    row: &row,
+                    rect,
+                    node: None,
+                    picked: false,
+                    hovered: false,
+                },
+                &colors,
+                &m,
+                FontId::proportional(13.0),
+            );
+        });
+        let mut flat = Vec::new();
+        flatten(&shapes, &mut flat);
+        // egui splits a dash that crosses a corner vertex into two pieces that
+        // meet end to start, so a dash is a piece that does not continue the one
+        // before it.
+        let mut dashes = 0;
+        let mut last_end = None;
+        for s in &flat {
+            if let Shape::LineSegment { points, .. } = s {
+                if last_end != Some(points[0]) {
+                    dashes += 1;
+                }
+                last_end = Some(points[1]);
+            }
+        }
+
+        let len = outline_length(&rounded_outline(rect.shrink(0.5), m.corner));
+        let period = m.dash + m.dash_gap;
+        let n = (len / period).round().max(1.0) as usize;
+        assert_eq!(dashes, n, "{dashes} dashes on an outline of {len} points");
     }
 
     #[test]

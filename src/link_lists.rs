@@ -415,6 +415,9 @@ pub struct Layout {
     pub more_above: usize,
     /// How many stubs run down to the gap's bottom edge.
     pub more_below: usize,
+    /// How many links the layout looked at: every link for [`lay_out`], or the
+    /// index entries of the visible rows for [`lay_out_indexed`].
+    pub visited: usize,
 }
 
 /// The gap's stub end x positions, spread so stubs in one group never meet.
@@ -434,14 +437,68 @@ fn stub_end_x(gap: Rect, side: Side, k: usize, n: usize) -> f32 {
 /// Lays out every link for this frame. `gap` is the band between the lists:
 /// left nodes sit at `gap.left()`, right nodes at `gap.right()`, and stubs end
 /// on `gap.top()` or `gap.bottom()`. A link to a row index out of range is
-/// skipped.
+/// skipped. Every link is looked at; [`lay_out_indexed`] looks only at the
+/// visible rows.
 pub fn lay_out(links: &[Link], left: &ListWindow, right: &ListWindow, gap: Rect) -> Layout {
+    let mut layout = lay_out_candidates(links, 0..links.len(), left, right, gap);
+    layout.visited = links.len();
+    layout
+}
+
+/// As [`lay_out`], but looks only at the links of rows in each window's
+/// [`ListWindow::on_screen`] range, so the cost follows the visible rows, not
+/// the total. Gives the same paths and counts as `lay_out`. `index` must be
+/// built from `links` with [`LinkIndex::new`].
+pub fn lay_out_indexed(
+    links: &[Link],
+    index: &LinkIndex,
+    left: &ListWindow,
+    right: &ListWindow,
+    gap: Rect,
+) -> Layout {
+    debug_assert_eq!(index.link_count(), links.len(), "stale link index");
+    let (visited, candidates) = visible_candidates(index, left, right);
+    let mut layout = lay_out_candidates(links, candidates.into_iter(), left, right, gap);
+    layout.visited = visited;
+    layout
+}
+
+/// The links of the visible rows on both sides, in link order without
+/// repeats, and how many index entries were read to find them.
+fn visible_candidates(index: &LinkIndex, left: &ListWindow, right: &ListWindow) -> (usize, Vec<usize>) {
+    let mut visited = 0;
+    let mut found = Vec::new();
+    for row in left.on_screen() {
+        let of_row = index.of(Side::Left, row);
+        visited += of_row.len();
+        found.extend_from_slice(of_row);
+    }
+    for row in right.on_screen() {
+        let of_row = index.of(Side::Right, row);
+        visited += of_row.len();
+        found.extend_from_slice(of_row);
+    }
+    found.sort_unstable();
+    found.dedup();
+    (visited, found)
+}
+
+/// The rules shared by [`lay_out`] and [`lay_out_indexed`]. `candidates` are
+/// link indices, each at most once; the paths come back in link order.
+fn lay_out_candidates(
+    links: &[Link],
+    candidates: impl Iterator<Item = usize>,
+    left: &ListWindow,
+    right: &ListWindow,
+    gap: Rect,
+) -> Layout {
     let mut layout = Layout::default();
-    let mut slots: Vec<Option<Path>> = vec![None; links.len()];
+    let mut paths: Vec<(usize, Path)> = Vec::new();
     // (link index, side with the visible node, runs up, node point)
     let mut stubs: Vec<(usize, Side, bool, Pos2)> = Vec::new();
 
-    for (index, link) in links.iter().enumerate() {
+    for index in candidates {
+        let link = &links[index];
         if link.left >= left.count || link.right >= right.count {
             continue;
         }
@@ -451,7 +508,7 @@ pub fn lay_out(links: &[Link], left: &ListWindow, right: &ListWindow, gap: Rect)
             (true, true) => {
                 let start = pos2(gap.left(), left.row_center_y(link.left));
                 let end = pos2(gap.right(), right.row_center_y(link.right));
-                slots[index] = Some(Path::Line(connector_points(start, end)));
+                paths.push((index, Path::Line(connector_points(start, end))));
             }
             (true, false) => {
                 let up = right_place == Place::Above;
@@ -483,18 +540,18 @@ pub fn lay_out(links: &[Link], left: &ListWindow, right: &ListWindow, gap: Rect)
         let x = stub_end_x(gap, side, k, totals[g]);
         let y = if up { gap.top() } else { gap.bottom() };
         let end = pos2(x, y);
-        slots[index] = Some(Path::Stub {
-            from: side,
-            up,
-            points: stub_points(node, end),
-        });
+        paths.push((
+            index,
+            Path::Stub {
+                from: side,
+                up,
+                points: stub_points(node, end),
+            },
+        ));
     }
 
-    layout.paths = slots
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, path)| path.map(|path| (index, path)))
-        .collect();
+    paths.sort_unstable_by_key(|(index, _)| *index);
+    layout.paths = paths;
     layout
 }
 
@@ -546,6 +603,63 @@ pub fn partner(links: &[Link], side: Side, index: usize) -> Option<usize> {
         .map(|link| row_of(link, side.other()))
 }
 
+/// Links indexed by row on each side. Build it once when the links change
+/// (not every frame); lookups then cost only the links of one row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkIndex {
+    by_left: Vec<Vec<usize>>,
+    by_right: Vec<Vec<usize>>,
+    link_count: usize,
+}
+
+impl LinkIndex {
+    /// Indexes `links` for lists of `left_count` and `right_count` rows. Links
+    /// to rows out of range are left out.
+    pub fn new(links: &[Link], left_count: usize, right_count: usize) -> Self {
+        let mut by_left = vec![Vec::new(); left_count];
+        let mut by_right = vec![Vec::new(); right_count];
+        for (index, link) in links.iter().enumerate() {
+            if link.left >= left_count || link.right >= right_count {
+                continue;
+            }
+            by_left[link.left].push(index);
+            by_right[link.right].push(index);
+        }
+        Self {
+            by_left,
+            by_right,
+            link_count: links.len(),
+        }
+    }
+
+    /// The link indices touching row `row` on `side`, in link order (empty for
+    /// an unknown row).
+    pub fn of(&self, side: Side, row: usize) -> &[usize] {
+        let rows = match side {
+            Side::Left => &self.by_left,
+            Side::Right => &self.by_right,
+        };
+        match rows.get(row) {
+            Some(indices) => indices.as_slice(),
+            None => &[],
+        }
+    }
+
+    /// How many links were indexed from (the `links.len()` it was built for),
+    /// so a caller can tell a stale index.
+    pub fn link_count(&self) -> usize {
+        self.link_count
+    }
+
+    /// The first partner row on the other side of row `row` (as [`partner`],
+    /// but by lookup).
+    pub fn partner(&self, links: &[Link], side: Side, row: usize) -> Option<usize> {
+        let &index = self.of(side, row).first()?;
+        let link = links.get(index)?;
+        Some(row_of(link, side.other()))
+    }
+}
+
 /// How far row `i` of `window` sits beyond the visible band, in the
 /// direction given. Larger means farther away.
 fn distance_beyond_band(window: &ListWindow, i: usize, up: bool) -> f32 {
@@ -565,6 +679,33 @@ pub fn nearest_off_screen(
     right: &ListWindow,
     up: bool,
 ) -> Option<(Side, usize)> {
+    nearest_among(links, 0..links.len(), left, right, up)
+}
+
+/// As [`nearest_off_screen`], looking only at the links of visible rows, so
+/// the cost follows the visible rows, not the total. `index` must be built from
+/// `links` with [`LinkIndex::new`].
+pub fn nearest_off_screen_indexed(
+    links: &[Link],
+    index: &LinkIndex,
+    left: &ListWindow,
+    right: &ListWindow,
+    up: bool,
+) -> Option<(Side, usize)> {
+    debug_assert_eq!(index.link_count(), links.len(), "stale link index");
+    let (_, candidates) = visible_candidates(index, left, right);
+    nearest_among(links, candidates.into_iter(), left, right, up)
+}
+
+/// The rules shared by [`nearest_off_screen`] and its indexed twin.
+/// `candidates` are link indices in increasing order.
+fn nearest_among(
+    links: &[Link],
+    candidates: impl Iterator<Item = usize>,
+    left: &ListWindow,
+    right: &ListWindow,
+    up: bool,
+) -> Option<(Side, usize)> {
     let beyond = if up { Place::Above } else { Place::Below };
     let mut best: Option<(f32, Side, usize)> = None;
     let mut consider = |distance: f32, side: Side, index: usize| {
@@ -572,7 +713,8 @@ pub fn nearest_off_screen(
             best = Some((distance, side, index));
         }
     };
-    for link in links {
+    for index in candidates {
+        let link = &links[index];
         if link.left >= left.count || link.right >= right.count {
             continue;
         }
@@ -983,5 +1125,161 @@ mod tests {
         assert_eq!(doubled.row_step, 60.0);
         assert_eq!(doubled.text_pad, 28.0);
         assert_eq!(doubled.dot_radius, 1.6);
+    }
+
+    /// One hundred rows a side, each left row linked to a right row by the
+    /// formula `(i * 7) % 100`, plus a pair of left rows into one right row,
+    /// and a link to a row out of range.
+    fn wide_links() -> Vec<Link> {
+        let mut links: Vec<Link> = (0..100usize)
+            .map(|i| Link {
+                left: i,
+                right: (i * 7) % 100,
+                look: LinkLook::Confirmed,
+            })
+            .collect();
+        links.push(Link {
+            left: 10,
+            right: 50,
+            look: LinkLook::Proposed,
+        });
+        links.push(Link {
+            left: 11,
+            right: 50,
+            look: LinkLook::Proposed,
+        });
+        links.push(Link {
+            left: 100,
+            right: 3,
+            look: LinkLook::Confirmed,
+        });
+        links
+    }
+
+    #[test]
+    fn indexed_layout_matches_the_full_layout() {
+        let links = wide_links();
+        let index = LinkIndex::new(&links, 100, 100);
+        for height in [100.0, 400.0] {
+            for left_offset in [0.0, 45.0, 1000.0, 2900.0] {
+                for right_offset in [0.0, 45.0, 1000.0, 2900.0] {
+                    let left = list(left_offset, height, 100);
+                    let right = list(right_offset, height, 100);
+                    let full = lay_out(&links, &left, &right, gap());
+                    let fast = lay_out_indexed(&links, &index, &left, &right, gap());
+                    let case = format!("height {height}, offsets {left_offset} and {right_offset}");
+                    assert_eq!(fast.paths, full.paths, "{case}");
+                    assert_eq!(fast.more_above, full.more_above, "{case}");
+                    assert_eq!(fast.more_below, full.more_below, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ten_thousand_rows_cost_only_the_visible_rows() {
+        const ROWS: usize = 10_000;
+        let mut links: Vec<Link> = (0..ROWS)
+            .map(|i| Link {
+                left: i,
+                right: (i * 37) % ROWS,
+                look: LinkLook::Confirmed,
+            })
+            .collect();
+        for k in 0..3 {
+            links.push(Link {
+                left: 5000,
+                right: k,
+                look: LinkLook::Proposed,
+            });
+        }
+        let index = LinkIndex::new(&links, ROWS, ROWS);
+        let per_row = (0..ROWS)
+            .flat_map(|row| [Side::Left, Side::Right].map(|side| index.of(side, row).len()))
+            .max()
+            .unwrap_or(0);
+        assert_eq!(per_row, 4);
+
+        let window = |offset: f32| ListWindow {
+            top: 0.0,
+            height: 400.0,
+            offset,
+            step: 30.0,
+            row_height: 26.0,
+            count: ROWS,
+        };
+        let max = window(0.0).max_offset();
+        for offset in [0.0, 150_000.0, max] {
+            let left = window(offset);
+            let right = window(offset);
+            let layout = lay_out_indexed(&links, &index, &left, &right, gap());
+            let rows = left.on_screen().len() + right.on_screen().len();
+            assert!(
+                layout.visited <= rows * per_row,
+                "offset {offset}: visited {} of a {rows}-row bound",
+                layout.visited
+            );
+            assert!(layout.visited < 200, "offset {offset}: visited {}", layout.visited);
+            let full = lay_out(&links, &left, &right, gap());
+            assert_eq!(layout.paths, full.paths, "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn link_index_lookups() {
+        // Right row 0 has two left partners: rows 0 and 1.
+        let links = [
+            Link {
+                left: 0,
+                right: 0,
+                look: LinkLook::Confirmed,
+            },
+            Link {
+                left: 1,
+                right: 0,
+                look: LinkLook::Proposed,
+            },
+            Link {
+                left: 1,
+                right: 1,
+                look: LinkLook::Confirmed,
+            },
+        ];
+        let index = LinkIndex::new(&links, 3, 2);
+        assert_eq!(index.link_count(), 3);
+        assert_eq!(index.of(Side::Right, 0).to_vec(), vec![0, 1]);
+        assert_eq!(index.of(Side::Left, 1).to_vec(), vec![1, 2]);
+        assert!(index.of(Side::Right, 5).is_empty());
+        assert!(index.of(Side::Left, 99).is_empty());
+        for side in [Side::Left, Side::Right] {
+            for row in 0..4 {
+                assert_eq!(
+                    index.partner(&links, side, row),
+                    partner(&links, side, row),
+                    "{side:?} row {row}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nearest_off_screen_indexed_matches() {
+        let links = wide_links();
+        let index = LinkIndex::new(&links, 100, 100);
+        for height in [100.0, 400.0] {
+            for left_offset in [0.0, 45.0, 1000.0, 2900.0] {
+                for right_offset in [0.0, 45.0, 1000.0, 2900.0] {
+                    let left = list(left_offset, height, 100);
+                    let right = list(right_offset, height, 100);
+                    for up in [true, false] {
+                        assert_eq!(
+                            nearest_off_screen_indexed(&links, &index, &left, &right, up),
+                            nearest_off_screen(&links, &left, &right, up),
+                            "height {height}, offsets {left_offset} and {right_offset}, up {up}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

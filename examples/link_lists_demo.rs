@@ -5,7 +5,7 @@
 use egui::vec2;
 use spatial_ui_kit::link_lists::key::{key_toggle, KeySample};
 use spatial_ui_kit::link_lists::view::{LinkLists, LinkListsState, Picked};
-use spatial_ui_kit::link_lists::{Link, LinkLook, LinkRow, RowLook, Side};
+use spatial_ui_kit::link_lists::{Link, LinkIndex, LinkLook, LinkRow, RowLook, Side};
 use spatial_ui_kit::row_button::row_button;
 
 /// How many rows each list holds.
@@ -119,6 +119,10 @@ struct Demo {
     state: LinkListsState,
     shown: [bool; 3],
     note: String,
+    scene: Scene,
+    index: LinkIndex,
+    /// The toggles the scene and index were built for.
+    built_for: Option<[bool; 3]>,
 }
 
 impl Demo {
@@ -127,7 +131,28 @@ impl Demo {
             state: LinkListsState::default(),
             shown: [true; 3],
             note: String::new(),
+            scene: Scene {
+                left: Vec::new(),
+                right: Vec::new(),
+                links: Vec::new(),
+            },
+            index: LinkIndex::default(),
+            built_for: None,
         }
+    }
+
+    /// Rebuilds the rows, links, and their index when a key toggle changes.
+    fn rebuild_if_needed(&mut self) {
+        if self.built_for == Some(self.shown) {
+            return;
+        }
+        self.scene = scene(self.shown);
+        self.index = LinkIndex::new(
+            &self.scene.links,
+            self.scene.left.len(),
+            self.scene.right.len(),
+        );
+        self.built_for = Some(self.shown);
     }
 }
 
@@ -154,26 +179,35 @@ impl eframe::App for Demo {
         });
         ui.add_space(6.0);
 
-        let s = scene(self.shown);
+        self.rebuild_if_needed();
         ui.allocate_ui(vec2(ui.available_width(), 420.0), |ui| {
-            LinkLists::new("demo", &s.left, &s.right, &s.links).show(ui, &mut self.state);
+            LinkLists::new(
+                "demo",
+                &self.scene.left,
+                &self.scene.right,
+                &self.scene.links,
+            )
+            .index(&self.index)
+            .show(ui, &mut self.state);
         });
         ui.add_space(6.0);
 
         ui.horizontal(|ui| {
             if row_button(ui, "Show Match").clicked() {
-                self.note = match self.state.show_match(&s.links) {
+                self.note = match self.state.show_match(&self.scene.links) {
                     Some((side, row)) => {
                         let (list, name) = match side {
-                            Side::Left => ("left", &s.left[row].text),
-                            Side::Right => ("right", &s.right[row].text),
+                            Side::Left => ("left", &self.scene.left[row].text),
+                            Side::Right => ("right", &self.scene.right[row].text),
                         };
                         format!("Centered {name} on the {list} list.")
                     }
                     None => "No partner to show.".to_owned(),
                 };
+                // The scroll applies on the next frame, so ask for one now.
+                ui.ctx().request_repaint();
             }
-            ui.label(describe(&s, self.state.picked));
+            ui.label(describe(&self.scene, self.state.picked));
             ui.label(&self.note);
         });
     }

@@ -5,11 +5,11 @@ text "Tag A" at (214.0 5.5) #8A_8B_93_FF
 text "Confirmed row" at (14.0 5.5) #DC_DC_E0_FF
 circle (260.0 13.0) r 3.5 fill #14_14_18_FF stroke 1.0 #6A_89_A0_FF
 rect [0.0 30.0 260.0 56.0] CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 } fill #38_27_12_38 stroke 0.0 #00_00_00_00
-dashes 70 width 1.0 #97_AC_BC_FF
+dashes 66 width 2.0 #97_AC_BC_FF
 text "87%" at (220.5 35.5) #8A_8B_93_FF
 text "Proposed row" at (14.0 35.5) #DC_DC_E0_FF
 circle (260.0 43.0) r 3.5 fill #14_14_18_FF stroke 1.0 #FF_B2_52_FF
-dots 141 r 0.8 #8A_8B_93_FF
+dots 140 r 0.8 #8A_8B_93_FF
 text "As-is" at (219.6 65.5) #8A_8B_93_FF
 text "Unlinked row" at (14.0 65.5) #8A_8B_93_FF
 rect [0.0 90.0 260.0 116.0] CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 } fill #2A_2B_30_FF stroke 0.0 #00_00_00_00
@@ -31,11 +31,11 @@ text "Tag A" at (214.0 5.5) #30_30_30_99
 text "Confirmed row" at (14.0 5.5) #50_50_50_FF
 circle (260.0 13.0) r 3.5 fill #FF_FF_FF_FF stroke 1.0 #00_9B_FF_FF
 rect [0.0 30.0 260.0 56.0] CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 } fill #26_0F_00_26 stroke 0.0 #00_00_00_00
-dashes 70 width 1.0 #00_53_7D_FF
+dashes 66 width 2.0 #00_53_7D_FF
 text "87%" at (220.5 35.5) #30_30_30_99
 text "Proposed row" at (14.0 35.5) #50_50_50_FF
 circle (260.0 43.0) r 3.5 fill #FF_FF_FF_FF stroke 1.0 #FF_64_00_FF
-dots 141 r 0.8 #30_30_30_99
+dots 140 r 0.8 #30_30_30_99
 text "As-is" at (219.6 65.5) #30_30_30_99
 text "Unlinked row" at (14.0 65.5) #30_30_30_99
 rect [0.0 90.0 260.0 116.0] CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 } fill #05_05_05_00 stroke 0.0 #00_00_00_00
