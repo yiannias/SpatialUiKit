@@ -5,7 +5,7 @@
 use egui::vec2;
 use spatial_ui_kit::link_lists::key::{key_toggle, KeySample};
 use spatial_ui_kit::link_lists::view::{LinkLists, LinkListsState, Picked};
-use spatial_ui_kit::link_lists::{Link, LinkIndex, LinkLook, LinkRow, RowLook, Side};
+use spatial_ui_kit::link_lists::{Link, RowLinkIndex, LinkLook, LinkRow, RowLook, Side};
 use spatial_ui_kit::row_button::row_button;
 
 /// How many rows each list holds.
@@ -120,7 +120,7 @@ struct Demo {
     shown: [bool; 3],
     note: String,
     scene: Scene,
-    index: LinkIndex,
+    index: RowLinkIndex,
     /// The toggles the scene and index were built for.
     built_for: Option<[bool; 3]>,
 }
@@ -136,7 +136,7 @@ impl Demo {
                 right: Vec::new(),
                 links: Vec::new(),
             },
-            index: LinkIndex::default(),
+            index: RowLinkIndex::default(),
             built_for: None,
         }
     }
@@ -147,7 +147,7 @@ impl Demo {
             return;
         }
         self.scene = scene(self.shown);
-        self.index = LinkIndex::new(
+        self.index = RowLinkIndex::new(
             &self.scene.links,
             self.scene.left.len(),
             self.scene.right.len(),

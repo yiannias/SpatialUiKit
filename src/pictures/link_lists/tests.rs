@@ -9,7 +9,7 @@
 
 use crate::link_lists::key::{key_toggle, KeySample};
 use crate::link_lists::view::{LinkLists, LinkListsState};
-use crate::link_lists::{Link, LinkIndex, LinkLook, LinkRow, RowLook, Side};
+use crate::link_lists::{Link, RowLinkIndex, LinkLook, LinkRow, RowLook, Side};
 use crate::pictures::tests::{merge_textures, themed, triangle_text, Look, LOOKS};
 use crate::theme::ThemePalette;
 use egui::epaint::{ClippedShape, ColorImage};
@@ -144,7 +144,7 @@ fn demo_frame(
     ui: &mut Ui,
     shown: &mut [bool; 3],
     data: &Data,
-    index: &LinkIndex,
+    index: &RowLinkIndex,
     state: &mut LinkListsState,
 ) {
     let counts = [
@@ -180,7 +180,7 @@ fn draw(ctx: &egui::Context, shot: Shot, canvas: Vec2) -> (Vec<ClippedShape>, Co
         shown[1] = false;
     }
     let built = data(shown);
-    let index = LinkIndex::new(&built.links, built.left.len(), built.right.len());
+    let index = RowLinkIndex::new(&built.links, built.left.len(), built.right.len());
     let mut state = LinkListsState::default();
     let mut atlas: Option<ColorImage> = None;
     let mut shapes = Vec::new();

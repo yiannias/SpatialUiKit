@@ -448,10 +448,10 @@ pub fn lay_out(links: &[Link], left: &ListWindow, right: &ListWindow, gap: Rect)
 /// As [`lay_out`], but looks only at the links of rows in each window's
 /// [`ListWindow::on_screen`] range, so the cost follows the visible rows, not
 /// the total. Gives the same paths and counts as `lay_out`. `index` must be
-/// built from `links` with [`LinkIndex::new`].
+/// built from `links` with [`RowLinkIndex::new`].
 pub fn lay_out_indexed(
     links: &[Link],
-    index: &LinkIndex,
+    index: &RowLinkIndex,
     left: &ListWindow,
     right: &ListWindow,
     gap: Rect,
@@ -464,7 +464,7 @@ pub fn lay_out_indexed(
 
 /// The links of the visible rows on both sides, in link order without
 /// repeats, and how many index entries were read to find them.
-fn visible_candidates(index: &LinkIndex, left: &ListWindow, right: &ListWindow) -> (usize, Vec<usize>) {
+fn visible_candidates(index: &RowLinkIndex, left: &ListWindow, right: &ListWindow) -> (usize, Vec<usize>) {
     let mut visited = 0;
     let mut found = Vec::new();
     for row in left.on_screen() {
@@ -608,7 +608,7 @@ pub fn partner(links: &[Link], side: Side, index: usize) -> Option<usize> {
 /// A fingerprint of `links` and the two list lengths: an FNV-1a fold over the
 /// counts and over each link's `left`, `right`, and look (0 or 1). It makes one
 /// pass over the links and allocates nothing, so it is cheap enough to check
-/// every frame. A rebuild of a [`LinkIndex`] costs far more.
+/// every frame. A rebuild of a [`RowLinkIndex`] costs far more.
 pub fn links_fingerprint(links: &[Link], left_count: usize, right_count: usize) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -635,16 +635,16 @@ pub fn links_fingerprint(links: &[Link], left_count: usize, right_count: usize) 
 
 /// Links indexed by row on each side. Build it once when the links change
 /// (not every frame); lookups then cost only the links of one row. Check it
-/// with [`LinkIndex::matches`] before use: an index built for other links
+/// with [`RowLinkIndex::matches`] before use: an index built for other links
 /// draws wrong lines, so the widget rebuilds it instead.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct LinkIndex {
+pub struct RowLinkIndex {
     by_left: Vec<Vec<usize>>,
     by_right: Vec<Vec<usize>>,
     fingerprint: u64,
 }
 
-impl LinkIndex {
+impl RowLinkIndex {
     /// Indexes `links` for lists of `left_count` and `right_count` rows. Links
     /// to rows out of range are left out.
     pub fn new(links: &[Link], left_count: usize, right_count: usize) -> Self {
@@ -716,10 +716,10 @@ pub fn nearest_off_screen(
 
 /// As [`nearest_off_screen`], looking only at the links of visible rows, so
 /// the cost follows the visible rows, not the total. `index` must be built from
-/// `links` with [`LinkIndex::new`].
+/// `links` with [`RowLinkIndex::new`].
 pub fn nearest_off_screen_indexed(
     links: &[Link],
-    index: &LinkIndex,
+    index: &RowLinkIndex,
     left: &ListWindow,
     right: &ListWindow,
     up: bool,
@@ -1193,7 +1193,7 @@ mod tests {
     #[test]
     fn indexed_layout_matches_the_full_layout() {
         let links = wide_links();
-        let index = LinkIndex::new(&links, 100, 100);
+        let index = RowLinkIndex::new(&links, 100, 100);
         for height in [100.0, 400.0] {
             for left_offset in [0.0, 45.0, 1000.0, 2900.0] {
                 for right_offset in [0.0, 45.0, 1000.0, 2900.0] {
@@ -1227,7 +1227,7 @@ mod tests {
                 look: LinkLook::Proposed,
             });
         }
-        let index = LinkIndex::new(&links, ROWS, ROWS);
+        let index = RowLinkIndex::new(&links, ROWS, ROWS);
         let per_row = (0..ROWS)
             .flat_map(|row| [Side::Left, Side::Right].map(|side| index.of(side, row).len()))
             .max()
@@ -1279,7 +1279,7 @@ mod tests {
                 look: LinkLook::Confirmed,
             },
         ];
-        let index = LinkIndex::new(&links, 3, 2);
+        let index = RowLinkIndex::new(&links, 3, 2);
         assert!(index.matches(&links, 3, 2));
         assert!(!index.matches(&links[..2], 3, 2));
         assert_eq!(index.of(Side::Right, 0).to_vec(), vec![0, 1]);
@@ -1300,7 +1300,7 @@ mod tests {
     #[test]
     fn nearest_off_screen_indexed_matches() {
         let links = wide_links();
-        let index = LinkIndex::new(&links, 100, 100);
+        let index = RowLinkIndex::new(&links, 100, 100);
         for height in [100.0, 400.0] {
             for left_offset in [0.0, 45.0, 1000.0, 2900.0] {
                 for right_offset in [0.0, 45.0, 1000.0, 2900.0] {
@@ -1340,7 +1340,7 @@ mod tests {
     #[test]
     fn index_matches_only_its_own_links_and_counts() {
         let a = wide_links();
-        let index = LinkIndex::new(&a, 100, 100);
+        let index = RowLinkIndex::new(&a, 100, 100);
         assert!(index.matches(&a, 100, 100));
         let mut b = a.clone();
         b[0].left = 1;
@@ -1354,7 +1354,7 @@ mod tests {
         // An index built for 103 links, used with only the first 10: no panic,
         // and no link past the end is drawn.
         let big = wide_links();
-        let index = LinkIndex::new(&big, 100, 100);
+        let index = RowLinkIndex::new(&big, 100, 100);
         let small = &big[..10];
         let left = list(0.0, 400.0, 100);
         let right = list(0.0, 400.0, 100);

@@ -19,7 +19,7 @@ use egui::{pos2, vec2, FontId, Key, Modifiers, Painter, Rect, Role, Sense, Strok
 
 use super::paint::{paint_more, paint_node, paint_path, paint_row, LinkColors, RowPaint};
 use super::{
-    hit, lay_out_indexed, nearest_off_screen_indexed, partner, Layout, Link, LinkIndex, LinkLook,
+    hit, lay_out_indexed, nearest_off_screen_indexed, partner, Layout, Link, RowLinkIndex, LinkLook,
     LinkRow, ListWindow, Measures, RowLook, Side,
 };
 use crate::list_nav;
@@ -101,7 +101,7 @@ impl LinkListsState {
     /// partner, lines the other list's partner up with it. Scrolling applies on
     /// the next show. Before the first shown frame it only sets the pick and
     /// the cursor.
-    pub fn pick(&mut self, side: Side, row: usize, index: &LinkIndex, links: &[Link], follow: bool) {
+    pub fn pick(&mut self, side: Side, row: usize, index: &RowLinkIndex, links: &[Link], follow: bool) {
         let s = slot(side);
         self.picked = Some(Picked::Row(side, row));
         self.cursor[s] = Some(row);
@@ -168,7 +168,7 @@ pub struct LinkLists<'a> {
     links: &'a [Link],
     measures: Option<Measures>,
     follow: bool,
-    index: Option<&'a LinkIndex>,
+    index: Option<&'a RowLinkIndex>,
 }
 
 impl<'a> LinkLists<'a> {
@@ -210,7 +210,7 @@ impl<'a> LinkLists<'a> {
     /// The link index for `links`, built once by the caller. Build it when the
     /// links change, not every frame. Without it the widget builds one each
     /// frame, which costs every link.
-    pub fn index(mut self, index: &'a LinkIndex) -> Self {
+    pub fn index(mut self, index: &'a RowLinkIndex) -> Self {
         self.index = Some(index);
         self
     }
@@ -218,6 +218,11 @@ impl<'a> LinkLists<'a> {
     /// Draws the widget in the space `ui` has left, handles clicks and keys,
     /// and returns what this frame drew.
     pub fn show(self, ui: &mut egui::Ui, state: &mut LinkListsState) -> LinkListsResponse {
+        // A pick set from outside (the host, a line click, a gap click) also
+        // moves the keyboard cursor, so arrows continue from the picked row.
+        if let Some(Picked::Row(side, row)) = state.picked {
+            state.cursor[slot(side)] = Some(row);
+        }
         let id = ui.make_persistent_id(self.id);
         let rect = ui.available_rect_before_wrap();
         let scale = crate::theme::current_text_scale(ui);
@@ -241,20 +246,20 @@ impl<'a> LinkLists<'a> {
         // The caller's index when it matches these links. Otherwise a cached
         // index in egui's memory: rebuilt once per change, not every frame.
         let (left_len, right_len) = (self.left.len(), self.right.len());
-        let owned: Arc<LinkIndex>;
-        let index: &LinkIndex = match self
+        let owned: Arc<RowLinkIndex>;
+        let index: &RowLinkIndex = match self
             .index
             .filter(|index| index.matches(self.links, left_len, right_len))
         {
             Some(index) => index,
             None => {
                 let key = id.with("link_index");
-                let cached: Option<Arc<LinkIndex>> = ui.data(|d| d.get_temp(key));
+                let cached: Option<Arc<RowLinkIndex>> = ui.data(|d| d.get_temp(key));
                 owned = match cached {
                     Some(index) if index.matches(self.links, left_len, right_len) => index,
                     _ => {
                         let fresh =
-                            Arc::new(LinkIndex::new(self.links, left_len, right_len));
+                            Arc::new(RowLinkIndex::new(self.links, left_len, right_len));
                         ui.data_mut(|d| d.insert_temp(key, Arc::clone(&fresh)));
                         fresh
                     }
@@ -545,7 +550,7 @@ struct Shared<'b> {
     scale: f32,
     font: FontId,
     colors: LinkColors,
-    index: &'b LinkIndex,
+    index: &'b RowLinkIndex,
     picked: Option<Picked>,
 }
 
@@ -748,7 +753,7 @@ fn row_is_cut(painter: &Painter, row: &LinkRow, shared: &Shared<'_>, row_w: f32)
 
 /// Whether row `row` of `side` is picked: it is the picked row, or it is an
 /// end of the picked link. Looks only at the row's own links.
-fn row_picked(picked: Option<Picked>, index: &LinkIndex, side: Side, row: usize) -> bool {
+fn row_picked(picked: Option<Picked>, index: &RowLinkIndex, side: Side, row: usize) -> bool {
     match picked {
         Some(Picked::Row(s, i)) => s == side && i == row,
         Some(Picked::Link(k)) => index.of(side, row).contains(&k),
@@ -757,7 +762,7 @@ fn row_picked(picked: Option<Picked>, index: &LinkIndex, side: Side, row: usize)
 }
 
 /// Whether link `k` is picked: it is the picked link, or it touches the picked row.
-fn link_picked(picked: Option<Picked>, index: &LinkIndex, k: usize) -> bool {
+fn link_picked(picked: Option<Picked>, index: &RowLinkIndex, k: usize) -> bool {
     match picked {
         Some(Picked::Link(p)) => p == k,
         Some(Picked::Row(side, row)) => index.of(side, row).contains(&k),
@@ -768,7 +773,7 @@ fn link_picked(picked: Option<Picked>, index: &LinkIndex, k: usize) -> bool {
 /// The node drawn on row `row` of `side`: the look of its first link, else
 /// the row's own look for a confirmed or proposed row, else no node.
 fn node_of(
-    index: &LinkIndex,
+    index: &RowLinkIndex,
     links: &[Link],
     side: Side,
     row: usize,
@@ -799,7 +804,7 @@ mod tests {
         left: Vec<LinkRow>,
         right: Vec<LinkRow>,
         links: Vec<Link>,
-        index: LinkIndex,
+        index: RowLinkIndex,
     }
 
     impl Harness {
@@ -817,7 +822,7 @@ mod tests {
                     },
                 })
                 .collect();
-            let index = LinkIndex::new(&links, 100, 100);
+            let index = RowLinkIndex::new(&links, 100, 100);
             Self {
                 ctx,
                 left: (0..100)
@@ -1013,7 +1018,7 @@ mod tests {
             right: 0,
             look: LinkLook::Confirmed,
         });
-        h.index = LinkIndex::new(&h.links, 100, 100);
+        h.index = RowLinkIndex::new(&h.links, 100, 100);
         let mut s = LinkListsState::default();
         h.frame(vec![], &mut s);
         let r = h.frame(vec![], &mut s);
@@ -1050,6 +1055,21 @@ mod tests {
         assert_eq!(s.picked, Some(Picked::Row(Side::Left, 2)));
         let diff = (r.windows[1].row_center_y(14) - r.windows[0].row_center_y(2)).abs();
         assert!(diff < 1.0, "partner is {diff} points off the picked row");
+    }
+
+    #[test]
+    fn the_cursor_follows_a_pick_set_from_outside() {
+        let h = Harness::new();
+        let mut s = LinkListsState::default();
+        h.frame(vec![], &mut s);
+        h.frame(key(Key::Tab), &mut s);
+        h.frame(key(Key::ArrowDown), &mut s);
+        h.frame(key(Key::ArrowDown), &mut s);
+        assert_eq!(s.picked, Some(Picked::Row(Side::Left, 1)));
+        s.picked = Some(Picked::Row(Side::Left, 40));
+        h.frame(vec![], &mut s);
+        h.frame(key(Key::ArrowDown), &mut s);
+        assert_eq!(s.picked, Some(Picked::Row(Side::Left, 41)));
     }
 
     #[test]
@@ -1215,7 +1235,7 @@ mod tests {
                 look: LinkLook::Confirmed,
             })
             .collect();
-        let index = LinkIndex::new(&links, ROWS, ROWS);
+        let index = RowLinkIndex::new(&links, ROWS, ROWS);
         let per_row = 1;
         let ctx = egui::Context::default();
         ctx.set_visuals(Visuals::dark());
@@ -1395,7 +1415,7 @@ mod tests {
     }
 
     /// The paths a fresh widget draws for `links`, with the index given or not.
-    fn layout_of(links: &[Link], index: Option<&LinkIndex>) -> Layout {
+    fn layout_of(links: &[Link], index: Option<&RowLinkIndex>) -> Layout {
         let rows: Vec<LinkRow> = (0..100).map(|i| LinkRow::new(format!("Row {i:03}"))).collect();
         let ctx = egui::Context::default();
         ctx.set_visuals(Visuals::dark());
@@ -1432,7 +1452,7 @@ mod tests {
             })
             .collect();
         assert_ne!(old, &new);
-        let stale = LinkIndex::new(old, 100, 100);
+        let stale = RowLinkIndex::new(old, 100, 100);
         let fresh = layout_of(&new, None);
         assert!(!fresh.paths.is_empty(), "no line is on screen");
         let got = layout_of(&new, Some(&stale));
@@ -1444,7 +1464,7 @@ mod tests {
     #[test]
     fn a_stale_index_after_links_shrink_does_not_panic() {
         let h = Harness::new();
-        let index = LinkIndex::new(&h.links, 100, 100);
+        let index = RowLinkIndex::new(&h.links, 100, 100);
         let ten = layout_of(&h.links[..10], Some(&index));
         assert!(ten.paths.iter().all(|(k, _)| *k < 10), "a link past the end was drawn");
         let none = layout_of(&[], Some(&index));
@@ -1458,7 +1478,7 @@ mod tests {
         rows: &[LinkRow],
         links: &[Link],
         state: &mut LinkListsState,
-    ) -> Option<Arc<LinkIndex>> {
+    ) -> Option<Arc<RowLinkIndex>> {
         let mut cached = None;
         ctx.run_ui(
             RawInput {
@@ -1469,7 +1489,7 @@ mod tests {
                 let lists = LinkLists::new("cache", rows, rows, links);
                 let key = ui.make_persistent_id(lists.id).with("link_index");
                 lists.show(ui, state);
-                cached = ui.data(|d| d.get_temp::<Arc<LinkIndex>>(key));
+                cached = ui.data(|d| d.get_temp::<Arc<RowLinkIndex>>(key));
             },
         )
         .drop_without_applying_deltas();
