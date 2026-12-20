@@ -13,7 +13,7 @@
 //! given, so a caller sizes the glyph by the rectangle. Additive: nothing here
 //! changes an existing kit item.
 
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 /// The three stroke weights, in physical pixels (SDB TASK-350, wave 5): a
 /// hairline for borders and window controls, the regular glyph weight, and a
@@ -194,45 +194,73 @@ pub fn dotted_ring(painter: &Painter, center: Pos2, radius: f32, color: Color32)
     }
 }
 
-/// A stroked circle of `radius` with a filled dot of `radius * 0.4` at its
-/// centre. Provisional shape, the Designer confirms.
+/// Made on import: ten filled dots of `radius * 0.124` on a ring of `radius *
+/// 0.76`, the first at 3 o'clock and then every 36 degrees, around a centre
+/// dot of `radius * 0.18`. The Designer's approved shape.
 pub fn made_on_import(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
-    let stroke = Stroke::new(glyph_width(painter, radius * 2.0), color);
-    painter.circle_stroke(center, radius, stroke);
-    painter.circle_filled(center, radius * 0.4, color);
+    for k in 0..10 {
+        let a = k as f32 * std::f32::consts::TAU / 10.0;
+        let p = Pos2::new(
+            center.x + radius * 0.76 * a.cos(),
+            center.y + radius * 0.76 * a.sin(),
+        );
+        painter.circle_filled(p, radius * 0.124, color);
+    }
+    painter.circle_filled(center, radius * 0.18, color);
 }
 
-/// Two overlapping stroked capsules, a chain link. Each capsule is `radius *
-/// 1.3` wide and `radius * 0.8` high, centred `radius * 0.35` either side of
-/// `center`. Provisional shape, the Designer confirms.
+/// The two dot centres of a link: `radius * 0.6` either side of `center`.
+fn link_ends(center: Pos2, radius: f32) -> (Pos2, Pos2) {
+    (
+        Pos2::new(center.x - radius * 0.6, center.y),
+        Pos2::new(center.x + radius * 0.6, center.y),
+    )
+}
+
+/// A filled dot of `radius * 0.26` at `p`, the end of a link.
+fn link_node(painter: &Painter, p: Pos2, radius: f32, color: Color32) {
+    painter.circle_filled(p, radius * 0.26, color);
+}
+
+/// Link: two filled dots joined by a straight line at the glyph weight. The
+/// dots sit `radius * 0.6` either side of `center`. The Designer's approved
+/// shape. The line ends under the dots, so it needs no caps.
 pub fn link(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
     let stroke = Stroke::new(glyph_width(painter, radius * 2.0), color);
-    let (w, h) = (radius * 1.3, radius * 0.8);
-    for sign in [-1.0_f32, 1.0] {
-        let c = Pos2::new(center.x + sign * radius * 0.35, center.y);
-        painter.add(Shape::closed_line(capsule_points(c, w, h), stroke));
-    }
+    let (a, b) = link_ends(center, radius);
+    painter.line_segment([a, b], stroke);
+    link_node(painter, a, radius, color);
+    link_node(painter, b, radius, color);
 }
 
-/// The outline of a horizontal capsule of width `w` and height `h` centred on
-/// `c`: semicircular ends of radius `h / 2`, joined by straight edges.
-fn capsule_points(c: Pos2, w: f32, h: f32) -> Vec<Pos2> {
-    const STEPS: usize = 12;
-    let r = h / 2.0;
-    let straight = (w / 2.0 - r).max(0.0);
-    let pi = std::f32::consts::PI;
-    let mut pts = Vec::with_capacity(2 * (STEPS + 1));
-    // Right end, from the top round through the right-hand point to the bottom.
-    for i in 0..=STEPS {
-        let a = -std::f32::consts::FRAC_PI_2 + pi * i as f32 / STEPS as f32;
-        pts.push(Pos2::new(c.x + straight + r * a.cos(), c.y + r * a.sin()));
-    }
-    // Left end, from the bottom round through the left-hand point to the top.
-    for i in 0..=STEPS {
-        let a = std::f32::consts::FRAC_PI_2 + pi * i as f32 / STEPS as f32;
-        pts.push(Pos2::new(c.x - straight + r * a.cos(), c.y + r * a.sin()));
-    }
-    pts
+/// Unlinked: the [`link`] shape with a slash through it. The link line stops
+/// `1.6` stroke widths either side of where the slash crosses the centre line,
+/// so the slash reads clear. The Designer's approved shape.
+pub fn unlinked(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let width = glyph_width(painter, radius * 2.0);
+    let stroke = Stroke::new(width, color);
+    let (a, b) = link_ends(center, radius);
+
+    // The slash runs from unit (34, 80) to (66, 20) in the 100 unit box.
+    let boxed = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
+    let unit = |x: f32, y: f32| {
+        Pos2::new(
+            boxed.min.x + x / 100.0 * boxed.width(),
+            boxed.min.y + y / 100.0 * boxed.height(),
+        )
+    };
+    let (s0, s1) = (unit(34.0, 80.0), unit(66.0, 20.0));
+
+    // Where the slash crosses the centre line.
+    let t = (center.y - s0.y) / (s1.y - s0.y);
+    let cross_x = s0.x + t * (s1.x - s0.x);
+    let gap = 1.6 * width;
+
+    painter.line_segment([a, Pos2::new(cross_x - gap, center.y)], stroke);
+    painter.line_segment([Pos2::new(cross_x + gap, center.y), b], stroke);
+    painter.line_segment([s0, s1], stroke);
+    link_node(painter, a, radius, color);
+    link_node(painter, b, radius, color);
 }
 
 #[cfg(test)]
@@ -350,5 +378,64 @@ mod ring_and_link_tests {
         let shapes = paint(dotted_ring, Pos2::new(50.0, 50.0), 8.0);
         assert_eq!(shapes.len(), 12);
         assert!(shapes.iter().all(|s| matches!(s, Shape::Circle(_))));
+    }
+
+    /// The three new glyphs at the 16 px reference size (radius 8), each inside
+    /// a box 2 px larger than the glyph on every side.
+    fn check_inside_small_box(f: fn(&Painter, Pos2, f32, Color32)) {
+        let center = Pos2::new(50.0, 50.0);
+        let radius = 8.0;
+        let bx = Rect::from_center_size(center, Vec2::splat(radius * 2.0 + 2.0));
+        let shapes = paint(f, center, radius);
+        assert!(!shapes.is_empty(), "nothing painted");
+        for s in &shapes {
+            let b = s.visual_bounding_rect();
+            assert!(
+                b.min.x >= bx.min.x && b.min.y >= bx.min.y && b.max.x <= bx.max.x && b.max.y <= bx.max.y,
+                "{b:?} outside {bx:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_new_glyphs_paint_inside_a_two_pixel_margin() {
+        check_inside_small_box(made_on_import);
+        check_inside_small_box(link);
+        check_inside_small_box(unlinked);
+    }
+
+    #[test]
+    fn made_on_import_paints_exactly_eleven_circles() {
+        let shapes = paint(made_on_import, Pos2::new(50.0, 50.0), 8.0);
+        assert_eq!(shapes.len(), 11);
+        assert!(shapes.iter().all(|s| matches!(s, Shape::Circle(_))));
+    }
+
+    #[test]
+    fn link_paints_two_dots_and_one_line() {
+        let shapes = paint(link, Pos2::new(50.0, 50.0), 8.0);
+        let circles = shapes.iter().filter(|s| matches!(s, Shape::Circle(_))).count();
+        let lines = shapes.iter().filter(|s| matches!(s, Shape::LineSegment { .. })).count();
+        assert_eq!(circles, 2);
+        assert_eq!(lines, 1);
+        assert_eq!(shapes.len(), 3);
+    }
+
+    #[test]
+    fn unlinked_paints_two_dots_two_pieces_and_a_slash() {
+        let shapes = paint(unlinked, Pos2::new(50.0, 50.0), 8.0);
+        let circles = shapes.iter().filter(|s| matches!(s, Shape::Circle(_))).count();
+        let segs: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::LineSegment { points, .. } => Some(*points),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(circles, 2);
+        assert_eq!(segs.len(), 3, "two link pieces and one slash");
+        // The link pieces lie on the centre line; the slash does not.
+        let level = segs.iter().filter(|p| (p[0].y - 50.0).abs() < 1e-3 && (p[1].y - 50.0).abs() < 1e-3).count();
+        assert_eq!(level, 2);
     }
 }
