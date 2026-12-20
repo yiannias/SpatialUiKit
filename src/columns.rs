@@ -21,7 +21,27 @@
 //! For a table whose rows are one name (a style list), use
 //! [`crate::style_list`]; for a label beside one value, [`crate::form`].
 
-use egui::{Align, Layout, Rect, Response, Sense, TextWrapMode, Ui, UiBuilder, Vec2};
+use crate::outline::{paint_outline, OutlineStyle};
+use egui::layers::ShapeIdx;
+use egui::{
+    Align, CornerRadius, Layout, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextWrapMode,
+    Ui, UiBuilder, Vec2,
+};
+use std::hash::Hash;
+use std::ops::Range;
+
+/// The frame drawn round a whole row by [`Columns::row_framed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowFrame {
+    /// No frame.
+    None,
+    /// A dotted rounded outline in the weak text colour.
+    Dotted,
+    /// A dashed rounded outline in the weak text colour.
+    Dashed,
+    /// A solid rounded outline in the selection colour.
+    Accent,
+}
 
 /// One column's width.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,10 +122,86 @@ impl Columns {
     /// [`Row::cell`]. The row is at least one control high; its cells are
     /// centred on its height. Returns the whole row's response (hover).
     pub fn row(&self, ui: &mut Ui, add_cells: impl FnOnce(&mut Row<'_>)) -> Response {
+        let height = ui.spacing().interact_size.y;
+        self.row_inner(ui, RowFrame::None, height, add_cells)
+    }
+
+    /// [`Columns::row`] with a frame drawn round the whole row, under its
+    /// cells. The frame sits 1 point wider than the row on each side.
+    pub fn row_framed(
+        &self,
+        ui: &mut Ui,
+        frame: RowFrame,
+        add_cells: impl FnOnce(&mut Row<'_>),
+    ) -> Response {
+        let height = ui.spacing().interact_size.y;
+        self.row_inner(ui, frame, height, add_cells)
+    }
+
+    /// Virtual rows of one fixed `row_height` inside the caller's scroll
+    /// area (no scroll area is made here). Only the rows near the visible
+    /// part are drawn, through `add_row(index, row)`; blank space stands in
+    /// for the rest, so the content is `count * row_height` plus the gaps
+    /// between rows. Each cell must fit `row_height`. `id_salt` scopes the
+    /// rows' widget ids. Returns the indices drawn (one extra row each side
+    /// of the visible part). Selection and hover painting are the caller's.
+    pub fn rows(
+        &self,
+        ui: &mut Ui,
+        id_salt: impl Hash,
+        count: usize,
+        row_height: f32,
+        mut add_row: impl FnMut(usize, &mut Row<'_>),
+    ) -> Range<usize> {
+        if count == 0 {
+            return 0..0;
+        }
+        let gap = ui.spacing().item_spacing.y;
+        let pitch = (row_height + gap).max(f32::EPSILON);
+        let origin = ui.cursor().min.y;
+        let clip = ui.clip_rect();
+        let from = (clip.min.y - origin) / pitch;
+        let to = (clip.max.y - origin) / pitch;
+        let first = (from.floor().max(0.0) as usize).min(count);
+        let last = (to.ceil().max(0.0) as usize).min(count);
+        let start = first.saturating_sub(1);
+        let end = (last.max(first) + 1).min(count);
+        let key = {
+            use std::hash::Hasher;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            id_salt.hash(&mut hasher);
+            hasher.finish()
+        };
+        ui.push_id(("sdb_columns_rows", key), |ui| {
+            let saved = ui.spacing().item_spacing.y;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(start as f32 * pitch);
+            for i in start..end {
+                if i > start {
+                    ui.add_space(gap);
+                }
+                self.row_inner(ui, RowFrame::None, row_height, |row| add_row(i, row));
+            }
+            ui.add_space((count - end) as f32 * pitch);
+            ui.spacing_mut().item_spacing.y = saved;
+        });
+        start..end
+    }
+
+    /// The shared body of [`Columns::row`], [`Columns::row_framed`] and
+    /// [`Columns::rows`]: `height` is the row's least height.
+    fn row_inner(
+        &self,
+        ui: &mut Ui,
+        frame: RowFrame,
+        height: f32,
+        add_cells: impl FnOnce(&mut Row<'_>),
+    ) -> Response {
         let widths = self.widths(ui);
         let gap = self.gap * unit(ui);
         let top_left = ui.cursor().min;
-        let height = ui.spacing().interact_size.y;
+        // Reserved before the cells so the frame paints under them.
+        let slot = (frame != RowFrame::None).then(|| ui.painter().add(Shape::Noop));
         let mut row = Row {
             ui,
             widths,
@@ -126,8 +222,64 @@ impl Columns {
         } = row;
         let width = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
         let rect = Rect::from_min_size(top_left, Vec2::new(width, bottom - top_left.y));
+        if let Some(slot) = slot {
+            paint_frame(ui, slot, frame, rect);
+        }
         ui.allocate_rect(rect, Sense::hover())
     }
+}
+
+/// Paints `frame` round `rect` (1 point wider each side) into the reserved
+/// `slot`. The frame is painted at the end of the paint list, then moved into
+/// the slot, so it sits under the cells drawn after the slot was reserved.
+fn paint_frame(ui: &mut Ui, slot: ShapeIdx, frame: RowFrame, rect: Rect) {
+    const ROUNDING: u8 = 4;
+    let layer = ui.layer_id();
+    let clip = ui.painter().clip_rect();
+    let rect = rect.expand2(Vec2::new(1.0, 0.0));
+    let weak = ui.visuals().weak_text_color();
+    let selection = ui.visuals().selection.stroke.color;
+    let from = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    match frame {
+        RowFrame::None => return,
+        RowFrame::Dotted => paint_outline(
+            ui.painter(),
+            rect,
+            ROUNDING,
+            OutlineStyle::Dotted,
+            Stroke::new(1.0, weak),
+        ),
+        RowFrame::Dashed => paint_outline(
+            ui.painter(),
+            rect,
+            ROUNDING,
+            OutlineStyle::Dashed,
+            Stroke::new(1.0, weak),
+        ),
+        RowFrame::Accent => {
+            ui.painter().add(Shape::rect_stroke(
+                rect,
+                CornerRadius::same(ROUNDING),
+                Stroke::new(1.0, selection),
+                StrokeKind::Inside,
+            ));
+        }
+    }
+    let shapes: Vec<Shape> = ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        let to = list.next_idx();
+        (from.0..to.0)
+            .map(|i| {
+                let mut shape = Shape::Noop;
+                list.mutate_shape(ShapeIdx(i), |cs| {
+                    shape = std::mem::replace(&mut cs.shape, Shape::Noop);
+                });
+                shape
+            })
+            .collect()
+    });
+    ui.ctx()
+        .graphics_mut(|g| g.entry(layer).set(slot, clip, Shape::Vec(shapes)));
 }
 
 /// The row being filled by [`Columns::row`].

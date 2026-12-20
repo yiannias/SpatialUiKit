@@ -5,9 +5,11 @@
 //! on either app's domain crates.
 
 pub mod choice_toggle;
+pub mod chooser;
 pub mod columns;
 pub mod command_status_panel;
 pub mod cursor_card;
+pub mod default_frame;
 pub mod dock;
 pub mod dropdown;
 pub mod folding_group;
@@ -36,6 +38,7 @@ pub mod motion;
 pub mod navigation;
 pub mod number_slider;
 pub mod off_on_switch;
+pub mod outline;
 pub mod os_style;
 #[cfg(test)]
 mod pictures {
@@ -81,6 +84,7 @@ pub mod sliding_pods;
 pub mod spacing;
 pub mod style_list;
 pub mod swatch;
+pub mod tag;
 pub mod text_centre;
 pub mod theme;
 pub mod tooltips;

@@ -182,6 +182,59 @@ pub fn magnifier(painter: &Painter, rect: Rect, color: Color32) {
     f.line(MAGNIFIER_HANDLE.0, MAGNIFIER_HANDLE.1, color);
 }
 
+/// The "As-Is" marker: twelve small filled dots evenly spaced on a circle of
+/// `radius`, starting at the top. Each dot has radius `radius * 0.16`, at
+/// least 0.6.
+pub fn dotted_ring(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let dot = (radius * 0.16).max(0.6);
+    for k in 0..12 {
+        let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::TAU / 12.0;
+        let p = Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin());
+        painter.circle_filled(p, dot, color);
+    }
+}
+
+/// A stroked circle of `radius` with a filled dot of `radius * 0.4` at its
+/// centre. Provisional shape, the Designer confirms.
+pub fn made_on_import(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let stroke = Stroke::new(glyph_width(painter, radius * 2.0), color);
+    painter.circle_stroke(center, radius, stroke);
+    painter.circle_filled(center, radius * 0.4, color);
+}
+
+/// Two overlapping stroked capsules, a chain link. Each capsule is `radius *
+/// 1.3` wide and `radius * 0.8` high, centred `radius * 0.35` either side of
+/// `center`. Provisional shape, the Designer confirms.
+pub fn link(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let stroke = Stroke::new(glyph_width(painter, radius * 2.0), color);
+    let (w, h) = (radius * 1.3, radius * 0.8);
+    for sign in [-1.0_f32, 1.0] {
+        let c = Pos2::new(center.x + sign * radius * 0.35, center.y);
+        painter.add(Shape::closed_line(capsule_points(c, w, h), stroke));
+    }
+}
+
+/// The outline of a horizontal capsule of width `w` and height `h` centred on
+/// `c`: semicircular ends of radius `h / 2`, joined by straight edges.
+fn capsule_points(c: Pos2, w: f32, h: f32) -> Vec<Pos2> {
+    const STEPS: usize = 12;
+    let r = h / 2.0;
+    let straight = (w / 2.0 - r).max(0.0);
+    let pi = std::f32::consts::PI;
+    let mut pts = Vec::with_capacity(2 * (STEPS + 1));
+    // Right end, from the top round through the right-hand point to the bottom.
+    for i in 0..=STEPS {
+        let a = -std::f32::consts::FRAC_PI_2 + pi * i as f32 / STEPS as f32;
+        pts.push(Pos2::new(c.x + straight + r * a.cos(), c.y + r * a.sin()));
+    }
+    // Left end, from the bottom round through the left-hand point to the top.
+    for i in 0..=STEPS {
+        let a = std::f32::consts::FRAC_PI_2 + pi * i as f32 / STEPS as f32;
+        pts.push(Pos2::new(c.x - straight + r * a.cos(), c.y + r * a.sin()));
+    }
+    pts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +306,49 @@ mod tests {
             magnifier(&p, rect, Color32::WHITE);
         })
         .drop_without_applying_deltas();
+    }
+}
+
+#[cfg(test)]
+mod ring_and_link_tests {
+    use super::*;
+    use egui::{RawInput, Rect, Vec2};
+
+    fn paint(f: fn(&Painter, Pos2, f32, Color32), center: Pos2, radius: f32) -> Vec<Shape> {
+        let ctx = egui::Context::default();
+        let out = crate::layout_output(ctx.run_ui(RawInput::default(), |ui| {
+            f(ui.painter(), center, radius, Color32::RED);
+        }));
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    fn check_inside_box(f: fn(&Painter, Pos2, f32, Color32)) {
+        let center = Pos2::new(50.0, 50.0);
+        // The ring's dots reach 1.16 x radius, so the box holds up to radius 6.25.
+        let radius = 6.0;
+        let bx = Rect::from_center_size(center, Vec2::splat(radius * 2.0 + 2.0));
+        let shapes = paint(f, center, radius);
+        assert!(!shapes.is_empty(), "nothing painted");
+        for s in &shapes {
+            let b = s.visual_bounding_rect();
+            assert!(
+                b.min.x >= bx.min.x && b.min.y >= bx.min.y && b.max.x <= bx.max.x && b.max.y <= bx.max.y,
+                "{b:?} outside {bx:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_glyph_paints_inside_its_box() {
+        check_inside_box(dotted_ring);
+        check_inside_box(made_on_import);
+        check_inside_box(link);
+    }
+
+    #[test]
+    fn dotted_ring_paints_exactly_twelve_circles() {
+        let shapes = paint(dotted_ring, Pos2::new(50.0, 50.0), 8.0);
+        assert_eq!(shapes.len(), 12);
+        assert!(shapes.iter().all(|s| matches!(s, Shape::Circle(_))));
     }
 }

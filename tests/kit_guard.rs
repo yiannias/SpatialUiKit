@@ -27,6 +27,16 @@ const FOLLOW_UP_HOVER: &str =
 
 const RULES: &[Rule] = &[
     Rule {
+        name: "dashed or dotted outline",
+        use_instead: "`outline::paint_outline`",
+        needles: &[concat!("dashed", "_line("), concat!("dotted", "_line(")],
+        allowed: &[
+            ("outline.rs", 2, "stays: the owner"),
+            ("link_lists/key.rs", 1, "follow-up: the Link Lists key swatch"),
+            ("link_lists/paint.rs", 3, "follow-up: the Link Lists row frame and link line; move to `outline` when that part is next touched"),
+        ],
+    },
+    Rule {
         name: "layer",
         use_instead: "`layers::Layer`",
         needles: &[concat!("egui::Order", "::")],

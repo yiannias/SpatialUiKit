@@ -39,6 +39,45 @@ pub fn color_swatch(ui: &mut Ui, color: Color32) -> Response {
     response
 }
 
+/// The gap between a swatch and its text, in points.
+const SWATCH_TEXT_GAP: f32 = 6.0;
+
+/// A clickable swatch with `text` beside it (the pen table's colour cell).
+/// The text is body size and truncates rather than wrapping. The returned
+/// response covers the swatch and the text together.
+pub fn color_swatch_with_text(ui: &mut Ui, color: Color32, text: &str) -> Response {
+    let swatch = swatch_size(ui);
+    let inner = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = SWATCH_TEXT_GAP;
+        let (rect, _) = ui.allocate_exact_size(swatch, Sense::hover());
+        let scale = rect.height() / SWATCH_SIZE.y;
+        paint_swatch(ui, rect, color, f32::from(SWATCH_RADIUS) * scale);
+        ui.add(egui::Label::new(text).truncate());
+    });
+    inner.response.interact(Sense::click())
+}
+
+/// The colour as "R, G, B" (alpha ignored), for example "255, 128, 0".
+pub fn rgb_text(color: Color32) -> String {
+    format!("{}, {}, {}", color.r(), color.g(), color.b())
+}
+
+/// The AutoCAD colour name for ACI indices 1 to 9; `None` for any other index.
+pub fn aci_name(index: u8) -> Option<&'static str> {
+    match index {
+        1 => Some("Red"),
+        2 => Some("Yellow"),
+        3 => Some("Green"),
+        4 => Some("Cyan"),
+        5 => Some("Blue"),
+        6 => Some("Magenta"),
+        7 => Some("White"),
+        8 => Some("Dark Gray"),
+        9 => Some("Light Gray"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +119,78 @@ mod tests {
         let big = measure(150);
         assert!(big.y > base.y, "{base:?} to {big:?}");
         assert!((big.x / big.y - 34.0 / 22.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn rgb_text_reads_r_g_b_and_ignores_alpha() {
+        assert_eq!(rgb_text(Color32::from_rgb(255, 128, 0)), "255, 128, 0");
+        assert_eq!(rgb_text(Color32::from_rgba_unmultiplied(0, 0, 0, 40)), "0, 0, 0");
+    }
+
+    #[test]
+    fn aci_names_cover_one_to_nine_only() {
+        let names = [
+            "Red",
+            "Yellow",
+            "Green",
+            "Cyan",
+            "Blue",
+            "Magenta",
+            "White",
+            "Dark Gray",
+            "Light Gray",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(aci_name(i as u8 + 1), Some(*name));
+        }
+        assert_eq!(aci_name(0), None);
+        assert_eq!(aci_name(10), None);
+        assert_eq!(aci_name(255), None);
+    }
+
+    /// The response covers the swatch and the text beside it.
+    #[test]
+    fn the_response_is_at_least_swatch_plus_text_wide() {
+        let text = "Layer 0 name";
+        let (swatch_w, text_w, total_w) = {
+            let ctx = egui::Context::default();
+            let mut out = (0.0, 0.0, 0.0);
+            for _ in 0..2 {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let swatch_w = swatch_size(ui).x;
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let text_w = ui
+                        .painter()
+                        .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+                        .size()
+                        .x;
+                    let total_w = color_swatch_with_text(ui, Color32::RED, text).rect.width();
+                    out = (swatch_w, text_w, total_w);
+                })
+                .drop_without_applying_deltas();
+            }
+            out
+        };
+        assert!(total_w >= swatch_w + SWATCH_TEXT_GAP + text_w - 0.01, "{total_w} vs {swatch_w} + {text_w}");
+    }
+
+    /// The outline is the last shape of the swatch part: it comes right
+    /// after the swatch fill, before the text.
+    #[test]
+    fn the_outline_stays_last_for_the_swatch_part() {
+        let ctx = egui::Context::default();
+        let out = crate::layout_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            color_swatch_with_text(ui, Color32::RED, "Red");
+        }));
+        let fill_index = out
+            .shapes
+            .iter()
+            .position(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == Color32::RED))
+            .expect("the swatch fill was painted");
+        let egui::Shape::Rect(outline) = &out.shapes[fill_index + 1].shape else {
+            panic!("the shape after the fill is not the outline");
+        };
+        assert_eq!(outline.stroke.width, 1.0);
+        assert_eq!(outline.fill, Color32::TRANSPARENT);
     }
 }

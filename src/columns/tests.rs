@@ -225,3 +225,183 @@ fn fixed_widths_follow_the_text_height_and_fill_takes_the_rest() {
         "fill takes the rest: {w:?} {avail}"
     );
 }
+
+const ROW_H: f32 = 20.0;
+
+fn screen() -> RawInput {
+    RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+        ..Default::default()
+    }
+}
+
+/// Runs `rows` (10 000 rows of `ROW_H`) inside a 300 px scroll area, optionally
+/// scrolled to `offset`. Returns the indices drawn, the returned range, and the
+/// scroll content's height, from the last of two frames.
+fn run_virtual(count: usize, offset: Option<f32>) -> (Vec<usize>, std::ops::Range<usize>, f32) {
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(1.0);
+    let mut drawn = Vec::new();
+    let mut range = 0..0;
+    let mut content = 0.0;
+    for t in 1..3 {
+        drawn.clear();
+        let mut out = ctx.run_ui(
+            RawInput {
+                time: Some(t as f64),
+                ..screen()
+            },
+            |ui| {
+                let mut area = egui::ScrollArea::vertical()
+                    .id_salt("virtual_rows_test")
+                    .max_height(300.0)
+                    .auto_shrink([false, false]);
+                if let Some(o) = offset {
+                    area = area.vertical_scroll_offset(o);
+                }
+                let scrolled = area.show(ui, |ui| {
+                    range = cols().rows(ui, "rows", count, ROW_H, |i, row| {
+                        drawn.push(i);
+                        row.cell(|ui| ui.label(format!("row {i}")));
+                        row.cell(|ui| ui.label("x"));
+                    });
+                });
+                content = scrolled.content_size.y;
+            },
+        );
+        out.textures_delta.clear();
+    }
+    (drawn, range, content)
+}
+
+#[test]
+fn rows_draws_only_the_visible_rows_and_sizes_the_content() {
+    let (drawn, range, content) = run_virtual(10_000, None);
+    assert!(drawn.len() < 40, "only visible rows: drew {}", drawn.len());
+    assert_eq!(range.start, 0, "first frame starts at row 0: {range:?}");
+    let gap = egui::Style::default().spacing.item_spacing.y;
+    let want = 10_000.0 * ROW_H + 9_999.0 * gap;
+    assert!(
+        (content - want).abs() < 1.0,
+        "content height {content} vs {want}"
+    );
+}
+
+#[test]
+fn rows_draws_the_rows_at_a_scrolled_offset() {
+    let gap = egui::Style::default().spacing.item_spacing.y;
+    let pitch = ROW_H + gap;
+    let (drawn, range, _) = run_virtual(10_000, Some(5000.0));
+    let at = (5000.0 / pitch) as usize;
+    assert!(range.contains(&at), "row {at} in {range:?}");
+    assert!(range.start + 3 >= at, "no row far below {at}: {range:?}");
+    assert!(drawn.len() < 40, "drew {}", drawn.len());
+}
+
+#[test]
+fn a_virtual_row_lines_up_with_the_header() {
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(1.0);
+    let mut header = Vec::new();
+    let mut body = Vec::new();
+    let mut out = ctx.run_ui(screen(), |ui| {
+        header.clear();
+        body.clear();
+        let c = cols();
+        c.row(ui, |row| {
+            for t in ["", "Name", "Source", "Use"] {
+                header.push(row.cell(|ui| ui.label(t)).response.rect.left());
+            }
+        });
+        c.rows(ui, "align", 3, ROW_H, |i, row| {
+            if i == 0 {
+                for t in ["", "Name", "Source", "Use"] {
+                    body.push(row.cell(|ui| ui.label(t)).response.rect.left());
+                }
+            } else {
+                row.cell(|ui| ui.label("other"));
+            }
+        });
+    });
+    out.textures_delta.clear();
+    assert_eq!(header.len(), 4);
+    assert_eq!(body, header);
+}
+
+/// One row of two cells, drawn with `row` (`frame` None) or with
+/// `row_framed`. Returns the row's response rect, its flattened shapes, and
+/// the weak text and selection colours of the theme.
+fn one_row(frame: Option<RowFrame>) -> (Rect, Vec<Shape>, egui::Color32, egui::Color32) {
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(1.0);
+    let mut rect = Rect::NOTHING;
+    let mut colours = (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT);
+    let out = crate::layout_output(ctx.run_ui(screen(), |ui| {
+        colours = (
+            ui.visuals().weak_text_color(),
+            ui.visuals().selection.stroke.color,
+        );
+        let c = cols();
+        let cells = |row: &mut Row<'_>| {
+            row.cell(|ui| ui.label("A"));
+            row.cell(|ui| ui.label("Name"));
+        };
+        let r = match frame {
+            None => c.row(ui, cells),
+            Some(f) => c.row_framed(ui, f, cells),
+        };
+        rect = r.rect;
+    }));
+    (rect, flatten(out.shapes.into_iter().map(|c| c.shape)), colours.0, colours.1)
+}
+
+fn flatten(shapes: impl IntoIterator<Item = Shape>) -> Vec<Shape> {
+    let mut flat = Vec::new();
+    for s in shapes {
+        match s {
+            Shape::Vec(v) => flat.extend(flatten(v)),
+            other => flat.push(other),
+        }
+    }
+    flat
+}
+
+#[test]
+fn row_framed_none_paints_what_row_paints() {
+    let (plain_rect, plain, _, _) = one_row(None);
+    let (rect, framed, _, _) = one_row(Some(RowFrame::None));
+    assert_eq!(rect, plain_rect);
+    assert_eq!(framed.len(), plain.len());
+}
+
+#[test]
+fn row_framed_dotted_and_dashed_paint_a_frame_round_the_row() {
+    let (rect, none, _, _) = one_row(Some(RowFrame::None));
+    let near = rect.expand(2.0);
+    let (_, dotted, weak, _) = one_row(Some(RowFrame::Dotted));
+    assert!(dotted.len() > none.len(), "dotted adds shapes");
+    assert!(
+        dotted.iter().any(|s| matches!(s, Shape::Circle(c) if near.contains(c.center))),
+        "dots round the row"
+    );
+    let (_, dashed, weak2, _) = one_row(Some(RowFrame::Dashed));
+    assert_eq!(weak, weak2);
+    assert!(dashed.len() > none.len(), "dashed adds shapes");
+    assert!(
+        dashed.iter().any(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == weak)),
+        "dashes in the weak text colour"
+    );
+}
+
+#[test]
+fn row_framed_accent_paints_one_selection_stroke_round_the_row() {
+    let (rect, _, _, selection) = one_row(Some(RowFrame::Accent));
+    let (_, shapes, _, _) = one_row(Some(RowFrame::Accent));
+    let strokes: Vec<&Shape> = shapes
+        .iter()
+        .filter(|s| matches!(s, Shape::Rect(r) if r.stroke.color == selection && r.stroke.width == 1.0))
+        .collect();
+    assert_eq!(strokes.len(), 1, "one accent frame: {strokes:?}");
+    let Shape::Rect(r) = strokes[0] else { unreachable!() };
+    assert!(rect.expand(2.0).contains_rect(r.rect), "{:?} vs {rect:?}", r.rect);
+}
