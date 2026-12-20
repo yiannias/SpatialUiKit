@@ -254,11 +254,14 @@ pub fn unlinked(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
     // Where the slash crosses the centre line.
     let t = (center.y - s0.y) / (s1.y - s0.y);
     let cross_x = s0.x + t * (s1.x - s0.x);
-    let gap = 1.6 * width;
+    let gap = 1.2 * width;
 
     painter.line_segment([a, Pos2::new(cross_x - gap, center.y)], stroke);
     painter.line_segment([Pos2::new(cross_x + gap, center.y), b], stroke);
     painter.line_segment([s0, s1], stroke);
+    // Round ends on the slash.
+    painter.circle_filled(s0, width / 2.0, color);
+    painter.circle_filled(s1, width / 2.0, color);
     link_node(painter, a, radius, color);
     link_node(painter, b, radius, color);
 }
@@ -422,7 +425,7 @@ mod ring_and_link_tests {
     }
 
     #[test]
-    fn unlinked_paints_two_dots_two_pieces_and_a_slash() {
+    fn unlinked_paints_two_dots_two_pieces_and_a_capped_slash() {
         let shapes = paint(unlinked, Pos2::new(50.0, 50.0), 8.0);
         let circles = shapes.iter().filter(|s| matches!(s, Shape::Circle(_))).count();
         let segs: Vec<_> = shapes
@@ -432,7 +435,7 @@ mod ring_and_link_tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(circles, 2);
+        assert_eq!(circles, 4, "two dots and two round slash ends");
         assert_eq!(segs.len(), 3, "two link pieces and one slash");
         // The link pieces lie on the centre line; the slash does not.
         let level = segs.iter().filter(|p| (p[0].y - 50.0).abs() < 1e-3 && (p[1].y - 50.0).abs() < 1e-3).count();
