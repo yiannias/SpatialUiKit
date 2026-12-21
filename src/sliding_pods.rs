@@ -50,6 +50,8 @@ pub struct Measures {
     pub bare: f64,
     /// Gaps to try, widest first. The last one is the tight gap used once pods compress.
     pub gaps: [f64; 3],
+    /// Gap between commands inside one pod. `None` uses the row's gap, as before.
+    pub button_gap: Option<f64>,
 }
 
 impl Measures {
@@ -60,6 +62,7 @@ impl Measures {
         cue: 10.0,
         bare: 28.0,
         gaps: [8.0, 5.0, 3.0],
+        button_gap: None,
     };
 
     /// Every width and gap multiplied by `by`.
@@ -70,7 +73,13 @@ impl Measures {
             cue: self.cue * by,
             bare: self.bare * by,
             gaps: self.gaps.map(|g| g * by),
+            button_gap: self.button_gap.map(|g| g * by),
         }
+    }
+
+    /// The gap between commands inside one pod, given the row's gap.
+    fn inner_gap(&self, row_gap: f64) -> f64 {
+        self.button_gap.unwrap_or(row_gap)
     }
 
     fn tight_gap(&self) -> f64 {
@@ -107,9 +116,10 @@ impl Row {
                 return Some((i, None, x - placed.x));
             };
             for (slot, &b) in placed.shown.iter().enumerate() {
-                let c = placed.x + slot_offset(pod, &placed.shown, slot, m.lead, self.gap);
+                let inner = m.inner_gap(self.gap);
+                let c = placed.x + slot_offset(pod, &placed.shown, slot, m.lead, inner);
                 let bw = pod.buttons.get(b).copied().unwrap_or(0.0);
-                if x >= c - self.gap / 2.0 && x < c + bw + self.gap / 2.0 {
+                if x >= c - inner / 2.0 && x < c + bw + inner / 2.0 {
                     return Some((i, Some(b), x - c));
                 }
             }
@@ -122,7 +132,7 @@ impl Row {
     pub fn command_x(&self, pods: &[Pod], m: &Measures, pod: usize, slot: usize) -> f64 {
         match (self.pods.get(pod), pods.get(pod)) {
             (Some(placed), Some(p)) => {
-                placed.x + slot_offset(p, &placed.shown, slot, m.lead, self.gap)
+                placed.x + slot_offset(p, &placed.shown, slot, m.lead, m.inner_gap(self.gap))
             }
             _ => 0.0,
         }
@@ -190,10 +200,11 @@ fn width_of(pod: &Pod, m: &Measures, shown: &[usize], gap: f64) -> f64 {
             .iter()
             .map(|&b| pod.buttons.get(b).copied().unwrap_or(0.0)),
     );
+    let inner = m.inner_gap(gap);
     let gaps = if shown.is_empty() {
         0.0
     } else {
-        gap * (shown.len() - 1) as f64
+        inner * (shown.len() - 1) as f64
     };
     let cue = if shown.len() < pod.buttons.len() {
         m.cue
@@ -497,7 +508,9 @@ fn open_core(
     let right = plan.side(pod + 1..n, &counts);
     let want = match anchor {
         Some((px, off, k)) => match shown_p.iter().position(|&b| b == k) {
-            Some(slot) => px - off - slot_offset(&pods[pod], &shown_p, slot, m.lead, gap),
+            Some(slot) => {
+                px - off - slot_offset(&pods[pod], &shown_p, slot, m.lead, m.inner_gap(gap))
+            }
             None => old_left,
         },
         None => old_left,
@@ -2670,6 +2683,7 @@ mod tests {
         cue: 10.0,
         bare: 28.0,
         gaps: [8.0, 8.0, 8.0],
+        button_gap: None,
     };
 
     const IDLE: [&str; 6] = ["FILE", "CREATE", "MODIFY", "ANNOTATE", "EDIT", "VIEW"];
@@ -3573,5 +3587,70 @@ mod tests {
         let f = motion.follow(0.0, &after, &M, &rows_after, Spring::PODS_REBALANCE, false);
         assert!(f.leaving.is_empty());
         assert!(f.pods.iter().all(|p| p.content == 1.0));
+    }
+}
+
+#[cfg(test)]
+mod button_gap_tests {
+    use super::*;
+
+    /// Three 40-point commands, one pod.
+    fn pod(id: &'static str) -> Pod {
+        Pod {
+            buttons: vec![40.0, 40.0, 40.0],
+            armed: None,
+            keep: usize::MAX,
+            fill: 1,
+            whole: false,
+            id,
+        }
+    }
+
+    /// Button gap 2 inside a pod, pod gap stays at the row's gap.
+    const BG: Measures = Measures {
+        button_gap: Some(2.0),
+        ..Measures::BASE
+    };
+
+    #[test]
+    fn a_pod_is_as_wide_as_its_commands_at_the_button_gap() {
+        // lead 24 + tail 8 + 120 + two gaps of 2.
+        assert_eq!(width_of(&pod("a"), &BG, &[0, 1, 2], 8.0), 156.0);
+        // With no button gap, the row's gap (8) is used inside the pod.
+        assert_eq!(width_of(&pod("a"), &Measures::BASE, &[0, 1, 2], 8.0), 168.0);
+    }
+
+    #[test]
+    fn commands_sit_at_the_button_gap_and_pods_at_the_row_gap() {
+        let pods = vec![pod("a"), pod("b")];
+        let shown = vec![vec![0, 1, 2], vec![0, 1, 2]];
+        let row = plan_row(&pods, &BG, &shown, 8.0, None);
+        assert_eq!(row.pods[0].width, 156.0);
+        assert_eq!(row.pods[1].x, 156.0 + 8.0, "pod-to-pod gap is unchanged");
+        assert_eq!(row.command_x(&pods, &BG, 0, 1), 24.0 + 40.0 + 2.0);
+        assert_eq!(row.command_x(&pods, &BG, 0, 2), 24.0 + 2.0 * 42.0);
+    }
+
+    #[test]
+    fn a_click_between_commands_uses_the_button_gap() {
+        let pods = vec![pod("a")];
+        let row = plan_row(&pods, &BG, &[vec![0, 1, 2]], 8.0, None);
+        // Command 0 is hit from 23 to 65 (half the button gap either side).
+        assert_eq!(row.under(&pods, &BG, 64.5), Some((0, Some(0), 40.5)));
+        // Command 1 starts at 66.
+        assert_eq!(row.under(&pods, &BG, 66.0), Some((0, Some(1), 0.0)));
+    }
+
+    #[test]
+    fn scaling_scales_the_button_gap() {
+        assert_eq!(BG.scaled(1.5).button_gap, Some(3.0));
+        assert_eq!(Measures::BASE.scaled(1.5).button_gap, None);
+    }
+
+    #[test]
+    fn no_button_gap_is_the_row_gap_as_before() {
+        let pods = vec![pod("a")];
+        let row = plan_row(&pods, &Measures::BASE, &[vec![0, 1, 2]], 8.0, None);
+        assert_eq!(row.command_x(&pods, &Measures::BASE, 0, 1), 24.0 + 40.0 + 8.0);
     }
 }

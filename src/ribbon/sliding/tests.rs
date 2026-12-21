@@ -1110,3 +1110,12 @@ fn a_late_press_holds_the_pod_and_never_reaches_a_control_under_the_pointer() {
     run.frame(make(), vec![release(arrow)]);
     assert!(clicks.get() > 0, "a later click reaches the control");
 }
+
+#[test]
+fn sliding_row_measures_take_the_host_button_gap_inside_pods_only() {
+    let plain = measures(8.0, None);
+    assert_eq!(plain.button_gap, None);
+    let tight = measures(8.0, Some(2.0));
+    assert_eq!(tight.button_gap, Some(2.0));
+    assert_eq!(tight.gaps, [8.0, 8.0, 8.0], "pod gaps stay at the item spacing");
+}

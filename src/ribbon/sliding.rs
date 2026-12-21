@@ -95,7 +95,7 @@ pub struct SlidingRibbonOutput<A> {
 
 /// The row's sizes at 100 percent: the name strip and tail as the main ribbon
 /// lays them out, every gap the row's item spacing.
-fn measures(spacing: f32) -> Measures {
+fn measures(spacing: f32, button_gap: Option<f32>) -> Measures {
     let gap = f64::from(spacing);
     Measures {
         lead: f64::from(LABEL_STRIP_W + GAP),
@@ -103,6 +103,7 @@ fn measures(spacing: f32) -> Measures {
         cue: 10.0,
         bare: 28.0,
         gaps: [gap; 3],
+        button_gap: button_gap.map(f64::from),
     }
 }
 
@@ -141,7 +142,7 @@ pub fn sliding_width_needed<A>(
     host: &impl RibbonHost,
 ) -> f32 {
     let model = model_of(ui, pods, host);
-    let needed = sliding_pods::narrowest_to_open(&model, &measures(ui.spacing().item_spacing.x));
+    let needed = sliding_pods::narrowest_to_open(&model, &measures(ui.spacing().item_spacing.x, host.button_gap()));
     needed as f32 + 2.0 * host.row_end_gap()
 }
 
@@ -329,7 +330,7 @@ pub fn ribbon_panel_sliding<A: Clone>(
     // An open kit dropdown freezes the pods too: it is not an egui popup.
     let frozen = options.frozen || crate::dropdown::dropdown_owns_escape(&ctx);
     let now = ui.input(|i| i.time);
-    let m = measures(ui.spacing().item_spacing.x);
+    let m = measures(ui.spacing().item_spacing.x, host.button_gap());
     let end_gap = host.row_end_gap();
     let button_h = host.button_size().y;
     let row_h = button_h + 2.0 * GAP;

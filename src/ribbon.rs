@@ -199,6 +199,14 @@ pub trait RibbonHost {
         GAP
     }
 
+    /// The gap between buttons inside one pod. Pod-to-pod gaps are not
+    /// affected. `None` (the default) uses the ui's `item_spacing.x`, as
+    /// always. A host that hides button labels returns `Some(2.0)` to pull
+    /// the buttons of a pod together.
+    fn button_gap(&self) -> Option<f32> {
+        None
+    }
+
     /// The icon's own sub-rect within a button's full `button_rect` --
     /// used to place the "hold for more" hover-hint triangle
     /// ([`button_with_flyout_joined`]) at its lower-right corner, above any
@@ -430,11 +438,12 @@ fn group_content_width_var<A>(
     host: &impl RibbonHost,
     spacing_x: f32,
 ) -> f32 {
+    let gap = host.button_gap().unwrap_or(spacing_x);
     buttons
         .iter()
         .map(|b| host.button_width(ui, b.key, b.label))
         .sum::<f32>()
-        + buttons.len().saturating_sub(1) as f32 * spacing_x
+        + buttons.len().saturating_sub(1) as f32 * gap
 }
 
 /// Draws one module's rounded-corner frame, with a filled label pill along
@@ -770,6 +779,8 @@ fn draw_button_row<A: Clone>(
     actions: &mut Vec<A>,
 ) {
     let last = group.buttons.len().saturating_sub(1);
+    let saved_spacing = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = host.button_gap().unwrap_or(saved_spacing);
     for (i, button) in group.buttons.iter().enumerate() {
         // First/last button in the pod gets a Flush join on its *outer*
         // side (left for the first, right for the last) -- an "L" end
@@ -780,6 +791,7 @@ fn draw_button_row<A: Clone>(
         let right = if i == last { Join::Flush } else { Join::Flare };
         actions.extend(button_with_flyout_joined(ui, host, button, left, right));
     }
+    ui.spacing_mut().item_spacing.x = saved_spacing;
 }
 
 /// Whether `key`'s button currently has a hold in progress or its flyout
@@ -3637,5 +3649,132 @@ mod pod_render_dump {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod button_gap_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// Buttons are 40 square and record the rectangle each one is drawn in.
+    struct RecHost {
+        gap: Option<f32>,
+        rects: RefCell<Vec<egui::Rect>>,
+    }
+
+    impl RibbonHost for RecHost {
+        fn button_gap(&self) -> Option<f32> {
+            self.gap
+        }
+
+        fn icon_button(
+            &self,
+            ui: &mut egui::Ui,
+            _key: &str,
+            _label: &str,
+            _selected: bool,
+            _enabled: bool,
+            _disabled_hint: &str,
+        ) -> egui::Response {
+            let (rect, resp) = ui.allocate_exact_size(self.button_size(), egui::Sense::click());
+            self.rects.borrow_mut().push(rect);
+            resp
+        }
+    }
+
+    fn button(key: &'static str) -> RibbonButton<i32> {
+        RibbonButton {
+            key,
+            label: "",
+            action: 0,
+            selected: false,
+            enabled: true,
+            disabled_hint: "",
+            flyout: None,
+        }
+    }
+
+    fn three_button_group() -> RibbonGroup<i32> {
+        RibbonGroup {
+            label: "Pod",
+            buttons: vec![button("a"), button("b"), button("c")],
+        }
+    }
+
+    fn run_frame(mut f: impl FnMut(&mut egui::Ui)) {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Area::new(egui::Id::unique("button_gap_test"))
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(ui.ctx(), |ui| f(ui));
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    fn drawn_rects(gap: Option<f32>) -> Vec<egui::Rect> {
+        let host = RecHost {
+            gap,
+            rects: RefCell::new(Vec::new()),
+        };
+        run_frame(|ui| {
+            ribbon_panel(ui, &[three_button_group()], &host);
+        });
+        host.rects.into_inner()
+    }
+
+    fn content_width(gap: Option<f32>) -> f32 {
+        let host = RecHost {
+            gap,
+            rects: RefCell::new(Vec::new()),
+        };
+        let width = Cell::new(0.0_f32);
+        run_frame(|ui| {
+            let spacing = ui.spacing().item_spacing.x;
+            width.set(group_content_width_var(
+                ui,
+                &three_button_group().buttons,
+                &host,
+                spacing,
+            ));
+        });
+        width.get()
+    }
+
+    #[test]
+    fn a_host_gap_puts_the_buttons_of_one_pod_that_far_apart() {
+        let rects = drawn_rects(Some(2.0));
+        assert_eq!(rects.len(), 3);
+        for pair in rects.windows(2) {
+            let gap = pair[1].left() - pair[0].right();
+            assert!((gap - 2.0).abs() < 0.01, "button gap was {gap}, wanted 2.0");
+        }
+    }
+
+    #[test]
+    fn a_pod_is_as_wide_as_its_buttons_at_the_host_gap() {
+        // Three 40-point buttons with two gaps of 2.
+        assert!((content_width(Some(2.0)) - 124.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn no_host_gap_keeps_the_item_spacing_exactly() {
+        let spacing = egui::Style::default().spacing.item_spacing.x;
+        let rects = drawn_rects(None);
+        for pair in rects.windows(2) {
+            let gap = pair[1].left() - pair[0].right();
+            assert!((gap - spacing).abs() < 0.01, "gap was {gap}, wanted {spacing}");
+        }
+        let expected = 120.0 + 2.0 * spacing;
+        assert!((content_width(None) - expected).abs() < 0.01);
     }
 }
