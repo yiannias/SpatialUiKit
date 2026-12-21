@@ -1119,3 +1119,33 @@ fn sliding_row_measures_take_the_host_button_gap_inside_pods_only() {
     assert_eq!(tight.button_gap, Some(2.0));
     assert_eq!(tight.gaps, [8.0, 8.0, 8.0], "pod gaps stay at the item spacing");
 }
+
+#[test]
+fn a_latched_pulldown_keeps_the_pods_where_they_are_after_the_pointer_leaves() {
+    let make = || {
+        vec![
+            pod_of("File", vec![with_flyout("fly"), button("g")]),
+            pod("Edit", &["e1"]),
+        ]
+    };
+    let mut run = Run::new(600.0);
+    run.idle(4.0, make);
+    // A fly-out button is drawn as "other" (see `with_flyout`); it is the first.
+    let c = icon_at(&run, "other");
+    run.frame(make(), vec![moved(c), press(c)]);
+    run.idle(0.5, make);
+    run.frame(make(), vec![release(c)]);
+    assert!(
+        crate::ribbon::flyout_latched(&run.ctx),
+        "released after a hold off an item: the pull-down latches"
+    );
+    let latched_rects = run.pod_rects();
+    run.frame(make(), vec![moved(Pos2::new(900.0, 390.0))]);
+    run.idle(1.0, make);
+    assert!(crate::ribbon::flyout_latched(&run.ctx), "still latched");
+    assert_eq!(
+        run.pod_rects(),
+        latched_rects,
+        "the pods must not slide shut while a pull-down is latched"
+    );
+}

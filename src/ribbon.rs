@@ -802,6 +802,12 @@ fn draw_button_row<A: Clone>(
 /// pops up over the flyout's own first item the moment the hold opens it --
 /// `docs/design/2026-09-24_ribbon-pods-spec.md`'s flyout-fixes item (a).
 pub fn is_holding(ctx: &egui::Context, key: &str) -> bool {
+    if ctx
+        .data(|d| d.get_temp::<bool>(drawing_flyout_items_id()))
+        .unwrap_or(false)
+    {
+        return false;
+    }
     let id_root = egui::Id::unique(("ribbon_flyout_button", key));
     let held_open = ctx
         .data(|d| d.get_temp::<bool>(id_root.with("held_open")))
@@ -921,22 +927,59 @@ pub fn button_with_flyout_joined<A: Clone>(
     let has_flyout = button.enabled && button.flyout.is_some();
     let primary_down = ctx.input(|i| i.pointer.primary_down());
     let primary_released = ctx.input(|i| i.pointer.primary_released());
+    let primary_pressed = ctx.input(|i| i.pointer.primary_pressed());
+    let pointer = ctx.input(|i| i.pointer.interact_pos());
+    let swallow_id = flyout_swallow_id(button.key);
+
+    // A latched pull-down (held, then released off an enabled item) stays open
+    // until Esc, a press outside its column (the opening button included), or
+    // a click on an enabled item. A latch that is not refreshed by drawing this
+    // button goes stale in `latched_key`, so it never reopens by itself.
+    let mut latched = has_flyout && latched_key(&ctx) == Some(button.key);
+    let esc_closes = latched
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if esc_closes {
+        set_latch(&ctx, None);
+        crate::dropdown::mark_open(&ctx);
+        latched = false;
+    }
+    let column_rect = ctx.data(|d| d.get_temp::<egui::Rect>(flyout_column_rect_id(button.key)));
+    let outside_column = !column_rect.is_some_and(|r| pointer.is_some_and(|p| r.contains(p)));
+    let press_closes = latched && primary_pressed && outside_column;
+    if press_closes {
+        set_latch(&ctx, None);
+        ctx.data_mut(|d| d.insert_temp(swallow_id, true));
+        latched = false;
+    }
+    if latched {
+        set_latch(&ctx, Some(button.key));
+    }
+    let swallowing = press_closes
+        || ctx
+            .data(|d| d.get_temp::<bool>(swallow_id))
+            .unwrap_or(false);
 
     // Hold tracking (pure -- see `update_hold_state`): `press_start` is set
     // the frame the pointer goes down directly on the button; `held_open`
     // latches true once the hold crosses the threshold and stays true (even
     // after the pointer drags off the button onto the flyout column below)
     // until release, since the primary button staying down is what "still
-    // holding" means here, not staying over this one widget.
-    let (press_start, held_open) = update_hold_state(
-        ctx.data(|d| d.get_temp::<f64>(press_start_id)),
-        ctx.data(|d| d.get_temp::<bool>(held_open_id))
-            .unwrap_or(false),
-        has_flyout,
-        now,
-        primary_down,
-        resp.is_pointer_button_down_on(),
-    );
+    // holding" means here, not staying over this one widget. A press that
+    // closed a latch, or an Esc, starts no hold.
+    let (press_start, held_hold) = if swallowing || latched || esc_closes {
+        (None, false)
+    } else {
+        update_hold_state(
+            ctx.data(|d| d.get_temp::<f64>(press_start_id)),
+            ctx.data(|d| d.get_temp::<bool>(held_open_id))
+                .unwrap_or(false),
+            has_flyout,
+            now,
+            primary_down,
+            resp.is_pointer_button_down_on(),
+        )
+    };
+    let open = held_hold || latched;
 
     // Spring physics (2026-09-24, Chris: "gently bouncy, Apple spring"
     // feel) rather than the fixed-duration `MotionSpec` tween:
@@ -952,7 +995,7 @@ pub fn button_with_flyout_joined<A: Clone>(
     let presence = crate::motion::spring_presence_family(
         &ctx,
         presence_id,
-        held_open,
+        open,
         crate::motion::MotionFamily::Flyout,
         crate::motion::Spring::FLYOUT_OPEN,
         crate::motion::Spring::SMOOTH,
@@ -969,34 +1012,58 @@ pub fn button_with_flyout_joined<A: Clone>(
 
     if has_flyout {
         if primary_released {
-            let outcome = resolve_release(held_open, resp.clicked(), hovered_item, |i| {
-                button.flyout.as_ref().is_some_and(|f| f.items[i].enabled)
-            });
-            match outcome {
-                ReleaseOutcome::MainAction => {
-                    actions.push(button.action.clone());
+            if swallowing {
+                // The press that closed the pull-down: its release fires nothing.
+                ctx.data_mut(|d| d.remove::<bool>(swallow_id));
+            } else if latched {
+                // Latched: only a release over an enabled item picks it.
+                if let (Some(i), Some(flyout)) = (hovered_item, &button.flyout) {
+                    actions.extend(flyout.items[i].actions.iter().cloned());
                     ctx.data_mut(|d| d.insert_temp(flash_id, now));
+                    set_latch(&ctx, None);
                 }
-                ReleaseOutcome::Pick(i) => {
-                    if let Some(flyout) = &button.flyout {
-                        actions.extend(flyout.items[i].actions.iter().cloned());
+            } else {
+                let outcome = resolve_release(held_hold, resp.clicked(), hovered_item, |i| {
+                    button.flyout.as_ref().is_some_and(|f| f.items[i].enabled)
+                });
+                match outcome {
+                    ReleaseOutcome::MainAction => {
+                        actions.push(button.action.clone());
                         ctx.data_mut(|d| d.insert_temp(flash_id, now));
                     }
+                    ReleaseOutcome::Pick(i) => {
+                        if let Some(flyout) = &button.flyout {
+                            actions.extend(flyout.items[i].actions.iter().cloned());
+                            ctx.data_mut(|d| d.insert_temp(flash_id, now));
+                        }
+                    }
+                    // Released after a hold anywhere but an enabled item (the
+                    // opening button, a disabled item, empty space): the
+                    // pull-down latches open. A short press that never held
+                    // does nothing here.
+                    ReleaseOutcome::Cancel => {
+                        if held_hold {
+                            set_latch(&ctx, Some(button.key));
+                        }
+                    }
                 }
-                // Released elsewhere, or over a disabled item: cancel, no
-                // action -- matches the spec's "release elsewhere cancels".
-                ReleaseOutcome::Cancel => {}
             }
+            let stays_latched = latched_key(&ctx) == Some(button.key);
             ctx.data_mut(|d| {
                 d.remove::<f64>(press_start_id);
-                d.insert_temp(held_open_id, false);
+                d.insert_temp(held_open_id, stays_latched);
             });
         } else {
             ctx.data_mut(|d| {
-                if let Some(s) = press_start {
-                    d.insert_temp(press_start_id, s);
+                match press_start {
+                    Some(s) => {
+                        d.insert_temp(press_start_id, s);
+                    }
+                    None => {
+                        d.remove::<f64>(press_start_id);
+                    }
                 }
-                d.insert_temp(held_open_id, held_open);
+                d.insert_temp(held_open_id, open);
             });
         }
     } else if resp.clicked() {
@@ -1646,6 +1713,7 @@ fn draw_flyout_column<A>(
 
     let mut picked = None;
     let primary_released = ctx.input(|i| i.pointer.primary_released());
+    ctx.data_mut(|d| d.insert_temp(flyout_column_rect_id(key), full_rect));
 
     // Read back the exact radius `module_frame_at` painted this pod with --
     // see `current_pod_radius_id`'s doc comment. Falls back to the locally
@@ -1711,6 +1779,7 @@ fn draw_flyout_column<A>(
             // only; the column's items are not flyout buttons, so clear the
             // flag while they draw. `draw_button` restores it after this.
             host.set_has_flyout(false);
+            ctx.data_mut(|d| d.insert_temp(drawing_flyout_items_id(), true));
             for (i, item) in flyout.items.iter().enumerate() {
                 let resp = host.icon_button(
                     &mut child,
@@ -1720,10 +1789,11 @@ fn draw_flyout_column<A>(
                     item.enabled,
                     item.disabled_hint,
                 );
-                if presence.interactive && primary_released && resp.hovered() {
+                if presence.interactive && primary_released && item.enabled && resp.hovered() {
                     picked = Some(i);
                 }
             }
+            ctx.data_mut(|d| d.insert_temp(drawing_flyout_items_id(), false));
             host.set_has_flyout(true);
         });
 
@@ -3943,5 +4013,386 @@ mod button_gap_tests {
             }
             assert!(checked > 0, "reveal {reveal}: no outline was painted");
         }
+    }
+}
+
+/// The one pull-down latched open by a hold: the opening button's key, and the
+/// pass it was last drawn in. A latch whose button stops drawing goes stale
+/// and is dropped (see [`latched_key`]), so it never reopens by itself.
+#[derive(Clone, Copy, Debug)]
+struct FlyoutLatch {
+    key: &'static str,
+    drawn_pass: u64,
+}
+
+fn flyout_latch_id() -> egui::Id {
+    egui::Id::unique("spatial_ui_kit::ribbon::flyout_latch")
+}
+
+/// True while [`draw_flyout_column`] draws its items, so [`is_holding`] reads
+/// false for every item even one whose key equals the opening button's.
+fn drawing_flyout_items_id() -> egui::Id {
+    egui::Id::unique("spatial_ui_kit::ribbon::drawing_flyout_items")
+}
+
+/// The column's last drawn rect for `key`, for the press-outside test.
+fn flyout_column_rect_id(key: &str) -> egui::Id {
+    egui::Id::unique(("spatial_ui_kit::ribbon::flyout_column_rect", key))
+}
+
+/// Set when a press closed `key`'s pull-down: the press's own release fires
+/// nothing and a hold cannot start until that release.
+fn flyout_swallow_id(key: &str) -> egui::Id {
+    egui::Id::unique(("spatial_ui_kit::ribbon::flyout_swallow", key))
+}
+
+/// The key of the latched pull-down, if its button was drawn in the previous
+/// pass or this one.
+fn latched_key(ctx: &egui::Context) -> Option<&'static str> {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<FlyoutLatch>(flyout_latch_id()))
+        .filter(|latch| latch.drawn_pass + 1 >= now)
+        .map(|latch| latch.key)
+}
+
+/// Latches `key`'s pull-down open (replacing any other), or clears the latch.
+fn set_latch(ctx: &egui::Context, key: Option<&'static str>) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| match key {
+        Some(key) => {
+            d.insert_temp(flyout_latch_id(), FlyoutLatch { key, drawn_pass: pass });
+        }
+        None => {
+            d.remove::<FlyoutLatch>(flyout_latch_id());
+        }
+    });
+}
+
+/// Whether a click-and-hold pull-down is latched open: it was held, then
+/// released somewhere other than an enabled item, and stays open until a
+/// press outside it, Esc, or a click on an enabled item.
+pub fn flyout_latched(ctx: &egui::Context) -> bool {
+    latched_key(ctx).is_some()
+}
+
+#[cfg(test)]
+mod latched_flyout_tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
+
+    /// Records every icon drawn (key and rect), and whether `is_holding` read true
+    /// for the opening button at the moment that icon was drawn.
+    #[derive(Default)]
+    struct RecHost {
+        rects: std::cell::RefCell<Vec<(String, Rect)>>,
+        holding_while_drawn: std::cell::RefCell<Vec<(String, bool)>>,
+    }
+
+    impl RibbonHost for RecHost {
+        fn icon_button(
+            &self,
+            ui: &mut egui::Ui,
+            key: &str,
+            _label: &str,
+            _selected: bool,
+            _enabled: bool,
+            _disabled_hint: &str,
+        ) -> egui::Response {
+            let (rect, resp) = ui.allocate_exact_size(self.button_size(), egui::Sense::click());
+            self.rects.borrow_mut().push((key.to_string(), rect));
+            let holding = is_holding(ui.ctx(), "test_btn");
+            self.holding_while_drawn
+                .borrow_mut()
+                .push((key.to_string(), holding));
+            resp
+        }
+    }
+
+    fn pulldown() -> RibbonFlyout<i32> {
+        RibbonFlyout {
+            kind: FlyoutKind::Alternatives,
+            items: vec![
+                FlyoutItem {
+                    key: "item_a",
+                    label: "Item A",
+                    actions: vec![10],
+                    enabled: true,
+                    disabled_hint: "",
+                },
+                FlyoutItem {
+                    key: "item_b",
+                    label: "Item B",
+                    actions: vec![20],
+                    enabled: false,
+                    disabled_hint: "Not available yet",
+                },
+            ],
+        }
+    }
+
+    fn opening_button() -> RibbonButton<i32> {
+        RibbonButton {
+            key: "test_btn",
+            label: "Test",
+            action: 1,
+            selected: false,
+            enabled: true,
+            disabled_hint: "",
+            flyout: Some(pulldown()),
+        }
+    }
+
+    /// One frame at time `t`. Returns the actions fired this frame, and whether
+    /// Escape was still pressed after the button drew (i.e. not consumed).
+    fn frame(ctx: &egui::Context, host: &RecHost, t: f64, events: Vec<Event>) -> (Vec<i32>, bool) {
+        host.rects.borrow_mut().clear();
+        let fired = std::cell::RefCell::new(Vec::new());
+        let esc_left = std::cell::Cell::new(false);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(t),
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Area::new(egui::Id::unique("latched_flyout_test_area"))
+                    .fixed_pos(Pos2::ZERO)
+                    .show(ui.ctx(), |ui| {
+                        let acts = button_with_flyout_joined(
+                            ui,
+                            host,
+                            &opening_button(),
+                            Join::Flare,
+                            Join::Flare,
+                        );
+                        fired.borrow_mut().extend(acts);
+                        esc_left.set(ui.input(|i| i.key_pressed(Key::Escape)));
+                    });
+            },
+        );
+        out.textures_delta.clear();
+        (fired.into_inner(), esc_left.get())
+    }
+
+    fn centre(host: &RecHost, key: &str) -> Pos2 {
+        host.rects
+            .borrow()
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, r)| r.center())
+            .expect("the key was drawn")
+    }
+
+    fn click_event(at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn escape_event() -> Event {
+        Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// Warm up, then hold the opening button past the threshold and release it on
+    /// `release_at` (the button itself by default). Returns the actions fired.
+    fn hold_and_release(
+        ctx: &egui::Context,
+        host: &RecHost,
+        t0: f64,
+        release_at: Pos2,
+    ) -> Vec<i32> {
+        let mut fired = Vec::new();
+        let c = centre(host, "test_btn");
+        frame(ctx, host, t0, vec![]);
+        let press_t = t0 + 0.1;
+        fired.extend(frame(ctx, host, press_t, vec![Event::PointerMoved(c), click_event(c, true)]).0);
+        fired.extend(frame(ctx, host, press_t + 0.1, vec![]).0);
+        fired.extend(frame(ctx, host, press_t + 0.6, vec![]).0);
+        fired.extend(frame(ctx, host, press_t + 0.7, vec![Event::PointerMoved(release_at), click_event(release_at, false)]).0);
+        fired
+    }
+
+    /// A press-and-release on `at`, as two frames (press, then release).
+    fn click_at(ctx: &egui::Context, host: &RecHost, t: f64, at: Pos2) -> Vec<i32> {
+        let mut fired = Vec::new();
+        fired.extend(frame(ctx, host, t, vec![Event::PointerMoved(at), click_event(at, true)]).0);
+        fired.extend(frame(ctx, host, t + 0.05, vec![Event::PointerMoved(at), click_event(at, false)]).0);
+        fired
+    }
+
+    fn open_by_hold(ctx: &egui::Context, host: &RecHost) -> Vec<i32> {
+        crate::motion::set_reduce_motion(ctx, true);
+        let c = {
+            frame(ctx, host, 0.0, vec![]);
+            frame(ctx, host, 0.01, vec![]);
+            centre(host, "test_btn")
+        };
+        let fired = hold_and_release(ctx, host, 0.1, c);
+        assert!(fired.is_empty(), "a hold must not fire anything: {fired:?}");
+        fired
+    }
+
+    #[test]
+    fn hold_then_release_keeps_the_pulldown_open() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        open_by_hold(&ctx, &host);
+        assert!(flyout_latched(&ctx), "released on the button: stays latched");
+        assert!(is_holding(&ctx, "test_btn"), "the opening button still reads as holding");
+        frame(&ctx, &host, 2.0, vec![]);
+        assert!(flyout_latched(&ctx), "still latched after an idle frame");
+    }
+
+    #[test]
+    fn release_over_a_disabled_item_also_keeps_it_open() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        crate::motion::set_reduce_motion(&ctx, true);
+        frame(&ctx, &host, 0.0, vec![]);
+        frame(&ctx, &host, 0.01, vec![]);
+        let c = centre(&host, "test_btn");
+        frame(&ctx, &host, 0.1, vec![Event::PointerMoved(c), click_event(c, true)]);
+        frame(&ctx, &host, 0.2, vec![]);
+        frame(&ctx, &host, 0.6, vec![]);
+        let item_b = centre(&host, "item_b");
+        let fired = frame(&ctx, &host, 0.7, vec![Event::PointerMoved(item_b), click_event(item_b, false)]).0;
+        assert!(fired.is_empty(), "{fired:?}");
+        assert!(flyout_latched(&ctx), "release over a disabled item stays open");
+    }
+
+    #[test]
+    fn clicking_an_enabled_item_runs_its_actions_once_and_closes() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        open_by_hold(&ctx, &host);
+        let item_a = centre(&host, "item_a");
+        let fired = click_at(&ctx, &host, 3.0, item_a);
+        assert_eq!(fired, vec![10], "item A's actions, exactly once");
+        assert!(!flyout_latched(&ctx), "picking an item closes it");
+        frame(&ctx, &host, 3.5, vec![]);
+        assert!(!is_holding(&ctx, "test_btn"));
+    }
+
+    #[test]
+    fn clicking_a_disabled_item_does_nothing_and_stays_open() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        open_by_hold(&ctx, &host);
+        let item_b = centre(&host, "item_b");
+        let fired = click_at(&ctx, &host, 3.0, item_b);
+        assert!(fired.is_empty(), "{fired:?}");
+        assert!(flyout_latched(&ctx), "a disabled item leaves it open");
+    }
+
+    #[test]
+    fn a_press_outside_the_column_closes_it_and_runs_nothing() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        open_by_hold(&ctx, &host);
+        let far = Pos2::new(350.0, 380.0);
+        let fired = click_at(&ctx, &host, 3.0, far);
+        assert!(fired.is_empty(), "{fired:?}");
+        assert!(!flyout_latched(&ctx), "a press outside closes it");
+    }
+
+    #[test]
+    fn pressing_the_opening_button_again_closes_without_its_main_action() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        open_by_hold(&ctx, &host);
+        let c = centre(&host, "test_btn");
+        let fired = click_at(&ctx, &host, 3.0, c);
+        assert!(fired.is_empty(), "the main action must not fire: {fired:?}");
+        assert!(!flyout_latched(&ctx), "closed");
+        // Still held past the threshold after the close: it must not reopen.
+        frame(&ctx, &host, 3.5, vec![Event::PointerMoved(c), click_event(c, true)]);
+        frame(&ctx, &host, 4.0, vec![]);
+        frame(&ctx, &host, 4.5, vec![]);
+        assert!(!flyout_latched(&ctx), "a press that closed it never reopens it");
+    }
+
+    #[test]
+    fn a_short_click_still_runs_the_main_action() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        crate::motion::set_reduce_motion(&ctx, true);
+        frame(&ctx, &host, 0.0, vec![]);
+        frame(&ctx, &host, 0.01, vec![]);
+        let c = centre(&host, "test_btn");
+        let fired = {
+            let mut f = Vec::new();
+            f.extend(frame(&ctx, &host, 1.0, vec![Event::PointerMoved(c), click_event(c, true)]).0);
+            f.extend(frame(&ctx, &host, 1.05, vec![click_event(c, false)]).0);
+            f
+        };
+        assert_eq!(fired, vec![1], "a short click fires the button's own action once");
+        assert!(!flyout_latched(&ctx));
+    }
+
+    #[test]
+    fn escape_closes_the_latched_pulldown_and_is_consumed() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        open_by_hold(&ctx, &host);
+        let (fired, esc_left) = frame(&ctx, &host, 3.0, vec![escape_event()]);
+        assert!(fired.is_empty(), "{fired:?}");
+        assert!(!esc_left, "Esc must be consumed, not left for the host's cancel");
+        assert!(!flyout_latched(&ctx), "Esc closes it");
+        assert!(
+            crate::dropdown::dropdown_owns_escape(&ctx),
+            "on the frame Esc closed it, the dropdown still owns Esc"
+        );
+        frame(&ctx, &host, 3.5, vec![]);
+        frame(&ctx, &host, 3.6, vec![]);
+        assert!(
+            !crate::dropdown::dropdown_owns_escape(&ctx),
+            "no longer owns Esc a couple of frames later"
+        );
+    }
+
+    #[test]
+    fn dropdown_owns_escape_while_latched() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        open_by_hold(&ctx, &host);
+        frame(&ctx, &host, 2.0, vec![]);
+        assert!(crate::dropdown::dropdown_owns_escape(&ctx));
+    }
+
+    #[test]
+    fn items_read_as_not_holding_even_under_the_openers_key() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        open_by_hold(&ctx, &host);
+        host.holding_while_drawn.borrow_mut().clear();
+        frame(&ctx, &host, 2.0, vec![]);
+        let seen = host.holding_while_drawn.borrow().clone();
+        let items: Vec<_> = seen.iter().filter(|(k, _)| k.starts_with("item_")).collect();
+        assert_eq!(items.len(), 2, "both items drawn: {seen:?}");
+        assert!(items.iter().all(|(_, h)| !h), "items must not read as holding: {seen:?}");
+        assert!(is_holding(&ctx, "test_btn"), "the opener reads as holding while latched");
+    }
+
+    #[test]
+    fn a_latched_pulldown_whose_button_stops_drawing_is_dropped() {
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        open_by_hold(&ctx, &host);
+        // Frames where nothing draws the button at all.
+        for i in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            let _ = i;
+        }
+        assert!(!flyout_latched(&ctx), "a stale latch must not survive");
     }
 }

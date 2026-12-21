@@ -328,7 +328,10 @@ pub fn ribbon_panel_sliding<A: Clone>(
 ) -> SlidingRibbonOutput<A> {
     let ctx = ui.ctx().clone();
     // An open kit dropdown freezes the pods too: it is not an egui popup.
-    let frozen = options.frozen || crate::dropdown::dropdown_owns_escape(&ctx);
+    // An open kit dropdown, or a latched click-and-hold pull-down, freezes the pods too.
+    let frozen = options.frozen
+        || crate::dropdown::dropdown_owns_escape(&ctx)
+        || crate::ribbon::flyout_latched(&ctx);
     let now = ui.input(|i| i.time);
     let m = measures(ui.spacing().item_spacing.x, host.button_gap());
     let end_gap = host.row_end_gap();

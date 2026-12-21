@@ -425,6 +425,9 @@ pub fn choose_direction(
 /// must skip their action while this is true: the dropdown closes itself on
 /// that Escape. A stale stamp expires after one frame.
 pub fn dropdown_owns_escape(ctx: &egui::Context) -> bool {
+    if crate::ribbon::flyout_latched(ctx) {
+        return true;
+    }
     let now = ctx.cumulative_frame_nr();
     ctx.memory(|m| m.data.get_temp::<u64>(open_stamp_id(ctx)))
         .is_some_and(|stamp| stamp.saturating_add(1) >= now)

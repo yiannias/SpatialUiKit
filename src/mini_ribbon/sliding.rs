@@ -171,6 +171,8 @@ fn show_sliding_inner<A: Clone>(
     options: &SlidingOptions<'_>,
 ) -> MiniRibbonOutput<A> {
     let ctx = ui.ctx().clone();
+    // A latched click-and-hold pull-down freezes the pods too, as an open dropdown does.
+    let frozen = options.frozen || crate::ribbon::flyout_latched(&ctx);
     let now = ui.input(|i| i.time);
     let s = crate::theme::current_text_scale(ui);
     let style = scaled_style(style, s);
@@ -296,7 +298,7 @@ fn show_sliding_inner<A: Clone>(
         close_req = true;
         st.kb_opened = false;
     }
-    if by_key && !options.frozen {
+    if by_key && !frozen {
         if let Some(p) = focused {
             st.ring = true;
             if rest_hides[p] {
@@ -307,7 +309,7 @@ fn show_sliding_inner<A: Clone>(
     }
     // Esc closes the held pod and gives up a name strip's focus; the host's own Esc
     // still works when neither holds.
-    if !options.frozen && (focused.is_some() || held) && take_key(ui, Key::Escape) {
+    if !frozen && (focused.is_some() || held) && take_key(ui, Key::Escape) {
         close_req = true;
         st.kb_opened = false;
         st.cursor = None;
@@ -319,13 +321,13 @@ fn show_sliding_inner<A: Clone>(
     let input = Input {
         now,
         pointer,
-        button_down: primary_down || options.frozen,
+        button_down: primary_down || frozen,
         moving: st.moving,
-        open: if options.frozen { None } else { open_req },
-        close: !options.frozen && (close_req || (outside_press && held)),
+        open: if frozen { None } else { open_req },
+        close: !frozen && (close_req || (outside_press && held)),
         quiet: options.quiet,
         clicked: next.clicked,
-        pressed: pressed && over && !options.frozen,
+        pressed: pressed && over && !frozen,
     };
     let row: Row = st.slide.step(&pods, &m, room, &input).clone();
     if pressed {
@@ -441,7 +443,7 @@ fn show_sliding_inner<A: Clone>(
         }
         // Keys for the focused pod: the cursor moves among its shown, enabled commands,
         // and Enter or Space runs the one under it.
-        let focus_here = focused == Some(i) && !options.frozen;
+        let focus_here = focused == Some(i) && !frozen;
         if focus_here {
             let shown: Vec<usize> = row.pods[i]
                 .shown
@@ -592,7 +594,7 @@ fn show_sliding_inner<A: Clone>(
                 egui::StrokeKind::Inside,
             );
         }
-        if clicked && !options.frozen && !ignore_press {
+        if clicked && !frozen && !ignore_press {
             if held && open == Some(i) {
                 found.close = true;
             } else if hides || open == Some(i) {
