@@ -405,3 +405,238 @@ fn row_framed_accent_paints_one_selection_stroke_round_the_row() {
     let Shape::Rect(r) = strokes[0] else { unreachable!() };
     assert!(rect.expand(2.0).contains_rect(r.rect), "{:?} vs {rect:?}", r.rect);
 }
+
+// ---- Column resize handle (`Columns::resize_handle`) ----
+
+use egui::{pos2, vec2, CursorIcon, Event, PointerButton};
+
+/// The column the resize tests drag: column 1, the 14-unit "Name" column.
+const RESIZED: usize = 1;
+
+/// A header drawn the way an app draws one, with the handle after it. Column
+/// 1's width is fed back from each result, as the app saves and reuses it.
+struct Table {
+    ctx: egui::Context,
+    time: f64,
+    units: f32,
+    column: usize,
+    /// The header row's rectangle, from the last frame.
+    header: Rect,
+    /// The x of the gap centre after the column, from the last frame.
+    edge: f32,
+    /// One body-text height, from the last frame.
+    unit: f32,
+    /// The theme's hovered line colour, from the last frame.
+    line: egui::Color32,
+    cursor: CursorIcon,
+    shapes: Vec<Shape>,
+}
+
+impl Table {
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        Self {
+            ctx,
+            time: 0.0,
+            units: 14.0,
+            column: RESIZED,
+            header: Rect::NOTHING,
+            edge: f32::NAN,
+            unit: f32::NAN,
+            line: egui::Color32::TRANSPARENT,
+            cursor: CursorIcon::Default,
+            shapes: Vec::new(),
+        }
+    }
+
+    /// One frame with `events`; `min` is the least width in points.
+    fn frame(&mut self, events: Vec<Event>, min: f32) -> Option<ColumnResize> {
+        self.time += 0.016;
+        let (units, column) = (self.units, self.column);
+        let mut result = None;
+        let (mut header, mut edge, mut unit, mut line) = (
+            Rect::NOTHING,
+            f32::NAN,
+            f32::NAN,
+            egui::Color32::TRANSPARENT,
+        );
+        let out = self.ctx.run_ui(
+            RawInput {
+                time: Some(self.time),
+                events,
+                ..screen()
+            },
+            |ui| {
+                let cols = Columns::new(&[
+                    Column::Units(1.5),
+                    Column::Units(units),
+                    Column::Units(9.0),
+                    Column::Fill,
+                ]);
+                header = cols
+                    .row(ui, |row| {
+                        for t in ["", "Name", "Source", "Use"] {
+                            row.cell(|ui| ui.label(t));
+                        }
+                    })
+                    .rect;
+                unit = ui.text_style_height(&egui::TextStyle::Body);
+                line = ui.visuals().widgets.hovered.fg_stroke.color;
+                let w = cols.widths(ui);
+                if let Some(&w_col) = w.get(column) {
+                    let gap = GAP_UNITS * unit;
+                    let before: f32 = w[..column].iter().sum::<f32>() + gap * column as f32;
+                    edge = header.left() + before + w_col + gap / 2.0;
+                }
+                result = cols.resize_handle(ui, "table", header, column, min);
+            },
+        );
+        self.cursor = out.platform_output.cursor_icon;
+        self.shapes = flatten(out.shapes.iter().map(|c| c.shape.clone()));
+        out.drop_without_applying_deltas();
+        self.header = header;
+        self.edge = edge;
+        self.unit = unit;
+        self.line = line;
+        if let Some(r) = result {
+            self.units = r.units;
+        }
+        result
+    }
+
+    /// Two frames with the pointer at `at`, so hover settles.
+    fn hover(&mut self, at: Pos2) {
+        self.frame(vec![Event::PointerMoved(at)], 20.0);
+        self.frame(vec![Event::PointerMoved(at)], 20.0);
+    }
+
+    /// Press at `from`, move to `to` in four steps, release, then one idle
+    /// frame. Returns every frame's result in order.
+    fn drag(&mut self, from: Pos2, to: Pos2, min: f32) -> Vec<Option<ColumnResize>> {
+        self.hover(from);
+        let mut seen = vec![self.frame(vec![press(from, true)], min)];
+        for i in 1..=4 {
+            let p = from + (to - from) * (i as f32 / 4.0);
+            seen.push(self.frame(vec![Event::PointerMoved(p)], min));
+        }
+        seen.push(self.frame(vec![press(to, false)], min));
+        seen.push(self.frame(Vec::new(), min));
+        seen
+    }
+}
+
+fn press(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn the_handle_is_six_points_wide_in_the_gap_after_its_column() {
+    let mut t = Table::new();
+    t.frame(Vec::new(), 20.0);
+    let edge = t.edge;
+    let y = t.header.center().y;
+    for (dx, want) in [(0.0, true), (2.9, true), (-2.9, true), (3.5, false), (-3.5, false)] {
+        t.hover(pos2(edge + dx, y));
+        assert_eq!(
+            t.cursor == CursorIcon::ResizeHorizontal,
+            want,
+            "pointer {dx} points from the gap centre"
+        );
+    }
+}
+
+#[test]
+fn a_drag_adds_the_pointer_travel_to_the_press_width_without_compounding() {
+    let mut t = Table::new();
+    t.frame(Vec::new(), 20.0);
+    let start = 14.0 * t.unit;
+    let from = pos2(t.edge, t.header.center().y);
+    // The pointer travels 40 points, then holds there for several frames
+    // while the app feeds each width back. Every held frame must stay at
+    // start + 40, not grow by 40 again.
+    t.hover(from);
+    t.frame(vec![press(from, true)], 20.0);
+    t.frame(vec![Event::PointerMoved(from + vec2(40.0, 0.0))], 20.0);
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(t.frame(vec![Event::PointerMoved(from + vec2(40.0, 0.0))], 20.0));
+    }
+    let during: Vec<ColumnResize> = held.into_iter().flatten().collect();
+    assert_eq!(during.len(), 4, "a result on each held drag frame");
+    for r in during {
+        assert!(
+            (r.points - (start + 40.0)).abs() < 0.01,
+            "{r:?} vs start {start} + 40"
+        );
+        assert!((r.units - r.points / t.unit).abs() < 1e-3, "{r:?}");
+        assert_eq!(r.column, RESIZED);
+        assert!(!r.done);
+    }
+    t.frame(vec![press(from + vec2(40.0, 0.0), false)], 20.0);
+}
+
+#[test]
+fn a_drag_narrower_than_the_minimum_stops_at_the_minimum() {
+    let mut t = Table::new();
+    t.frame(Vec::new(), 20.0);
+    let from = pos2(t.edge, t.header.center().y);
+    let seen = t.drag(from, from - vec2(500.0, 0.0), 30.0);
+    let got: Vec<f32> = seen.iter().flatten().map(|r| r.points).collect();
+    assert!(!got.is_empty(), "{seen:?}");
+    assert!(got.iter().all(|p| *p >= 30.0 - 0.01), "never below the minimum: {got:?}");
+    assert!(
+        (got.last().unwrap() - 30.0).abs() < 0.01,
+        "the release stops at the minimum: {got:?}"
+    );
+}
+
+#[test]
+fn done_is_true_on_the_release_frame_and_only_there() {
+    let mut t = Table::new();
+    t.frame(Vec::new(), 20.0);
+    let from = pos2(t.edge, t.header.center().y);
+    let seen = t.drag(from, from + vec2(40.0, 0.0), 20.0);
+    let dones: Vec<usize> = seen
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r, Some(r) if r.done))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(dones.len(), 1, "exactly one done frame: {seen:?}");
+    let release = dones[0];
+    assert!(seen[..release].iter().flatten().all(|r| !r.done), "{seen:?}");
+    assert!(seen[release + 1..].iter().all(Option::is_none), "{seen:?}");
+}
+
+#[test]
+fn nothing_is_painted_or_returned_unless_the_handle_is_hovered_or_dragged() {
+    let mut t = Table::new();
+    t.frame(Vec::new(), 20.0);
+    let far = pos2(850.0, 500.0);
+    t.hover(far);
+    let line_drawn = |t: &Table| {
+        t.shapes
+            .iter()
+            .any(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == t.line))
+    };
+    assert!(!line_drawn(&t), "no line away from the handle");
+    assert_eq!(t.frame(vec![Event::PointerMoved(far)], 20.0), None);
+    let at = pos2(t.edge, t.header.center().y);
+    t.hover(at);
+    assert!(line_drawn(&t), "a line while the handle is hovered");
+}
+
+#[test]
+fn an_out_of_range_column_returns_none() {
+    let mut t = Table::new();
+    t.column = 9;
+    assert_eq!(t.frame(Vec::new(), 20.0), None);
+    let seen = t.drag(pos2(100.0, 20.0), pos2(140.0, 20.0), 20.0);
+    assert!(seen.iter().all(Option::is_none), "{seen:?}");
+}

@@ -24,8 +24,8 @@
 use crate::outline::{paint_outline, OutlineStyle};
 use egui::layers::ShapeIdx;
 use egui::{
-    Align, CornerRadius, Layout, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextWrapMode,
-    Ui, UiBuilder, Vec2,
+    Align, CornerRadius, CursorIcon, Layout, Rect, Response, Sense, Shape, Stroke, StrokeKind,
+    TextWrapMode, Ui, UiBuilder, Vec2,
 };
 use std::hash::Hash;
 use std::ops::Range;
@@ -226,6 +226,121 @@ impl Columns {
             paint_frame(ui, slot, frame, rect);
         }
         ui.allocate_rect(rect, Sense::hover())
+    }
+}
+
+/// A column's drag-to-resize result, from [`Columns::resize_handle`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColumnResize {
+    /// The column's index, in the order given to [`Columns::new`].
+    pub column: usize,
+    /// The column's new width in points.
+    pub points: f32,
+    /// The same width in body-text heights (the `Column::Units` value).
+    pub units: f32,
+    /// True on the release frame only: the app saves the width then.
+    pub done: bool,
+}
+
+/// The width of a resize handle's hit zone, in points (centred on the gap).
+const HANDLE_WIDTH: f32 = 6.0;
+
+/// Where a column drag began: the column's width and the press's x.
+#[derive(Clone, Copy)]
+struct ResizeGrab {
+    start: f32,
+    press_x: f32,
+}
+
+impl Columns {
+    /// A drag handle on the gap just after `column`, for an app that resizes
+    /// the column. Call it after drawing the header row(s); `header` is the
+    /// rectangle the header occupies (its left edge is where column 0 starts,
+    /// and it may span several header lines). `id_salt` scopes the handle's
+    /// state. Stateless: the app owns the width, feeds `units` (or `points`)
+    /// back as the next `Column::Units`, and saves it when `done` is true.
+    ///
+    /// Returns `None` when the handle is neither hovered nor dragged, and
+    /// for a `column` out of range. The drag's width is the width at its
+    /// start plus the pointer's travel since the press, never less than
+    /// `min_points`. The release frame returns `Some` with `done` true, once.
+    pub fn resize_handle(
+        &self,
+        ui: &mut Ui,
+        id_salt: impl Hash,
+        header: Rect,
+        column: usize,
+        min_points: f32,
+    ) -> Option<ColumnResize> {
+        let widths = self.widths(ui);
+        let width = *widths.get(column)?;
+        let unit = unit(ui);
+        let gap = self.gap * unit;
+        let before: f32 = widths[..column].iter().sum::<f32>() + gap * column as f32;
+        let edge = header.left() + before + width + gap / 2.0;
+        let hit = Rect::from_min_max(
+            egui::pos2(edge - HANDLE_WIDTH / 2.0, header.top()),
+            egui::pos2(edge + HANDLE_WIDTH / 2.0, header.bottom()),
+        );
+        let key = {
+            use std::hash::Hasher;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            id_salt.hash(&mut hasher);
+            hasher.finish()
+        };
+        let id = ui.scope_id().with(("sdb_columns_resize", key, column));
+        let response = ui.interact(hit, id, Sense::drag());
+        // egui's hit test reaches `interact_radius` past a widget's rect, so
+        // the zone is checked here to keep it exactly `HANDLE_WIDTH` wide.
+        let pointer_in_zone = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| hit.contains(p));
+        if response.dragged() || (response.hovered() && pointer_in_zone) {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            let line = Stroke::new(1.0, ui.visuals().widgets.hovered.fg_stroke.color);
+            ui.painter().line_segment(
+                [
+                    egui::pos2(edge, header.top()),
+                    egui::pos2(edge, header.bottom()),
+                ],
+                line,
+            );
+        }
+        let grab_id = id.with("grab");
+        if response.drag_started() {
+            if let Some(press) = ui
+                .input(|i| i.pointer.press_origin())
+                .filter(|p| hit.contains(*p))
+            {
+                ui.data_mut(|d| {
+                    d.insert_temp(
+                        grab_id,
+                        ResizeGrab {
+                            start: width,
+                            press_x: press.x,
+                        },
+                    )
+                });
+            }
+        }
+        let done = response.drag_stopped();
+        if !(response.dragged() || done) {
+            return None;
+        }
+        let grab = ui.data(|d| d.get_temp::<ResizeGrab>(grab_id))?;
+        let travel = ui
+            .input(|i| i.pointer.latest_pos())
+            .map_or(0.0, |p| p.x - grab.press_x);
+        let points = (grab.start + travel).max(min_points);
+        if done {
+            ui.data_mut(|d| d.remove::<ResizeGrab>(grab_id));
+        }
+        Some(ColumnResize {
+            column,
+            points,
+            units: points / unit,
+            done,
+        })
     }
 }
 
