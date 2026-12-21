@@ -1668,9 +1668,16 @@ fn draw_flyout_column<A>(
             // fillets or the pod's own top/sides get cut off.
             let flare = r + style.border_width;
             let base = pod.union(full_rect);
+            // The outline is stroked centred on its path, and the open spring
+            // can overshoot `final_w` and `natural_h` by up to
+            // `EXPAND_OVERSHOOT_CAP_PX` on every side it grows, so the clip
+            // carries that margin past the sides and the bottom as well.
+            let overshoot = MotionSpec::EXPAND_OVERSHOOT_CAP_PX;
             let paint_clip = egui::Rect::from_min_max(
-                base.left_top() - egui::vec2(flare, style.border_width + flare),
-                base.right_bottom() + egui::vec2(flare, 0.0),
+                base.left_top()
+                    - egui::vec2(flare + overshoot, style.border_width + flare + overshoot),
+                base.right_bottom()
+                    + egui::vec2(flare + overshoot, style.border_width + overshoot),
             );
             ui.set_clip_rect(paint_clip);
             ui.set_opacity(shape_opacity);
@@ -1700,6 +1707,10 @@ fn draw_flyout_column<A>(
             child.set_opacity(items_opacity);
             child.spacing_mut().item_spacing.y = pad_v_between;
             child.add_space(pad_v_col);
+            // The button's flyout cue (its chevron) belongs under the button
+            // only; the column's items are not flyout buttons, so clear the
+            // flag while they draw. `draw_button` restores it after this.
+            host.set_has_flyout(false);
             for (i, item) in flyout.items.iter().enumerate() {
                 let resp = host.icon_button(
                     &mut child,
@@ -1713,6 +1724,7 @@ fn draw_flyout_column<A>(
                     picked = Some(i);
                 }
             }
+            host.set_has_flyout(true);
         });
 
     picked
@@ -3776,5 +3788,160 @@ mod button_gap_tests {
         }
         let expected = 120.0 + 2.0 * spacing;
         assert!((content_width(None) - expected).abs() < 0.01);
+    }
+
+    /// Records the `set_has_flyout` flag as each column item is drawn.
+    struct FlagHost {
+        flag: std::cell::Cell<bool>,
+        seen: std::cell::RefCell<Vec<(String, bool)>>,
+    }
+    impl RibbonHost for FlagHost {
+        fn icon_button(
+            &self,
+            ui: &mut egui::Ui,
+            key: &str,
+            _label: &str,
+            _selected: bool,
+            _enabled: bool,
+            _disabled_hint: &str,
+        ) -> egui::Response {
+            self.seen.borrow_mut().push((key.to_string(), self.flag.get()));
+            let (_rect, resp) = ui.allocate_exact_size(self.button_size(), egui::Sense::click());
+            resp
+        }
+        fn set_has_flyout(&self, has_flyout: bool) {
+            self.flag.set(has_flyout);
+        }
+    }
+
+    fn column_test_flyout() -> RibbonFlyout<i32> {
+        let item = |key: &'static str| FlyoutItem {
+            key,
+            label: key,
+            actions: vec![1],
+            enabled: true,
+            disabled_hint: "",
+        };
+        RibbonFlyout {
+            kind: FlyoutKind::Alternatives,
+            items: vec![item("item_a"), item("item_b")],
+        }
+    }
+
+    fn column_presence(reveal: f32) -> crate::motion::PresenceFrame {
+        crate::motion::PresenceFrame {
+            reveal,
+            render: true,
+            interactive: true,
+            animating: false,
+        }
+    }
+
+    /// One settled frame of an open column. The Area fades in over its first
+    /// frames (opacity 0 paints `Shape::Noop`), so a warm-up frame runs first,
+    /// as `styled_row_frame` and `pod_outline_tests` do.
+    fn settled_column_frame(
+        ctx: &egui::Context,
+        host: &FlagHost,
+        flyout: &RibbonFlyout<i32>,
+        anchor: egui::Rect,
+        reveal: f32,
+    ) -> egui::FullOutput {
+        let mut last = None;
+        for _ in 0..2 {
+            host.seen.borrow_mut().clear();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    // What `draw_button` does around the whole flyout button.
+                    host.set_has_flyout(true);
+                    draw_flyout_column(
+                        ui,
+                        host,
+                        "settled_column",
+                        anchor,
+                        flyout,
+                        Join::Flare,
+                        Join::Flare,
+                        column_presence(reveal),
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            last = Some(out);
+        }
+        last.expect("two frames ran")
+    }
+
+    /// Items inside an open pull-down must not show the button's own
+    /// flyout cue (the chevron): `draw_flyout_column` must clear the flag
+    /// while it draws them, then restore it for the rest of the button.
+    #[test]
+    fn flyout_column_items_are_drawn_without_the_flyout_cue() {
+        let ctx = egui::Context::default();
+        let host = FlagHost {
+            flag: std::cell::Cell::new(false),
+            seen: std::cell::RefCell::new(Vec::new()),
+        };
+        let flyout = column_test_flyout();
+        let anchor = egui::Rect::from_min_size(egui::pos2(50.0, 50.0), egui::vec2(40.0, 40.0));
+        let _ = settled_column_frame(&ctx, &host, &flyout, anchor, 1.0);
+        let seen = host.seen.borrow();
+        assert_eq!(seen.len(), 2, "both items must be drawn");
+        assert!(
+            seen.iter().all(|(_, flag)| !flag),
+            "items must see has_flyout == false, got {seen:?}"
+        );
+        assert!(
+            host.flag.get(),
+            "has_flyout must be restored to true after the column"
+        );
+    }
+
+    /// Every stroked outline the open column paints must sit inside the clip
+    /// rect it was painted with (outline bounds grown by half the stroke), or
+    /// its bottom edge and corners get cut off. Checked settled, mid-open,
+    /// and during the spring's overshoot past full size.
+    #[test]
+    fn flyout_column_outline_lies_within_its_clip_rect() {
+        let flyout = column_test_flyout();
+        let anchor = egui::Rect::from_min_size(egui::pos2(50.0, 50.0), egui::vec2(40.0, 40.0));
+        for reveal in [0.5_f32, 1.0, 1.2] {
+            let ctx = egui::Context::default();
+            let host = FlagHost {
+                flag: std::cell::Cell::new(false),
+                seen: std::cell::RefCell::new(Vec::new()),
+            };
+            let out = settled_column_frame(&ctx, &host, &flyout, anchor, reveal);
+            let mut checked = 0;
+            for clipped in &out.shapes {
+                let egui::Shape::Path(path) = &clipped.shape else {
+                    continue;
+                };
+                let half = path.stroke.width / 2.0;
+                if half <= 0.0 {
+                    continue; // fills carry no stroke
+                }
+                let mut bounds = egui::Rect::NOTHING;
+                for p in &path.points {
+                    bounds.extend_with(*p);
+                }
+                let grown = bounds.expand(half);
+                assert!(
+                    clipped.clip_rect.contains_rect(grown),
+                    "reveal {reveal}: outline {grown:?} (stroke {}) is cut by clip {:?}",
+                    path.stroke.width,
+                    clipped.clip_rect
+                );
+                checked += 1;
+            }
+            assert!(checked > 0, "reveal {reveal}: no outline was painted");
+        }
     }
 }
