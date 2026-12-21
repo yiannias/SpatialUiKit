@@ -6,18 +6,23 @@
 //! user has switched on; the card paints them in a fixed order and stays
 //! inside the viewport.
 //!
-//! The card sits on the drawing, not on the window, so it looks the same in
-//! every theme (the Coordinator, 2026-12-05): the four colours below, radius
-//! 6, body text 14. The aid rows are the Dark mint, unless the app passes the
-//! user's own interface highlight ([`CursorCardStyle::aid_ink`]): a light
-//! scheme's darker highlight is dim on the dark card.
+//! The card sits on the drawing, not on the window, so its fill and inks look
+//! the same in every theme (the Coordinator, 2026-12-05): the card fill, the
+//! prompt and value inks below, radius 6, body text 14. The aid rows are the
+//! Dark mint, unless the app passes the user's own interface highlight
+//! ([`CursorCardStyle::aid_ink`]): a light scheme's darker highlight is dim on
+//! the dark card. The 1 px edge follows the theme: the published floating-menu
+//! border ([`crate::interface_tokens::InterfaceColors::context_menu_border`]),
+//! unless the app passes its own ([`CursorCardStyle::edge_ink`]), and the
+//! fixed [`CURSOR_CARD_EDGE`] when no theme is published.
 
 use egui::{Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-// The card's four colours, the same in every theme. Change them here.
+// The card's colours. The fill and inks are the same in every theme; the edge
+// is the fallback when no theme is published. Change them here.
 /// The card fill.
 pub const CURSOR_CARD_FILL: Color32 = Color32::from_rgb(0x16, 0x16, 0x1A);
-/// The 1 px edge.
+/// The 1 px edge when no theme is published.
 pub const CURSOR_CARD_EDGE: Color32 = Color32::from_rgb(0x4A, 0x4B, 0x52);
 /// A prompt row's text.
 pub const CURSOR_CARD_PROMPT_INK: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xE0);
@@ -67,6 +72,9 @@ pub struct CursorCardStyle {
     /// The aid rows' colour: the user's own interface highlight when they
     /// set one; `None` is the Dark mint, whatever the theme.
     pub aid_ink: Option<Color32>,
+    /// The 1 px edge's colour; `None` takes the published theme's floating-menu
+    /// border, or [`CURSOR_CARD_EDGE`] when no theme is published.
+    pub edge_ink: Option<Color32>,
 }
 
 impl Default for CursorCardStyle {
@@ -75,6 +83,7 @@ impl Default for CursorCardStyle {
             text_scale: 1.0,
             offset: Vec2::new(16.0, 16.0),
             aid_ink: None,
+            edge_ink: None,
         }
     }
 }
@@ -149,11 +158,18 @@ pub fn cursor_card(
     let size = cursor_card_size(painter.ctx(), rows, style);
     let card = place(cursor, size, bounds, style.offset);
     let radius = CornerRadius::same((RADIUS * s).round().clamp(0.0, 255.0) as u8);
+    let edge = style
+        .edge_ink
+        .or_else(|| {
+            crate::interface_tokens::published_interface_colors(painter.ctx())
+                .map(|colors| colors.context_menu_border)
+        })
+        .unwrap_or(CURSOR_CARD_EDGE);
     painter.rect(
         card,
         radius,
         CURSOR_CARD_FILL,
-        Stroke::new(1.0, CURSOR_CARD_EDGE),
+        Stroke::new(1.0, edge),
         StrokeKind::Inside,
     );
     let aid_ink = style
@@ -322,5 +338,72 @@ mod tests {
         );
         assert!((big.y - one.y * 1.25).abs() < 1e-3);
         assert!(big.x > one.x);
+    }
+
+    /// The edge stroke of the card painted in `ctx` with `style`.
+    fn edge_in(ctx: &egui::Context, style: CursorCardStyle) -> Stroke {
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(bounds),
+                ..Default::default()
+            },
+            |ui| {
+                cursor_card(ui.painter(), Pos2::new(100.0, 100.0), bounds, &ROWS, style);
+            },
+        );
+        let stroke = out.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Rect(r) => Some(r.stroke),
+            _ => None,
+        });
+        out.drop_without_applying_deltas();
+        stroke.expect("one frame")
+    }
+
+    /// An explicit `edge_ink` wins over the theme and the constant.
+    #[test]
+    fn edge_ink_paints_the_edge_it_is_given() {
+        let ctx = egui::Context::default();
+        let own = Color32::from_rgb(0x10, 0x20, 0x30);
+        crate::interface_tokens::set_interface_colors(
+            &ctx,
+            Some(crate::interface_tokens::InterfaceColors {
+                context_menu_border: Color32::from_rgb(0x55, 0x66, 0x77),
+                ..crate::interface_tokens::InterfaceColors::DARK
+            }),
+        );
+        let stroke = edge_in(
+            &ctx,
+            CursorCardStyle {
+                edge_ink: Some(own),
+                ..Default::default()
+            },
+        );
+        assert_eq!(stroke, Stroke::new(1.0, own));
+    }
+
+    /// With published interface colours the edge is the theme's
+    /// `context_menu_border`.
+    #[test]
+    fn the_edge_follows_the_published_theme() {
+        let ctx = egui::Context::default();
+        let border = Color32::from_rgb(0x55, 0x66, 0x77);
+        crate::interface_tokens::set_interface_colors(
+            &ctx,
+            Some(crate::interface_tokens::InterfaceColors {
+                context_menu_border: border,
+                ..crate::interface_tokens::InterfaceColors::DARK
+            }),
+        );
+        let stroke = edge_in(&ctx, CursorCardStyle::default());
+        assert_eq!(stroke, Stroke::new(1.0, border));
+    }
+
+    /// With nothing published the edge is the fixed `CURSOR_CARD_EDGE`.
+    #[test]
+    fn the_edge_falls_back_to_the_constant_when_nothing_is_published() {
+        let ctx = egui::Context::default();
+        let stroke = edge_in(&ctx, CursorCardStyle::default());
+        assert_eq!(stroke, Stroke::new(1.0, CURSOR_CARD_EDGE));
     }
 }
