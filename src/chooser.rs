@@ -208,6 +208,9 @@ impl<'a> Chooser<'a> {
                 let mut st: ChooserState = ui.data(|d| d.get_temp(key)).unwrap_or_default();
                 let fresh = !st.started;
                 st.started = true;
+                // The box is sized from the row heights alone, so no gaps
+                // may be added between them.
+                ui.spacing_mut().item_spacing.y = 0.0;
 
                 // Search field.
                 let mut q = st.query.clone();
@@ -233,6 +236,8 @@ impl<'a> Chooser<'a> {
                 if fresh || query_changed || !highlight_ok {
                     st.highlight = selectable.first().copied();
                 }
+
+                ui.add_space(4.0);
 
                 // Keys: Up/Down move, Enter picks (or makes a new one when nothing matches).
                 let down = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
@@ -268,7 +273,9 @@ impl<'a> Chooser<'a> {
                     ui,
                     ("sdb_chooser_list", salt),
                     filtered.len(),
-                    Some(MAX_VISIBLE_ROWS as f32 * row_h),
+                    // Only as tall as its rows: the scroll area otherwise
+                    // takes all the room left and pushes the New row out.
+                    Some(filtered.len().min(MAX_VISIBLE_ROWS) as f32 * row_h),
                     scroll_to,
                     |ui: &mut Ui, r: usize| {
                         let i = filtered[r];
@@ -504,6 +511,44 @@ mod tests {
             }
             self.settle(2, ui_fn);
         }
+    }
+
+    #[test]
+    fn the_new_row_of_a_short_list_is_inside_the_box_and_clickable() {
+        let items = sample_items(1);
+        let mut h = Harness::new();
+        let asked = std::cell::RefCell::new(None);
+        let open_at = Cell::new(Pos2::ZERO);
+        let mut ui_fn = |ui: &mut Ui| {
+            let r = Chooser::new("short")
+                .items(&items).width(300.0)
+                .selected_text("item 0")
+                .new_item_label(Some("New Category..."))
+                .show(ui);
+            open_at.set(r.response.rect.center());
+            if r.new_requested.is_some() {
+                *asked.borrow_mut() = r.new_requested;
+            }
+        };
+        h.settle(1, &mut ui_fn);
+        let at = open_at.get();
+        h.click(at, &mut ui_fn);
+        h.frame(vec![egui::Event::Text("zzz".into())], &mut ui_fn);
+        h.settle(3, &mut ui_fn);
+        let out = h.frame(Vec::new(), &mut ui_fn);
+        let row = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("New Category") => {
+                    Some((t.visual_bounding_rect(), c.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("the New row is painted");
+        assert!(row.1.y_range().contains(row.0.center().y), "clipped away: {row:?}");
+        h.click(row.0.center(), &mut ui_fn);
+        assert_eq!(asked.borrow().as_deref(), Some("zzz"));
     }
 
     #[test]

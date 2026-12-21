@@ -56,7 +56,9 @@ pub fn show(
         .id_salt(id)
         .auto_shrink([false, false]);
     if let Some(max) = max_height {
-        area = area.max_height(max);
+        // egui keeps a scroll area at least 64 points tall unless told
+        // otherwise, which would overrun a shorter cap.
+        area = area.max_height(max).min_scrolled_height(max.min(64.0));
     }
     if let Some(target) = scroll_to.filter(|t| *t < count) {
         let (top, bottom) = row_span(&state.heights, target, spacing);
