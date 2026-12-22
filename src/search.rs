@@ -224,9 +224,15 @@ pub fn render_field(
         })
         .unwrap_or(0.0);
     let button_width = (height * 0.62).clamp(16.0, 21.0);
+    // Hidden shows only the clear button; a count shows previous, next and clear.
+    let buttons = if options.count == SearchCount::Hidden {
+        1.0
+    } else {
+        3.0
+    };
     let controls_width = counter_width
         + if active {
-            button_width * 3.0 + inner.spacing().item_spacing.x * 3.0
+            button_width * buttons + inner.spacing().item_spacing.x * buttons
         } else {
             0.0
         };
@@ -557,6 +563,57 @@ mod tests {
         assert!(
             !painted.iter().any(|s| s.contains('\u{2315}')),
             "U+2315 must not be painted as text: {painted:?}"
+        );
+    }
+
+    /// With no count shown, only the clear "x" is drawn, so it must sit at the
+    /// field's right end rather than two empty button slots short of it.
+    #[test]
+    fn hidden_count_puts_the_clear_x_at_the_right_end() {
+        fn walk(shape: &egui::Shape, lines: &mut Vec<f32>, fields: &mut Vec<Rect>, fill: Color32) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, lines, fields, fill)),
+                egui::Shape::LineSegment { points, .. } => {
+                    lines.extend(points.iter().map(|p| p.x));
+                }
+                egui::Shape::Rect(r) if r.fill == fill => fields.push(r.rect),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut fill = Color32::PLACEHOLDER;
+        let mut query = "abc".to_owned();
+        let mut render: &mut dyn FnMut(&mut egui::Ui) = &mut |ui| {
+            fill = ui.visuals().extreme_bg_color;
+            render_field(
+                ui,
+                &mut query,
+                SearchFieldOptions {
+                    hint: "Search",
+                    height: 24.0,
+                    count: SearchCount::Hidden,
+                },
+            );
+        };
+        let out = crate::layout_output(ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 200.0))),
+                ..Default::default()
+            },
+            &mut render,
+        ));
+        let mut lines = Vec::new();
+        let mut fields = Vec::new();
+        for c in &out.shapes {
+            walk(&c.shape, &mut lines, &mut fields, fill);
+        }
+        let field = *fields.first().expect("field background rect");
+        let x_right = lines.iter().copied().fold(f32::MIN, f32::max);
+        assert!(
+            field.right() - x_right <= 16.0,
+            "clear x right edge {x_right} is {} pt short of field right {}",
+            field.right() - x_right,
+            field.right()
         );
     }
 
