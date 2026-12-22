@@ -78,6 +78,7 @@ Look here before building a control, a list behavior, or a window part. If what 
 | Module | Main parts | What it's for | SDB rule |
 |---|---|---|---|
 | `theme` | `Theme`, `TextScale`, `InterfaceScale`, `current_text_scale`, token groups | Light and dark themes, text and interface scale, and the theme's token groups. | "Colours in a panel: the theme palette or a token" |
+| `theme_schemes` | `BuiltInScheme`, `BUILT_IN_SCHEMES`, `built_in_scheme`, `built_in_scheme_palette` | The nine built-in color schemes: each slug, label, and base theme, and the full palette for each (the seven file schemes load from `themes/`). | "Colours in a panel: the theme palette or a token" |
 | `interface_tokens` | `InterfaceColors`, `interface_colors`, `theme_colors` | The colors a theme file controls for menus, popups, control states, text tiers, and the switch's off track. | Same row |
 | `tokens` | `ColorToken`, `DimensionToken` | The value types theme files are read into. | None |
 | `os_style` | `platform_visuals`, `windows11_visuals`, `contrast_ratio` | The Windows 11 widget look on top of the theme, and contrast checks. | None |
