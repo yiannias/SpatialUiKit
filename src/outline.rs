@@ -76,7 +76,7 @@ fn outline_shapes(rect: Rect, rounding: u8, style: OutlineStyle, stroke: Stroke)
             } else {
                 1.0
             };
-            Shape::dashed_line(&outline, stroke, DASH_LEN * factor, DASH_GAP * factor)
+            dashed_polyline(&outline, stroke, DASH_LEN * factor, DASH_GAP * factor)
         }
         OutlineStyle::Dotted => {
             let outline =
@@ -90,6 +90,14 @@ fn outline_shapes(rect: Rect, rounding: u8, style: OutlineStyle, stroke: Stroke)
             Shape::dotted_line(&outline, stroke.color, spacing, DOT_RADIUS)
         }
     }
+}
+
+/// A dashed line through `points` (an open polyline), with dashes `dash`
+/// points long and `gap` points apart, in `stroke`. Callers pass their own
+/// lengths; the kit's outline passes the scaled [`DASH_LEN`] and [`DASH_GAP`].
+/// The one place the kit draws a dashed line.
+pub fn dashed_polyline(points: &[egui::Pos2], stroke: Stroke, dash: f32, gap: f32) -> Vec<Shape> {
+    Shape::dashed_line(points, stroke, dash, gap)
 }
 
 /// The length of an open polyline: the sum of its segment lengths.
@@ -146,6 +154,25 @@ mod tests {
             };
             assert!(rect.contains(c.center), "centre {:?} outside {rect:?}", c.center);
         }
+    }
+
+    #[test]
+    fn dashed_polyline_paints_dashes_of_the_given_length_along_the_line() {
+        let shapes = dashed_polyline(
+            &[Pos2::new(0.0, 0.0), Pos2::new(70.0, 0.0)],
+            Stroke::new(1.0, RED),
+            4.0,
+            3.0,
+        );
+        let dashes: Vec<f32> = shapes
+            .iter()
+            .map(|s| match s {
+                Shape::LineSegment { points, .. } => (points[1] - points[0]).length(),
+                other => panic!("not a dash: {other:?}"),
+            })
+            .collect();
+        assert!(dashes.len() >= 2, "expected several dashes, got {}", dashes.len());
+        assert!(dashes.iter().all(|len| *len <= 4.0 + 1e-3), "a dash is too long: {dashes:?}");
     }
 
     #[test]
