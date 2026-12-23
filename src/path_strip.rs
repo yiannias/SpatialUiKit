@@ -100,17 +100,43 @@ pub fn show(
     names: &[&str],
     style: &PathStripStyle,
 ) -> PathStripResponse {
-    show_detailed(ctx, id_salt, pos, names, style).0
+    show_on_layer(ctx, id_salt, pos, names, style, Layer::Floating)
 }
 
-/// [`show`], also returning each name's rectangle by index (for tests and for
-/// hosts that place something beside a name).
+/// [`show`], drawn in `layer` instead of [`Layer::Floating`], for a host whose
+/// strip must sit above or below the usual floating furniture.
+pub fn show_on_layer(
+    ctx: &egui::Context,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    pos: Pos2,
+    names: &[&str],
+    style: &PathStripStyle,
+    layer: Layer,
+) -> PathStripResponse {
+    show_detailed_on_layer(ctx, id_salt, pos, names, style, layer).0
+}
+
+/// [`show`], also returning each name's rectangle by index (for the tests,
+/// which read the name rectangles).
+#[cfg(test)]
 pub(crate) fn show_detailed(
     ctx: &egui::Context,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     pos: Pos2,
     names: &[&str],
     style: &PathStripStyle,
+) -> (PathStripResponse, Vec<(usize, Rect)>) {
+    show_detailed_on_layer(ctx, id_salt, pos, names, style, Layer::Floating)
+}
+
+/// [`show_detailed`] drawn in `layer`.
+fn show_detailed_on_layer(
+    ctx: &egui::Context,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    pos: Pos2,
+    names: &[&str],
+    style: &PathStripStyle,
+    layer: Layer,
 ) -> (PathStripResponse, Vec<(usize, Rect)>) {
     let empty = PathStripResponse {
         clicked: None,
@@ -123,7 +149,7 @@ pub(crate) fn show_detailed(
     // The area is fixed at `pos` and never pushed back on screen, so a long
     // path cannot move the strip.
     egui::Area::new(id)
-        .order(Layer::Floating.order())
+        .order(layer.order())
         .fixed_pos(pos)
         .constrain(false)
         .show(ctx, |ui| paint(ui, id, names, style))
@@ -752,6 +778,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The order of the layer the strip's area was drawn in, after one frame
+    /// that draws the strip with `draw`. The area is found by its id in the
+    /// memory's layer list (a painted strip has no size that a hit test could
+    /// find, so `layer_id_at` cannot be used here).
+    fn strip_order(draw: fn(&egui::Context, &PathStripStyle) -> PathStripResponse) -> egui::Order {
+        let ctx = egui::Context::default();
+        let style = PathStripStyle::default();
+        let mut body = |ui: &mut egui::Ui| {
+            draw(ui.ctx(), &style);
+        };
+        frame(&ctx, Vec::new(), &mut body);
+        let area_id = Id::unique(("path_strip", "path"));
+        ctx.memory(|m| m.layer_ids().find(|layer| layer.id == area_id).map(|layer| layer.order))
+            .expect("the strip's area is registered on a layer")
+    }
+
+    #[test]
+    fn show_on_layer_puts_the_strip_on_the_requested_layer() {
+        let order = strip_order(|ctx, style| {
+            show_on_layer(ctx, "path", POS, &PATH, style, Layer::Modal)
+        });
+        assert_eq!(
+            order,
+            Layer::Modal.order(),
+            "show_on_layer(Modal) must draw the strip in Modal's order"
+        );
+    }
+
+    #[test]
+    fn show_stays_on_the_floating_layer() {
+        let order = strip_order(|ctx, style| show(ctx, "path", POS, &PATH, style));
+        assert_eq!(
+            order,
+            Layer::Floating.order(),
+            "show must keep drawing the strip in Floating's order"
+        );
     }
 
     #[test]
