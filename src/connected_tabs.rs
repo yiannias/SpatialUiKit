@@ -6,6 +6,8 @@
 //! The geometry and colours are SDB's, unchanged. The colours are computed
 //! from the caller's surface colour, so the caller passes that colour in.
 
+use std::collections::HashMap;
+
 use crate::dock::{tab_rect, TabId};
 use crate::tooltips::ResponseTooltipExt;
 
@@ -57,24 +59,440 @@ pub fn show_connected_dock_tabs<T>(
 ) where
     T: TabId + Send + Sync + 'static,
 {
-    let mut style = egui_dock::Style::from_egui(ui.style());
-    apply_connected_tab_style(&mut style, surface);
-    style.tab.tab_body.bg_fill = egui::Color32::TRANSPARENT;
-    let bar_height = style.tab_bar.height;
-    let edge = style.tab.tab_body.stroke.color;
-    let gap = style.separator.color_idle;
+    show_connected_dock_tabs_styled(
+        ui,
+        tabs,
+        id,
+        viewer,
+        surface,
+        &ConnectedTabsStyle::default(),
+        &mut (),
+    );
+}
+
+/// Widest a tab may be, in points, when a style sets one (the app's design).
+pub const WIDEST_TAB_WIDTH: f32 = 212.0;
+
+/// Room egui_dock adds either side of a tab's title (its `x_spacing`).
+const TAB_TEXT_PADDING: f32 = 16.0;
+
+/// How a connected dock looks. The default is the look `show_connected_dock_tabs`
+/// has always drawn. Each builder changes one thing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConnectedTabsStyle {
+    /// Whether the user may split the window into more views.
+    pub allow_splits: bool,
+    /// Colour and width of the outline around the active view, when the window
+    /// is split. `None` uses the pane's own edge colour and width.
+    pub active_outline: Option<egui::Stroke>,
+    /// Corner radius of the pane and its tabs. The default is the pane radius
+    /// (inside an outer card); without a card, use eight points.
+    pub corner_radius: f32,
+    /// Frame a lone tab too, when the window is split. Off, a lone tab has no
+    /// frame of its own.
+    pub frame_lone_tab_when_split: bool,
+    /// Widest a tab may be, in points. `None` leaves tabs as wide as their names.
+    pub widest_tab: Option<f32>,
+}
+
+impl Default for ConnectedTabsStyle {
+    fn default() -> Self {
+        Self {
+            allow_splits: false,
+            active_outline: None,
+            corner_radius: PANE_RADIUS,
+            frame_lone_tab_when_split: false,
+            widest_tab: None,
+        }
+    }
+}
+
+impl ConnectedTabsStyle {
+    /// Lets the user split the window into more views.
+    pub fn allow_splits(mut self, allow: bool) -> Self {
+        self.allow_splits = allow;
+        self
+    }
+
+    /// Outline colour and width for the active view.
+    pub fn active_outline(mut self, stroke: egui::Stroke) -> Self {
+        self.active_outline = Some(stroke);
+        self
+    }
+
+    /// For a dock with no outer card: the corners use eight points.
+    pub fn without_outer_card(mut self) -> Self {
+        self.corner_radius = crate::ribbon::FRAME_RADIUS;
+        self
+    }
+
+    /// Frames a lone tab when the window is split.
+    pub fn frame_lone_tab_when_split(mut self) -> Self {
+        self.frame_lone_tab_when_split = true;
+        self
+    }
+
+    /// Caps each tab at `width` points; longer names are cut.
+    pub fn widest_tab(mut self, width: f32) -> Self {
+        self.widest_tab = Some(width);
+        self
+    }
+}
+
+/// A tab name with a suffix that is never cut, such as a sheet number. Only
+/// the name is cut, with an ellipsis.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabName {
+    pub name: String,
+    pub suffix: String,
+}
+
+impl TabName {
+    pub fn new(name: impl Into<String>, suffix: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            suffix: suffix.into(),
+        }
+    }
+}
+
+/// Shortens `name` with an ellipsis until `name + ellipsis + suffix` fits in
+/// `max_width` (as `measure` reports it). The suffix is never cut.
+pub fn cut_tab_name(
+    name: &str,
+    suffix: &str,
+    max_width: f32,
+    measure: impl Fn(&str) -> f32,
+) -> String {
+    let whole = format!("{name}{suffix}");
+    if measure(&whole) <= max_width {
+        return whole;
+    }
+    let chars: Vec<char> = name.chars().collect();
+    for keep in (0..chars.len()).rev() {
+        let kept: String = chars[..keep].iter().collect();
+        let candidate = format!("{}\u{2026}{suffix}", kept.trim_end());
+        if measure(&candidate) <= max_width {
+            return candidate;
+        }
+    }
+    format!("\u{2026}{suffix}")
+}
+
+/// Room the hover close X takes at a tab's right end, beyond the text padding:
+/// the X's 18 point slot less the 8 point padding.
+const CLOSE_X_ROOM: f32 = 10.0;
+
+/// Width left for the name, once the picture and the close X's room are taken
+/// out of a tab's widest width.
+pub fn title_budget(widest: f32, picture_room: f32, close_room: f32) -> f32 {
+    widest - TAB_TEXT_PADDING - picture_room - close_room
+}
+
+/// Where the picture is painted: just left of the close X's slot, right after
+/// the name. The X's slot at the tab's right end stays free.
+pub fn picture_slot(tab: egui::Rect, picture_room: f32, close_room: f32) -> egui::Rect {
+    let right = tab.right() - TAB_TEXT_PADDING / 2.0 - close_room;
+    egui::Rect::from_min_max(
+        egui::pos2(right - picture_room, tab.top()),
+        egui::pos2(right, tab.bottom()),
+    )
+}
+
+/// Per-tab hooks for a styled connected dock. Every method has a default that
+/// changes nothing, so an app overrides only what it needs. `()` takes all the
+/// defaults.
+pub trait ConnectedTabsContent<T> {
+    /// The tab's name and never-cut suffix. `None` uses the viewer's title.
+    fn tab_name(&self, _tab: T) -> Option<TabName> {
+        None
+    }
+
+    /// Room after the name for a small picture, in points. `0` leaves none.
+    fn picture_width(&self, _tab: T) -> f32 {
+        0.0
+    }
+
+    /// Paints the picture into `rect`, the room `picture_width` reserved.
+    fn paint_picture(&self, _painter: &egui::Painter, _rect: egui::Rect, _tab: T) {}
+
+    /// The right-click rows for a tab. `None` keeps the viewer's own menu (the
+    /// kit's two rows, when the viewer is the kit's adapter).
+    fn menu_rows(&self, _tab: T) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Called with the index of the row the user chose.
+    fn menu_chosen(&mut self, _tab: T, _row: usize) {}
+}
+
+impl<T> ConnectedTabsContent<T> for () {}
+
+/// Shows a dock's tabs with a [`ConnectedTabsStyle`] and per-tab
+/// [`ConnectedTabsContent`]. The default style and `()` content paint exactly
+/// what [`show_connected_dock_tabs`] paints.
+pub fn show_connected_dock_tabs_styled<T>(
+    ui: &mut egui::Ui,
+    tabs: &mut egui_dock::DockState<T>,
+    id: egui::Id,
+    viewer: &mut impl egui_dock::TabViewer<Tab = T>,
+    surface: egui::Color32,
+    style: &ConnectedTabsStyle,
+    content: &mut impl ConnectedTabsContent<T>,
+) where
+    T: TabId + Send + Sync + 'static,
+{
+    let mut dock_style = egui_dock::Style::from_egui(ui.style());
+    apply_connected_tab_style_with_radius(&mut dock_style, surface, style.corner_radius);
+    dock_style.tab.tab_body.bg_fill = egui::Color32::TRANSPARENT;
+    let bar_height = dock_style.tab_bar.height;
+    let edge = dock_style.tab.tab_body.stroke.color;
+    let gap = dock_style.separator.color_idle;
+    let splits = if style.allow_splits {
+        egui_dock::AllowedSplits::All
+    } else {
+        egui_dock::AllowedSplits::None
+    };
+    let font = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(14.0));
+    let mut wrapped = StyledTabs {
+        viewer,
+        content,
+        widest: style.widest_tab,
+        full_names: HashMap::new(),
+        painter: ui.painter().clone(),
+        font,
+        color: ui.visuals().text_color(),
+    };
     egui_dock::DockArea::new(tabs)
         .id(id)
-        .style(style)
+        .style(dock_style)
         .show_leaf_collapse_buttons(false)
         .show_leaf_close_all_buttons(false)
         .show_close_buttons(false)
-        .allowed_splits(egui_dock::AllowedSplits::None)
-        .show_inside(ui, viewer);
+        .allowed_splits(splits)
+        .show_inside(ui, &mut wrapped);
+    let frame = PaneFrame {
+        radius: style.corner_radius,
+        active_stroke: style.active_outline,
+        frame_lone: style.frame_lone_tab_when_split,
+    };
     // `apply_connected_tab_style` makes egui_dock's active-tab outline
     // transparent so the tab and pane share one shape. That shape is painted
     // here, in the one function every connected dock goes through (TASK-494).
-    draw_pane_corners(ui, tabs.main_surface_mut(), bar_height, edge, gap, false);
+    draw_pane_corners_styled(
+        ui,
+        tabs.main_surface_mut(),
+        bar_height,
+        edge,
+        gap,
+        false,
+        frame,
+    );
+}
+
+/// Wraps the app's viewer. It adds the cut names, picture room, hover hint,
+/// picture painting and custom menu rows, and passes everything else through.
+struct StyledTabs<'a, V, C, T> {
+    viewer: &'a mut V,
+    content: &'a mut C,
+    widest: Option<f32>,
+    full_names: HashMap<T, String>,
+    painter: egui::Painter,
+    font: egui::FontId,
+    color: egui::Color32,
+}
+
+impl<V, C, T> StyledTabs<'_, V, C, T> {
+    fn measure(&self, text: &str) -> f32 {
+        self.painter
+            .layout_no_wrap(text.to_owned(), self.font.clone(), self.color)
+            .size()
+            .x
+    }
+
+    /// Widths reserved for a picture and for the close X after it. Both are zero
+    /// without a picture, so such a tab is laid out as before.
+    fn picture_rooms(&self, picture: f32) -> (f32, f32) {
+        if picture <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let space = self.measure("\u{a0}");
+        (
+            self.spaces_for(picture) as f32 * space,
+            self.spaces_for(CLOSE_X_ROOM) as f32 * space,
+        )
+    }
+
+    /// Number of no-break spaces that give at least `width` points.
+    fn spaces_for(&self, width: f32) -> usize {
+        let space = self.measure("\u{a0}");
+        if width <= 0.0 || space <= 0.0 {
+            0
+        } else {
+            (width / space).ceil() as usize
+        }
+    }
+}
+
+impl<V, C, T> egui_dock::TabViewer for StyledTabs<'_, V, C, T>
+where
+    V: egui_dock::TabViewer<Tab = T>,
+    C: ConnectedTabsContent<T>,
+    T: TabId,
+{
+    type Tab = T;
+
+    fn id(&mut self, tab: &mut T) -> egui::Id {
+        self.viewer.id(tab)
+    }
+
+    fn title(&mut self, tab: &mut T) -> egui::WidgetText {
+        let name = self.content.tab_name(*tab);
+        let picture = self.content.picture_width(*tab).max(0.0);
+        if name.is_none() && self.widest.is_none() && picture <= 0.0 {
+            self.full_names.remove(tab);
+            return self.viewer.title(tab);
+        }
+        let (body, suffix) = match name {
+            Some(n) => (n.name, n.suffix),
+            None => (self.viewer.title(tab).text().to_owned(), String::new()),
+        };
+        let whole = format!("{body}{suffix}");
+        let (room, close) = self.picture_rooms(picture);
+        let shown = match self.widest {
+            Some(widest) => {
+                let budget = title_budget(widest, room, close);
+                cut_tab_name(&body, &suffix, budget, |s| self.measure(s))
+            }
+            None => whole.clone(),
+        };
+        if shown != whole {
+            self.full_names.insert(*tab, whole);
+        } else {
+            self.full_names.remove(tab);
+        }
+        // The picture's room, then the close X's room, after the name.
+        let spaces = self.spaces_for(picture) + self.spaces_for(close);
+        format!("{shown}{}", "\u{a0}".repeat(spaces)).into()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut T) {
+        self.viewer.ui(ui, tab);
+    }
+
+    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut T, path: egui_dock::NodePath) {
+        match self.content.menu_rows(*tab) {
+            Some(rows) => {
+                for (row, label) in rows.iter().enumerate() {
+                    if ui.button(label).clicked() {
+                        self.content.menu_chosen(*tab, row);
+                        ui.close();
+                    }
+                }
+            }
+            None => self.viewer.context_menu(ui, tab, path),
+        }
+    }
+
+    fn on_tab_button(&mut self, tab: &mut T, response: &egui::Response) {
+        self.viewer.on_tab_button(tab, response);
+        if let Some(full) = self.full_names.get(tab) {
+            // Pointing at a cut tab shows its whole name.
+            let _ = response.clone().hover_hint(full.clone());
+        }
+        let picture = self.content.picture_width(*tab).max(0.0);
+        if picture > 0.0 {
+            let (room, close) = self.picture_rooms(picture);
+            let slot = picture_slot(response.rect, room, close);
+            let painter = response
+                .ctx
+                .layer_painter(response.layer_id)
+                .with_clip_rect(response.rect);
+            self.content.paint_picture(&painter, slot, *tab);
+        }
+    }
+
+    fn on_close(&mut self, tab: &mut T) -> egui_dock::widgets::tab_viewer::OnCloseResponse {
+        self.viewer.on_close(tab)
+    }
+
+    fn is_closeable(&self, tab: &T) -> bool {
+        self.viewer.is_closeable(tab)
+    }
+
+    #[allow(deprecated)]
+    fn closeable(&mut self, tab: &mut T) -> bool {
+        self.viewer.closeable(tab)
+    }
+
+    fn force_close(&mut self, tab: &mut T) -> bool {
+        self.viewer.force_close(tab)
+    }
+
+    fn on_add(&mut self, path: egui_dock::NodePath) {
+        self.viewer.on_add(path);
+    }
+
+    fn on_rect_changed(&mut self, tab: &mut T) {
+        self.viewer.on_rect_changed(tab);
+    }
+
+    fn add_popup(&mut self, ui: &mut egui::Ui, path: egui_dock::NodePath) {
+        self.viewer.add_popup(ui, path);
+    }
+
+    fn tab_style_override(
+        &self,
+        tab: &T,
+        global_style: &egui_dock::TabStyle,
+    ) -> Option<egui_dock::TabStyle> {
+        self.viewer.tab_style_override(tab, global_style)
+    }
+
+    fn allowed_in_windows(&self, tab: &mut T) -> bool {
+        self.viewer.allowed_in_windows(tab)
+    }
+
+    fn clear_background(&self, tab: &T) -> bool {
+        self.viewer.clear_background(tab)
+    }
+
+    fn scroll_bars(&self, tab: &T) -> [bool; 2] {
+        self.viewer.scroll_bars(tab)
+    }
+}
+
+/// Whether a leaf gets a pane frame: more than one tab, or a lone tab when the
+/// window is split and the style asks for it.
+pub fn frames_leaf(tab_count: usize, leaf_count: usize, frame_lone_when_split: bool) -> bool {
+    tab_count > 1 || (frame_lone_when_split && leaf_count > 1)
+}
+
+/// How a pane frame is drawn.
+#[derive(Clone, Copy, Debug)]
+struct PaneFrame {
+    radius: f32,
+    active_stroke: Option<egui::Stroke>,
+    frame_lone: bool,
+}
+
+/// The outline of one pane. The active view takes the style's outline, and only
+/// when the window is split.
+fn pane_stroke(
+    is_active: bool,
+    split: bool,
+    edge: egui::Color32,
+    frame: &PaneFrame,
+) -> egui::Stroke {
+    match frame.active_stroke {
+        Some(stroke) if is_active && split => stroke,
+        _ => egui::Stroke::new(PANE_BORDER, edge),
+    }
 }
 
 /// The dock's tab appearance: square tab bar and body, symmetric tabs with
@@ -84,6 +502,21 @@ pub fn apply_connected_tab_style(
     dock_style: &mut egui_dock::Style,
     surface_background: egui::Color32,
 ) {
+    apply_connected_tab_style_with_radius(dock_style, surface_background, PANE_RADIUS);
+}
+
+/// [`apply_connected_tab_style`] with the tabs' upper-corner radius given.
+pub fn apply_connected_tab_style_with_radius(
+    dock_style: &mut egui_dock::Style,
+    surface_background: egui::Color32,
+    radius: f32,
+) {
+    let tab_corners = egui::CornerRadius {
+        nw: radius as u8,
+        ne: radius as u8,
+        sw: 0,
+        se: 0,
+    };
     // TASK-294: the tab row is one compact row of the kit's spacing scale.
     dock_style.tab_bar.height = crate::spacing::ROW_HEIGHT_COMPACT;
     dock_style.tab_bar.corner_radius = egui::CornerRadius::ZERO;
@@ -101,7 +534,7 @@ pub fn apply_connected_tab_style(
         // and rounded upper corners only. The tab bar and tab body
         // stay square above, so the card's outer frame is still the
         // only curve at a leaf's corners.
-        interaction.corner_radius = TAB_CORNER_RADIUS;
+        interaction.corner_radius = tab_corners;
         // One leaf reads as one solid surface -- tab pill and its whole
         // content body together. egui_dock renders through one of these
         // seven states depending on focus, so all of them get the fill.
@@ -204,7 +637,29 @@ pub fn draw_pane_corners<T>(
 ) where
     T: TabId + Send + Sync + 'static,
 {
-    let r = PANE_RADIUS;
+    let frame = PaneFrame {
+        radius: PANE_RADIUS,
+        active_stroke: None,
+        frame_lone: false,
+    };
+    draw_pane_corners_styled(ui, tree, bar_height, edge, gap, collapse_chips, frame);
+}
+
+fn draw_pane_corners_styled<T>(
+    ui: &mut egui::Ui,
+    tree: &mut egui_dock::Tree<T>,
+    bar_height: f32,
+    edge: egui::Color32,
+    gap: egui::Color32,
+    collapse_chips: bool,
+    frame: PaneFrame,
+) where
+    T: TabId + Send + Sync + 'static,
+{
+    let r = frame.radius;
+    let leaf_count = tree.iter().filter(|n| n.is_leaf()).count();
+    let split = leaf_count > 1;
+    let focused = tree.focused_leaf();
     let half = PANE_BORDER / 2.0;
     let dock_bottom = ui.max_rect().bottom();
     let ctx = ui.ctx().clone();
@@ -215,6 +670,7 @@ pub fn draw_pane_corners<T>(
         }
     };
     for (index, node) in tree.iter_mut().enumerate() {
+        let is_active = focused == Some(egui_dock::NodeIndex(index));
         if !node.is_leaf() {
             continue;
         }
@@ -224,10 +680,12 @@ pub fn draw_pane_corners<T>(
         let Some(leaf) = node.get_leaf_mut() else {
             continue;
         };
-        // A lone tab needs no pane frame of its own: the card already frames it.
-        if leaf.tabs.len() <= 1 {
+        // A lone tab needs no pane frame of its own: the card already frames it,
+        // unless the window is split and the style asks for one.
+        if !frames_leaf(leaf.tabs.len(), leaf_count, frame.frame_lone) {
             continue;
         }
+        let stroke = pane_stroke(is_active, split, edge, &frame);
         let active = leaf.tabs.get(leaf.active.0).copied();
         let active_rect = active.and_then(|t| tab_rect(&ctx, t));
         if let (Some(active), Some(tab)) = (active, active_rect) {
@@ -389,9 +847,6 @@ pub fn draw_pane_corners<T>(
         }
         ui.painter()
             .with_clip_rect(ui.clip_rect().intersect(leaf_rect))
-            .add(egui::Shape::line(
-                path,
-                egui::Stroke::new(PANE_BORDER, edge),
-            ));
+            .add(egui::Shape::line(path, stroke));
     }
 }

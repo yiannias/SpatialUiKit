@@ -133,3 +133,160 @@ fn a_connected_dock_draws_its_tabs_and_pane_over_two_frames() {
     assert!(shapes > 0, "the dock drew nothing");
     assert_eq!(tabs.main_surface().num_tabs(), 2);
 }
+
+// ---- Styled variant (new) ------------------------------------------------
+
+fn text_width(s: &str) -> f32 {
+    s.chars().count() as f32 * 10.0
+}
+
+#[test]
+fn a_name_that_fits_is_not_cut() {
+    assert_eq!(
+        cut_tab_name("Plan", " A-102", 200.0, text_width),
+        "Plan A-102"
+    );
+}
+
+#[test]
+fn a_cut_name_keeps_its_ellipsis_and_its_whole_suffix() {
+    let shown = cut_tab_name("Library-Permit-Set", ": A-102", 120.0, text_width);
+    assert!(shown.ends_with(": A-102"), "suffix lost: {shown}");
+    assert!(shown.contains('\u{2026}'), "no ellipsis: {shown}");
+    assert!(text_width(&shown) <= 120.0, "too wide: {shown}");
+}
+
+#[test]
+fn a_suffix_alone_is_never_cut_below_its_width() {
+    let shown = cut_tab_name("X", ": A-102-EXTRA-LONG", 60.0, text_width);
+    assert!(shown.ends_with(": A-102-EXTRA-LONG"), "suffix cut: {shown}");
+}
+
+#[test]
+fn the_default_style_is_today_s_look() {
+    let style = ConnectedTabsStyle::default();
+    assert!(!style.allow_splits);
+    assert_eq!(style.active_outline, None);
+    assert_eq!(style.corner_radius, PANE_RADIUS);
+    assert!(!style.frame_lone_tab_when_split);
+    assert_eq!(style.widest_tab, None);
+}
+
+#[test]
+fn without_an_outer_card_the_radius_is_eight() {
+    assert_eq!(
+        ConnectedTabsStyle::default().without_outer_card().corner_radius,
+        crate::ribbon::FRAME_RADIUS
+    );
+    assert_eq!(crate::ribbon::FRAME_RADIUS, 8.0);
+}
+
+#[test]
+fn the_widest_tab_is_212_points() {
+    assert_eq!(WIDEST_TAB_WIDTH, 212.0);
+}
+
+#[test]
+fn the_active_view_takes_the_outline_colour_and_width_only_when_split() {
+    let edge = egui::Color32::from_rgb(10, 20, 30);
+    let green = egui::Stroke::new(3.0, egui::Color32::from_rgb(1, 2, 3));
+    let frame = PaneFrame {
+        radius: PANE_RADIUS,
+        active_stroke: Some(green),
+        frame_lone: false,
+    };
+    assert_eq!(pane_stroke(true, true, edge, &frame), green);
+    assert_eq!(pane_stroke(false, true, edge, &frame).color, edge);
+    // One view: no green, there is nothing to tell apart.
+    assert_eq!(pane_stroke(true, false, edge, &frame).color, edge);
+    assert_eq!(pane_stroke(true, true, edge, &PaneFrame { active_stroke: None, ..frame }).width, PANE_BORDER);
+}
+
+#[test]
+fn a_lone_tab_is_framed_only_when_the_window_is_split_and_asked() {
+    assert!(!frames_leaf(1, 1, false));
+    assert!(!frames_leaf(1, 2, false));
+    assert!(frames_leaf(1, 2, true));
+    assert!(!frames_leaf(1, 1, true));
+    assert!(frames_leaf(2, 1, false));
+}
+
+#[test]
+fn a_split_styled_dock_with_names_pictures_and_menu_rows_draws() {
+    struct Named;
+    impl ConnectedTabsContent<u8> for Named {
+        fn tab_name(&self, tab: u8) -> Option<TabName> {
+            Some(TabName::new(format!("A very long sheet name {tab}"), format!(": A-{tab}")))
+        }
+        fn picture_width(&self, _tab: u8) -> f32 {
+            16.0
+        }
+        fn menu_rows(&self, _tab: u8) -> Option<Vec<String>> {
+            Some(vec!["Second View Beside This".into(), "Close".into()])
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut tabs = egui_dock::DockState::new(vec![1u8, 2u8]);
+    tabs.main_surface_mut().split_right(egui_dock::NodeIndex::root(), 0.5, vec![3u8]);
+    let style = ConnectedTabsStyle::default()
+        .allow_splits(true)
+        .active_outline(egui::Stroke::new(2.0, egui::Color32::from_rgb(1, 2, 3)))
+        .widest_tab(WIDEST_TAB_WIDTH)
+        .frame_lone_tab_when_split()
+        .without_outer_card();
+    let mut shapes = 0;
+    for _ in 0..2 {
+        let out = crate::layout_output(ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 300.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show_connected_dock_tabs_styled(
+                    ui,
+                    &mut tabs,
+                    egui::Id::unique("spatial_ui_kit.connected_tabs.styled_test"),
+                    &mut Labels,
+                    egui::Color32::from_rgb(40, 44, 52),
+                    &style,
+                    &mut Named,
+                );
+            },
+        ));
+        shapes = out.shapes.len();
+    }
+    assert!(shapes > 0);
+    assert_eq!(tabs.main_surface().num_tabs(), 3);
+}
+
+#[test]
+fn the_picture_sits_left_of_the_close_x_slot() {
+    let tab = Rect::from_min_max(Pos2::new(100.0, 0.0), Pos2::new(260.0, 32.0));
+    let slot = picture_slot(tab, 16.0, 10.0);
+    assert_eq!(slot.width(), 16.0);
+    // The X's 18 point slot at the right stays free.
+    assert!(slot.right() <= tab.right() - 18.0 + 0.5, "picture under the X: {slot:?}");
+    assert!(slot.right() >= tab.right() - 18.0 - 0.5, "gap too wide: {slot:?}");
+}
+
+#[test]
+fn the_widest_cap_counts_the_picture_and_the_close_room() {
+    let shown = fit_title_budget_check();
+    assert!(shown <= WIDEST_TAB_WIDTH, "tab {shown} wider than 212");
+}
+
+#[test]
+fn the_cap_applies_only_when_widest_tab_is_set() {
+    assert_eq!(ConnectedTabsStyle::default().widest_tab, None);
+    let long = "A name much longer than the widest tab allows, on and on";
+    assert_eq!(cut_tab_name(long, "", 10_000.0, text_width), long);
+}
+
+/// The widest-tab check: a long name with a picture and the close room, cut to
+/// the cap. Returns the width the tab would be (text, padding, picture, close room).
+fn fit_title_budget_check() -> f32 {
+    let (pic, close) = (16.0, 10.0);
+    let budget = title_budget(WIDEST_TAB_WIDTH, pic, close);
+    let body = cut_tab_name("Library-Permit-Set-Very-Long-Name", ": A-102", budget, text_width);
+    text_width(&body) + pic + close + TAB_TEXT_PADDING
+}
