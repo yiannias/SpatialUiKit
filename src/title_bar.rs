@@ -15,7 +15,7 @@
 use crate::glyphs;
 use crate::off_on_switch::{
     PositionGlyph, PositionLook, PositionStop as Stop, position_switch_scale, position_switch_size,
-    position_switch_styled,
+    position_switch_styled, position_switch_styled_with_unavailable,
 };
 use crate::tooltips::ResponseTooltipExt;
 
@@ -513,6 +513,8 @@ fn switches(
         &PositionLook::default(),
         sw.menu_hidden_enabled,
         sw.disabled_hint,
+        &[],
+        "",
     ) {
         out.menu_hidden_chosen = Some(chosen == 1);
     }
@@ -538,6 +540,9 @@ fn switches(
         fills: Some(&fills),
         stop_dot,
     };
+    let guided_hint_text = guided_hint(ui.ctx());
+    let guided_out = [false, false, guided_hint_text.is_some()];
+    let guided_text = guided_hint_text.unwrap_or_default();
     if let Some(chosen) = stop_switch(
         ui,
         help_pill,
@@ -548,13 +553,16 @@ fn switches(
         &look,
         sw.help_enabled,
         sw.disabled_hint,
+        &guided_out,
+        &guided_text,
     ) {
         out.help_chosen = Some(chosen);
     }
 }
 
 /// One stop switch. A disabled one is drawn dimmed and takes no click; its
-/// hover hint still names it. Returns the newly chosen stop, if any.
+/// hover hint still names it. `unavailable` marks single stops out of reach
+/// (see [`set_guided_help_unavailable`]). Returns the newly chosen stop, if any.
 #[allow(clippy::too_many_arguments)]
 fn stop_switch(
     ui: &mut egui::Ui,
@@ -566,9 +574,21 @@ fn stop_switch(
     look: &PositionLook<'_>,
     enabled: bool,
     disabled_hint: &str,
+    unavailable: &[bool],
+    unavailable_hint: &str,
 ) -> Option<usize> {
     if enabled {
-        return position_switch_styled(ui, rect, id, current, stops, glyph, look);
+        return position_switch_styled_with_unavailable(
+            ui,
+            rect,
+            id,
+            current,
+            stops,
+            glyph,
+            look,
+            unavailable,
+            unavailable_hint,
+        );
     }
     ui.scope(|ui| {
         ui.disable();
@@ -577,6 +597,32 @@ fn stop_switch(
     ui.interact(rect, id.with("disabled_hint"), egui::Sense::hover())
         .disabled_hover_hint(disabled_hint);
     None
+}
+
+/// The memory key for the hint that marks the Guided help stop out of reach.
+fn guided_hint_id() -> egui::Id {
+    egui::Id::NULL.with("spatial_ui_kit.title_bar.guided_help_hint")
+}
+
+/// Marks the Guided stop of the help switch as out of reach, or makes it
+/// available again. While marked, the stop is drawn dimmed, choosing it (click,
+/// drag or keys) reports nothing and the switch stays where it was, and hovering
+/// it shows `hint`. `None` makes it available, which is the default. Off and
+/// Brief are not affected.
+pub fn set_guided_help_unavailable(ctx: &egui::Context, hint: Option<&str>) {
+    ctx.memory_mut(|m| match hint {
+        Some(text) => {
+            m.data.insert_temp(guided_hint_id(), text.to_owned());
+        }
+        None => {
+            m.data.remove::<String>(guided_hint_id());
+        }
+    });
+}
+
+/// The hint while the Guided stop is out of reach, else `None`.
+fn guided_hint(ctx: &egui::Context) -> Option<String> {
+    ctx.memory(|m| m.data.get_temp::<String>(guided_hint_id()))
 }
 
 fn toggle_maximized(ctx: &egui::Context) {
@@ -910,6 +956,42 @@ mod tests {
         setup.menu_enabled = true;
         setup.help_enabled = true;
         assert!(sweep(&setup), "the control sweep never reached a switch");
+    }
+
+    /// Clicks every 2 points along the switches and reports which help stops
+    /// were chosen: `(Guided chosen, Off chosen)`.
+    fn help_sweep(ctx: &egui::Context, setup: &Setup, width: f32) -> (bool, bool) {
+        let mut guided = false;
+        let mut off = false;
+        let mut x = width - 3.0 * 44.0 - 260.0;
+        while x < width - 3.0 * 44.0 - 2.0 {
+            let reply = click_at(ctx, setup, width, Pos2::new(x, 16.0));
+            guided |= reply.help_chosen == Some(2);
+            off |= reply.help_chosen == Some(0);
+            x += 2.0;
+        }
+        (guided, off)
+    }
+
+    /// Guided marked unavailable: a click sweep never chooses it, Off still
+    /// can be chosen, and clearing the mark makes Guided a choice again.
+    #[test]
+    fn a_guided_stop_marked_unavailable_reports_no_help_choice() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let width = 1200.0;
+        let setup = Setup::new("Drawing 1 > Workspace 1");
+
+        set_guided_help_unavailable(&ctx, Some("Needs the Pro plan"));
+        assert_eq!(guided_hint(&ctx).as_deref(), Some("Needs the Pro plan"));
+        let (guided, off) = help_sweep(&ctx, &setup, width);
+        assert!(!guided, "an unavailable Guided stop reported a choice");
+        assert!(off, "Off must still be a choice while Guided is unavailable");
+
+        set_guided_help_unavailable(&ctx, None);
+        assert_eq!(guided_hint(&ctx), None, "None makes Guided available again");
+        let (guided, _) = help_sweep(&ctx, &setup, width);
+        assert!(guided, "with Guided available the sweep reaches it");
     }
 
     /// The y where a central panel's content starts, placed below the row.

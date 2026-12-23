@@ -11,6 +11,7 @@
 //! Colours come from the theme ([`crate::interface_tokens::theme_colors`]);
 //! the built-in Light look falls back to its own visuals.
 
+use crate::tooltips::ResponseTooltipExt;
 use egui::{Color32, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 /// Text size of the segment labels before the text scale (the 11 px minimum).
@@ -475,9 +476,37 @@ pub fn position_switch_styled(
     glyph: PositionGlyph,
     look: &PositionLook<'_>,
 ) -> Option<usize> {
+    position_switch_styled_with_unavailable(ui, rect, id, current, stops, glyph, look, &[], "")
+}
+
+/// [`position_switch_styled`] with some stops out of reach. `unavailable[i]` is
+/// `true` for a stop that cannot be chosen; stops past the end of the slice are
+/// available. Such a stop is drawn dimmed, a click or arrow key that would
+/// choose it reports nothing and the knob stays put, and hovering it shows
+/// `hint` in place of the stop's own card.
+#[allow(clippy::too_many_arguments)]
+pub fn position_switch_styled_with_unavailable(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    current: usize,
+    stops: &[PositionStop],
+    glyph: PositionGlyph,
+    look: &PositionLook<'_>,
+    unavailable: &[bool],
+    hint: &str,
+) -> Option<usize> {
     let positions = stops.len();
     let scale = rect.height() / 22.0;
     let current = current.min(positions.saturating_sub(1));
+    let is_out = |index: usize| unavailable.get(index).copied().unwrap_or(false);
+    let dim = |index: usize, color: egui::Color32| {
+        if is_out(index) {
+            color.gamma_multiply(0.45)
+        } else {
+            color
+        }
+    };
     let response = ui.interact(rect, id, egui::Sense::click());
     let mut chosen = None;
     if let Some(pointer) = response
@@ -513,6 +542,8 @@ pub fn position_switch_styled(
         }
     }
 
+    // A stop out of reach reports nothing, and the knob stays where it was.
+    chosen = chosen.filter(|index| !is_out(*index));
     let shown = chosen.unwrap_or(current);
     let visuals = ui.visuals();
     // The track and edge are the on/off switch's own off colours (S1,
@@ -545,7 +576,7 @@ pub fn position_switch_styled(
     for index in 0..positions {
         let at = egui::pos2(position_stop_x(rect, index, positions), rect.center().y);
         if index == shown {
-            painter.circle_filled(at, 8.0 * scale, knob);
+            painter.circle_filled(at, 8.0 * scale, dim(index, knob));
             if glyph == PositionGlyph::Lines {
                 for dy in [-2.5, 0.0, 2.5] {
                     painter.line_segment(
@@ -566,7 +597,7 @@ pub fn position_switch_styled(
                 );
             }
         } else {
-            painter.circle_filled(at, 2.0 * scale, dot);
+            painter.circle_filled(at, 2.0 * scale, dim(index, dot));
         }
     }
     if response.has_focus() {
@@ -586,8 +617,14 @@ pub fn position_switch_styled(
         ui.label(egui::RichText::new(stops[shown].title).strong());
         ui.label(detail);
     };
+    let hovered_out = response
+        .hover_pos()
+        .is_some_and(|at| is_out(position_stop_at(rect, at.x, positions)));
     if response.has_focus() && !response.hovered() {
         response.show_tooltip_ui(|ui| card(ui, "Use arrow keys to change"));
+    } else if hovered_out {
+        // Same hint a dimmed switch gives: it says why the stop cannot be chosen.
+        let _ = response.clone().disabled_hover_hint(hint);
     } else {
         response.on_hover_ui(|ui| card(ui, stops[shown].detail));
     }
@@ -1163,5 +1200,85 @@ mod knob_size_tests {
             at_150.x,
             at_150.y
         );
+    }
+
+    /// One frame of a three-stop position switch (Off, Brief, Guided) with the
+    /// knob on Brief. Returns the stop the frame chose, if any.
+    fn stop_frame(ctx: &egui::Context, unavailable: &[bool], events: Vec<egui::Event>) -> Option<usize> {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 22.0));
+        let stops = [
+            PositionStop { title: "Help: Off", detail: "" },
+            PositionStop { title: "Help: Brief", detail: "" },
+            PositionStop { title: "Help: Guided", detail: "" },
+        ];
+        let mut chosen = None;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 60.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                chosen = position_switch_styled_with_unavailable(
+                    ui,
+                    rect,
+                    egui::Id::NULL.with("stop_test"),
+                    1,
+                    &stops,
+                    PositionGlyph::None,
+                    &PositionLook::default(),
+                    unavailable,
+                    "Needs the Pro plan",
+                );
+            },
+        );
+        let _ = crate::layout_output(output);
+        chosen
+    }
+
+    /// A stop marked unavailable takes no click and no arrow key: the frame
+    /// reports nothing, so the knob stays on Brief. The same arrow key, with
+    /// the stop available, chooses it, so the key path itself works.
+    #[test]
+    fn an_unavailable_stop_takes_no_click_or_arrow_key_and_the_knob_stays() {
+        use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let guided_out = [false, false, true];
+        let guided = Pos2::new(99.0, 21.0);
+        let brief = Pos2::new(60.0, 21.0);
+        let press = |at: Pos2, pressed: bool| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        stop_frame(&ctx, &guided_out, Vec::new());
+        stop_frame(&ctx, &guided_out, Vec::new());
+
+        stop_frame(&ctx, &guided_out, vec![Event::PointerMoved(guided)]);
+        stop_frame(&ctx, &guided_out, vec![Event::PointerMoved(guided), press(guided, true)]);
+        let clicked = stop_frame(&ctx, &guided_out, vec![press(guided, false)]);
+        assert_eq!(clicked, None, "a click on the unavailable Guided stop reports nothing");
+
+        // A click on Brief, the knob's own stop, gives the switch the focus.
+        stop_frame(&ctx, &guided_out, vec![Event::PointerMoved(brief)]);
+        stop_frame(&ctx, &guided_out, vec![Event::PointerMoved(brief), press(brief, true)]);
+        stop_frame(&ctx, &guided_out, vec![press(brief, false)]);
+        let right = Event::Key {
+            key: Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let keyed = stop_frame(&ctx, &guided_out, vec![right.clone()]);
+        assert_eq!(keyed, None, "the arrow key takes no unavailable stop");
+
+        let control = stop_frame(&ctx, &[], vec![right]);
+        assert_eq!(control, Some(2), "with Guided available the same arrow key chooses it");
     }
 }

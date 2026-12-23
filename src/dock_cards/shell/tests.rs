@@ -10,18 +10,49 @@ use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, RawInput};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum TestTab {
     Plain,
+    Long,
 }
 
 impl CardTab for TestTab {
     fn saved_name(&self) -> String {
-        "plain".to_owned()
+        match self {
+            TestTab::Plain => "plain",
+            TestTab::Long => "long",
+        }
+        .to_owned()
     }
     fn from_saved_name(name: &str) -> Option<Self> {
-        (name == "plain").then_some(TestTab::Plain)
+        match name {
+            "plain" => Some(TestTab::Plain),
+            "long" => Some(TestTab::Long),
+            _ => None,
+        }
     }
     fn title(&self) -> String {
-        "Plain".to_owned()
+        match self {
+            TestTab::Plain => "Plain".to_owned(),
+            TestTab::Long => "A very long card name for the fold title".to_owned(),
+        }
     }
+}
+
+/// Every text the frame paints, with its rectangle.
+fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
+    fn walk(shape: &egui::Shape, found: &mut Vec<(String, Rect)>) {
+        match shape {
+            egui::Shape::Vec(list) => list.iter().for_each(|s| walk(s, found)),
+            egui::Shape::Text(text) => found.push((
+                text.galley.text().to_owned(),
+                Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut found);
+    }
+    found
 }
 
 /// The whole window, in points.
@@ -99,6 +130,11 @@ struct Driver {
     modal: bool,
     /// When true, the card body claims every right click it sees.
     claim_right_clicks: bool,
+    /// When set, a clickable area in a higher layer covers this rectangle, as
+    /// a menu or popup does over a card's edge.
+    cover: Option<Rect>,
+    /// The texts the last frame painted.
+    texts: Vec<(String, Rect)>,
 }
 
 impl Driver {
@@ -110,6 +146,8 @@ impl Driver {
             bodies: 0,
             modal: false,
             claim_right_clicks: false,
+            cover: None,
+            texts: Vec::new(),
         }
     }
 
@@ -127,9 +165,20 @@ impl Driver {
         let mut bodies = 0;
         let modal = self.modal;
         let claim_right_clicks = self.claim_right_clicks;
-        let _ = crate::layout_output(ctx.run_ui(raw, |ui| {
+        let cover = self.cover;
+        let output = crate::layout_output(ctx.run_ui(raw, |ui| {
             if modal {
                 crate::modal::modal_cover(ui.ctx());
+            }
+            if let Some(cover) = cover {
+                egui::Area::new(egui::Id::NULL.with("test_cover"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(cover.min)
+                    .constrain(false)
+                    .show(ui.ctx(), |ui| {
+                        // Content that fills the cover, so the area's hit rectangle is the cover.
+                        let (_, _) = ui.allocate_exact_size(cover.size(), egui::Sense::click());
+                    });
             }
             let input = CardInput {
                 free: free(),
@@ -162,6 +211,7 @@ impl Driver {
                 |_, _| {},
             ));
         }));
+        self.texts = painted_texts(&output);
         self.bodies += bodies;
         let outcome = outcome.expect("show_card ran");
         self.rect = outcome.rect;
@@ -482,4 +532,175 @@ fn a_claim_lasts_only_for_its_own_frame() {
     run.frame(&mut c, vec![right_click(at, true)]);
     let next = run.frame(&mut c, vec![right_click(at, false)]);
     assert!(next.menu_response.is_some(), "the next click without a claim opens the menu");
+}
+
+/// A press or release with the given button, for the non-primary tests.
+fn button_of(pos: Pos2, pressed: bool, which: PointerButton) -> Event {
+    Event::PointerButton {
+        pos,
+        button: which,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// A press on `grip` covered by a menu in a higher layer, then a drag to
+/// `to`. The card must not resize or move, and must not leave a resize running.
+fn covered_grip_does_nothing(grip: Pos2, to: Pos2) {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    run.cover = Some(Rect::from_center_size(grip, vec2(40.0, 24.0)));
+    run.frame(&mut c, Vec::new());
+    run.frame(&mut c, vec![hover(grip)]);
+    run.frame(&mut c, vec![button(grip, true)]);
+    run.frame(&mut c, vec![hover(to)]);
+    let out = run.frame(&mut c, vec![button(to, false)]);
+    assert!(c.resize_edge.is_none(), "a press under a higher layer starts no resize");
+    assert!(
+        (out.rect.width() - rect.width()).abs() < 0.5
+            && (out.rect.height() - rect.height()).abs() < 0.5,
+        "a menu over the edge must not resize the card: was {rect:?}, now {:?}",
+        out.rect
+    );
+    assert!(out.width_update.is_none());
+}
+
+#[test]
+fn a_press_under_a_menu_on_the_bottom_edge_does_not_resize() {
+    let rect = start_rect();
+    let grip = pos2(rect.center().x, rect.bottom() - 4.0);
+    covered_grip_does_nothing(grip, grip + vec2(0.0, -100.0));
+}
+
+#[test]
+fn a_press_under_a_menu_on_the_right_edge_does_not_resize() {
+    let rect = start_rect();
+    let grip = pos2(rect.right() - 4.0, rect.center().y);
+    covered_grip_does_nothing(grip, grip + vec2(60.0, 0.0));
+}
+
+#[test]
+fn a_middle_or_right_drag_on_the_strip_does_not_move_the_card() {
+    for which in [PointerButton::Middle, PointerButton::Secondary] {
+        let rect = start_rect();
+        let (mut run, mut c) = setup(rect);
+        let at = strip_point(rect);
+        let to = at + vec2(80.0, 0.0);
+        run.frame(&mut c, vec![hover(at)]);
+        run.frame(&mut c, vec![button_of(at, true, which)]);
+        run.frame(&mut c, vec![hover(to)]);
+        let out = run.frame(&mut c, vec![button_of(to, false, which)]);
+        assert!(c.drag_origin.is_none(), "{which:?}: no strip drag may start");
+        assert!(
+            (out.rect.left() - rect.left()).abs() < 0.5,
+            "{which:?}: the card must not move, was {rect:?}, now {:?}",
+            out.rect
+        );
+        // Nothing is held now, so moving the pointer must not move the card.
+        let later = run.frame(&mut c, vec![hover(to + vec2(40.0, 0.0))]);
+        assert!(
+            (later.rect.left() - out.rect.left()).abs() < 0.5,
+            "{which:?}: the card must not follow the pointer afterwards"
+        );
+    }
+}
+
+#[test]
+fn a_folded_card_does_not_resize_its_height_from_the_bottom() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    c.collapsed = true;
+    run.frame(&mut c, Vec::new());
+    let grips = [
+        pos2(rect.center().x, rect.bottom() - 4.0),
+        pos2(rect.left() + 4.0, rect.bottom() - 4.0),
+        pos2(rect.right() - 4.0, rect.bottom() - 4.0),
+    ];
+    for grip in grips {
+        let to = grip + vec2(0.0, -100.0);
+        run.frame(&mut c, vec![hover(grip)]);
+        run.frame(&mut c, vec![button(grip, true)]);
+        run.frame(&mut c, vec![hover(to)]);
+        let out = run.frame(&mut c, vec![button(to, false)]);
+        assert_eq!(c.manual_height, Some(200.0), "grip {grip:?} changed the open height");
+        assert!(
+            (out.rect.height() - rect.height()).abs() < 0.5,
+            "grip {grip:?} changed the folded height to {}",
+            out.rect.height()
+        );
+    }
+}
+
+#[test]
+fn a_folded_card_keeps_its_right_handle_for_width() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    c.collapsed = true;
+    run.frame(&mut c, Vec::new());
+    let grip = pos2(rect.right() - 4.0, rect.center().y);
+    let to = grip + vec2(60.0, 0.0);
+    run.frame(&mut c, vec![hover(grip)]);
+    run.frame(&mut c, vec![button(grip, true)]);
+    run.frame(&mut c, vec![hover(to)]);
+    let out = run.frame(&mut c, vec![button(to, false)]);
+    assert!(
+        (out.rect.width() - 360.0).abs() < 0.5,
+        "a folded card still widens from its right handle, got {}",
+        out.rect.width()
+    );
+}
+
+/// The text the frame paints at `rect`'s strip, by its text.
+fn find_text(texts: &[(String, Rect)], text: &str) -> Option<Rect> {
+    texts.iter().find(|(t, _)| t == text).map(|(_, r)| *r)
+}
+
+#[test]
+fn a_folded_card_shows_its_front_tab_name_left_and_centred() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    c.collapsed = true;
+    run.frame(&mut c, Vec::new());
+    let shown = find_text(&run.texts, "Plain").expect("the folded card paints its tab name");
+    assert!(
+        (shown.left() - (rect.left() + 8.0)).abs() < 1.0,
+        "the name starts 8 points in: card left {}, name left {}",
+        rect.left(),
+        shown.left()
+    );
+    assert!(
+        (shown.center().y - rect.center().y).abs() < 1.5,
+        "the name is vertically centred: card centre {}, name centre {}",
+        rect.center().y,
+        shown.center().y
+    );
+    assert!((run.rect.height() - rect.height()).abs() < 0.5, "the folded height is unchanged");
+}
+
+#[test]
+fn a_long_folded_card_name_is_cut_with_an_ellipsis_on_one_line() {
+    let rect = Rect::from_min_size(pos2(200.0, 200.0), vec2(150.0, 200.0));
+    let mut run = Driver::new(rect);
+    let mut c = card(rect);
+    c.tabs = egui_dock::DockState::new(vec![TestTab::Long]);
+    run.frame(&mut c, Vec::new());
+    run.frame(&mut c, Vec::new());
+    c.collapsed = true;
+    run.frame(&mut c, Vec::new());
+    let (text, shown) = run
+        .texts
+        .iter()
+        .find(|(t, _)| t.starts_with("A very"))
+        .cloned()
+        .expect("the long name is painted");
+    // The galley keeps the full text and elides it on screen, so the painted
+    // width is what shows the cut: it must fit between the 8 point insets.
+    assert!(
+        shown.width() <= rect.width() - 16.0 + 0.5,
+        "the name is cut to the card's inner width: {}",
+        shown.width()
+    );
+    assert!(shown.right() <= rect.right() - 8.0 + 0.5, "the name stays inside the card");
+    assert!(shown.height() < 30.0, "the name is one line");
+    assert!(text.starts_with("A very"), "the name is the front tab's title: {text:?}");
 }

@@ -59,6 +59,30 @@ fn secondary_claimed_this_frame(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<u64>(claim_id())) == Some(pass)
 }
+/// The id of a card's own area. The area and its layer both use it.
+fn card_area_id(card_id: CardId) -> egui::Id {
+    egui::Id::NULL.with(("spatial_ui_kit.dock_card", card_id.0))
+}
+
+/// True when something other than this card's own area is the top layer at
+/// `at`, such as a menu, popup or scroll bar drawn over the card's edge.
+fn covered_by_higher_layer(ctx: &egui::Context, card_layer: egui::LayerId, at: Pos2) -> bool {
+    ctx.layer_id_at(at).is_some_and(|top| top != card_layer)
+}
+
+/// The title a folded card shows: the front tab of its first tab group that
+/// has tabs, else the first tab, else "Panels".
+fn front_tab_title<T: CardTab>(card: &DockCard<T>) -> String {
+    card.tabs
+        .main_surface()
+        .iter()
+        .filter_map(|node| node.get_leaf())
+        .find(|leaf| !leaf.tabs.is_empty())
+        .and_then(|leaf| leaf.tabs.get(leaf.active.0).or_else(|| leaf.tabs.first()))
+        .map(|tab| tab.title())
+        .unwrap_or_else(|| "Panels".to_owned())
+}
+
 /// True while the cards must ignore the pointer.
 fn cards_inert(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.top_modal_layer().is_some())
@@ -189,9 +213,16 @@ pub fn show_card<T: CardTab>(
 
     let docked_left = (rect.left() - free.left()).abs() <= 1.0;
     let docked_right = (rect.right() - free.right()).abs() <= 1.0;
+    let folded = card.collapsed;
     let pointer_resize_edge =
-        pointer.and_then(|at| resize_edge_at(rect, docked_left, docked_right, at));
-    if pointer_pressed && !inert && card.resize_edge.is_none() {
+        pointer.and_then(|at| resize_edge_at(rect, docked_left, docked_right, folded, at));
+    // A press under a menu or popup that sits above this card belongs to that
+    // surface, so it starts no resize.
+    let card_layer = egui::LayerId::new(input.layer.order(), card_area_id(card_id));
+    let press_covered = press_origin
+        .or(pointer)
+        .is_some_and(|at| covered_by_higher_layer(ctx, card_layer, at));
+    if pointer_pressed && !inert && !press_covered && card.resize_edge.is_none() {
         if let Some(edge) = pointer_resize_edge {
             card.resize_origin = Some(rect);
             card.resize_pointer_origin = press_origin.or(pointer);
@@ -231,10 +262,12 @@ pub fn show_card<T: CardTab>(
             }
             CardResizeEdge::Bottom => {}
         }
-        if matches!(
-            edge,
-            CardResizeEdge::Bottom | CardResizeEdge::BottomLeft | CardResizeEdge::BottomRight
-        ) {
+        if !card.collapsed
+            && matches!(
+                edge,
+                CardResizeEdge::Bottom | CardResizeEdge::BottomLeft | CardResizeEdge::BottomRight
+            )
+        {
             card.manual_height =
                 Some((origin.height() + delta.y).clamp(MIN_HEIGHT, free.height().max(MIN_HEIGHT)));
         }
@@ -260,7 +293,7 @@ pub fn show_card<T: CardTab>(
         ctx.set_cursor_icon(cursor_for(edge));
     }
 
-    let shown = egui::Area::new(egui::Id::NULL.with(("spatial_ui_kit.dock_card", card_id.0)))
+    let shown = egui::Area::new(card_area_id(card_id))
         .order(input.layer.order())
         .fixed_pos(rect.min)
         // The card owns exactly its resolved rectangle: Area's default
@@ -283,7 +316,7 @@ pub fn show_card<T: CardTab>(
                 ui.scope_id().with("title_drag"),
                 egui::Sense::click_and_drag(),
             );
-            if !inert && drag.double_clicked() {
+            if !inert && drag.double_clicked_by(egui::PointerButton::Primary) {
                 card.collapsed = !card.collapsed;
             }
 
@@ -340,6 +373,25 @@ pub fn show_card<T: CardTab>(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeSouthEast);
             }
 
+            if card.collapsed {
+                // A folded card shows its front tab's name, left after 8 points
+                // and centred up and down in the card, cut with an ellipsis.
+                let name_rect = Rect::from_min_max(
+                    pos2(rect.left() + 8.0, rect.top()),
+                    pos2(rect.right() - 8.0, rect.bottom()),
+                );
+                let mut name_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(name_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                let ink = name_ui.visuals().text_color();
+                name_ui.add(
+                    egui::Label::new(egui::RichText::new(front_tab_title(card)).color(ink))
+                        .truncate(),
+                );
+            }
+
             if !card.collapsed {
                 let inner = rect.shrink2(vec2(8.0, 14.0));
                 let body_rect = Rect::from_min_max(
@@ -356,7 +408,7 @@ pub fn show_card<T: CardTab>(
                 body(&mut content, &mut *card);
             }
 
-            if !inert && drag.drag_started() {
+            if !inert && drag.drag_started_by(egui::PointerButton::Primary) {
                 card.drag_origin = Some(rect);
                 card.drag_pointer_origin = press_origin.or(pointer);
             }
@@ -386,7 +438,7 @@ pub fn show_card<T: CardTab>(
         next_z = next_z.saturating_add(1);
     }
 
-    if !inert && title_drag.dragged() {
+    if !inert && title_drag.dragged_by(egui::PointerButton::Primary) {
         if card.drag_origin.is_none() {
             card.drag_origin = Some(rect);
             card.drag_pointer_origin = press_origin.or(pointer);
@@ -452,9 +504,30 @@ fn resize_edge_at(
     rect: Rect,
     docked_left: bool,
     docked_right: bool,
+    folded: bool,
     at: Pos2,
 ) -> Option<CardResizeEdge> {
     let h = RESIZE_HANDLE;
+    if folded {
+        // A folded card has no bottom edge: its side handles run the full
+        // height below the strip, so a corner still widens it and nothing
+        // changes its height.
+        let left = Rect::from_min_max(
+            pos2(rect.left(), rect.top() + h),
+            pos2(rect.left() + h, rect.bottom()),
+        );
+        let right = Rect::from_min_max(
+            pos2(rect.right() - h, rect.top() + h),
+            pos2(rect.right(), rect.bottom()),
+        );
+        return if !docked_left && left.contains(at) {
+            Some(CardResizeEdge::Left)
+        } else if !docked_right && right.contains(at) {
+            Some(CardResizeEdge::Right)
+        } else {
+            None
+        };
+    }
     let left = Rect::from_min_max(
         pos2(rect.left(), rect.top() + h),
         pos2(rect.left() + h, rect.bottom() - h),
