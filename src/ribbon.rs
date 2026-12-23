@@ -537,6 +537,34 @@ fn current_pod_fill_id() -> egui::Id {
     egui::Id::unique("spatial_ui_kit::ribbon::current_pod_fill")
 }
 
+/// egui temp-data key for the label of the pod drawn most recently.
+fn current_pod_label_id() -> egui::Id {
+    egui::Id::unique("spatial_ui_kit::ribbon::current_pod_label")
+}
+
+/// egui temp-data key holding the frame a pull-down was last drawn in, and
+/// the label of the pod it grows from.
+fn pull_down_shown_id() -> egui::Id {
+    egui::Id::unique("spatial_ui_kit::ribbon::pull_down_shown")
+}
+
+/// Records that a pull-down is drawn this frame, from the pod `pod`.
+fn mark_pull_down_shown(ctx: &egui::Context, pod: Option<String>) {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(pull_down_shown_id(), (now, pod)));
+}
+
+/// Whether the pull-down of pod `label` was drawn this frame or the one
+/// before. Pods are drawn before their pull-down, so a pod reads the
+/// previous frame's stamp. Other pods in the row never match.
+fn pull_down_shown_recently(ctx: &egui::Context, label: &str) -> bool {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<(u64, Option<String>)>(pull_down_shown_id()))
+        .is_some_and(|(stamp, pod)| {
+            stamp.saturating_add(1) >= now && pod.as_deref() == Some(label)
+        })
+}
+
 /// egui temp-data key for that pod's own corner radius -- read back by
 /// [`draw_flyout_column`] so its combined pod+column paint uses the exact
 /// radius the pod itself was drawn with, rather than a value recomputed
@@ -619,6 +647,14 @@ fn module_frame_at(
     // style isn't the ribbon's themed one, so reading `window_fill()` there
     // gave a different color than the pod it grows out of.
     let pod_fill = style.fill.unwrap_or_else(|| ui.visuals().window_fill());
+    // While this pod's pull-down is open, the pod is solid, so a see-through pod
+    // does not show the panel behind it. Other pods and closed pods keep their fill.
+    ui.data_mut(|d| d.insert_temp(current_pod_label_id(), label.to_string()));
+    let pod_fill = if pull_down_shown_recently(ui.ctx(), label) {
+        pod_fill.to_opaque()
+    } else {
+        pod_fill
+    };
     ui.data_mut(|d| d.insert_temp(current_pod_fill_id(), pod_fill));
     ui.data_mut(|d| d.insert_temp(current_pod_radius_id(), frame_radius));
     if ui.is_rect_visible(outer_rect) && outer_rect.width() > 0.5 {
@@ -1607,6 +1643,8 @@ fn draw_flyout_column<A>(
     presence: crate::motion::PresenceFrame,
 ) -> Option<usize> {
     let ctx = ui.ctx().clone();
+    let pod_label = ctx.data(|d| d.get_temp::<String>(current_pod_label_id()));
+    mark_pull_down_shown(&ctx, pod_label);
     let style = host.module_frame_style();
     let button_size = host.button_size();
     let item_h = button_size.y;

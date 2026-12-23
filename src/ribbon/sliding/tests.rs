@@ -24,6 +24,8 @@ struct TestHost {
     /// The fly-out cue as the ribbon last set it.
     flag: Cell<bool>,
     varied: bool,
+    /// Pod fill for the test; `None` keeps the default look.
+    fill: Option<egui::Color32>,
 }
 
 impl TestHost {
@@ -39,6 +41,12 @@ impl TestHost {
 impl RibbonHost for TestHost {
     fn set_has_flyout(&self, has_flyout: bool) {
         self.flag.set(has_flyout);
+    }
+    fn module_frame_style(&self) -> ModuleFrameStyle {
+        ModuleFrameStyle {
+            fill: self.fill,
+            ..ModuleFrameStyle::default()
+        }
     }
 
     fn button_width(&self, _ui: &egui::Ui, key: &str, _label: &str) -> f32 {
@@ -755,6 +763,98 @@ fn frame_shapes(
     let shapes = full.shapes.clone();
     let _ = crate::layout_output(full);
     shapes
+}
+
+/// Every filled rect in `shapes` with its fill, in draw order (nested shape lists included).
+fn filled_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, egui::Color32)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(Rect, egui::Color32)>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
+/// Translucent pod fill: a second paint over the pod shows as a darker patch,
+/// and the words behind a see-through pull-down show through it.
+const SEE_THROUGH: egui::Color32 = egui::Color32::from_rgba_premultiplied(30, 31, 36, 140);
+
+#[test]
+fn an_open_pulldown_paints_its_pod_once_and_solid() {
+    let make = || {
+        vec![
+            pod_of("File", vec![with_flyout("fly"), button("g")]),
+            pod("Edit", &["e1"]),
+        ]
+    };
+    let mut run = Run::new(600.0);
+    run.host.fill = Some(SEE_THROUGH);
+    run.idle(4.0, make);
+    let pod_rect = run.pod_rects()[0];
+    let on_pod = |shapes: &[egui::epaint::ClippedShape]| -> Vec<egui::Color32> {
+        filled_rects(shapes)
+            .into_iter()
+            .filter(|(r, _)| (r.min - pod_rect.min).length() < 0.5 && (r.max - pod_rect.max).length() < 0.5)
+            .map(|(_, c)| c)
+            // A clear fill paints nothing, so it does not count as a paint.
+            .filter(|c| c.a() > 0)
+            .collect()
+    };
+
+    // Closed: the pod is painted once, see-through.
+    let closed = on_pod(&frame_shapes(&mut run, make(), Vec::new()));
+    assert_eq!(closed, vec![SEE_THROUGH], "closed: one see-through pod paint");
+
+    // Hold the pull-down open, then let go off its items: it latches.
+    let c = icon_at(&run, "other");
+    run.frame(make(), vec![moved(c), press(c)]);
+    run.idle(0.5, make);
+    run.frame(make(), vec![release(c)]);
+    run.idle(1.0, make);
+    assert!(crate::ribbon::flyout_latched(&run.ctx), "the pull-down is latched open");
+
+    let open_shapes = frame_shapes(&mut run, make(), Vec::new());
+    let open_fills = filled_rects(&open_shapes);
+    // Every visible fill that touches the pod, the corner and neck patches included.
+    let touching: Vec<_> = open_fills
+        .iter()
+        .filter(|(r, c)| c.a() > 0 && r.intersects(pod_rect))
+        .collect();
+    assert!(
+        touching.iter().all(|(_, c)| c.a() == 255),
+        "open: every fill over the pod is solid, so no patch darkens it: {touching:?}"
+    );
+    // The pod's own full-size fill is painted exactly once.
+    let pod_paints = on_pod(&open_shapes);
+    assert_eq!(pod_paints.len(), 1, "open: the pod is painted once: {pod_paints:?}");
+    assert_eq!(pod_paints[0].a(), 255, "open: the pod fill is solid");
+
+    // The other pod in the row keeps its see-through fill.
+    let edit_rect = run.pod_rects()[1];
+    let edit_fills: Vec<_> = filled_rects(&open_shapes)
+        .into_iter()
+        .filter(|(r, c)| c.a() > 0 && (r.min - edit_rect.min).length() < 0.5 && (r.max - edit_rect.max).length() < 0.5)
+        .map(|(_, c)| c)
+        .collect();
+    assert_eq!(edit_fills, vec![SEE_THROUGH], "open: the other pod stays see-through");
+
+    // The pull-down body sits under the pod: its fills are solid too.
+    let below = pod_rect.center_bottom() + egui::vec2(0.0, 4.0);
+    let column: Vec<_> = open_fills
+        .iter()
+        .filter(|(r, c)| c.a() > 0 && r.contains(below))
+        .collect();
+    assert!(!column.is_empty(), "the pull-down body is drawn: {open_fills:?}");
+    assert!(
+        column.iter().all(|(_, c)| c.a() == 255),
+        "open: the pull-down body is solid: {column:?}"
+    );
 }
 
 #[test]
