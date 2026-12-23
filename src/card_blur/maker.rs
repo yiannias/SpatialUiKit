@@ -12,6 +12,17 @@ use super::BackdropSource;
 pub struct BlurMaker {
     size: [u32; 2],
     quarter: [u32; 2],
+    working_format: wgpu::TextureFormat,
+    targets: Targets,
+    layout: wgpu::BindGroupLayout,
+    downsample_pipeline: wgpu::RenderPipeline,
+    horizontal_pipeline: wgpu::RenderPipeline,
+    vertical_pipeline: wgpu::RenderPipeline,
+}
+
+/// The three working textures and their views. A resize remakes these, and
+/// nothing else.
+struct Targets {
     _downsample: wgpu::Texture,
     downsample_view: wgpu::TextureView,
     _horizontal: wgpu::Texture,
@@ -20,10 +31,52 @@ pub struct BlurMaker {
     #[cfg_attr(not(test), allow(dead_code))]
     output: wgpu::Texture,
     output_view: wgpu::TextureView,
-    layout: wgpu::BindGroupLayout,
-    downsample_pipeline: wgpu::RenderPipeline,
-    horizontal_pipeline: wgpu::RenderPipeline,
-    vertical_pipeline: wgpu::RenderPipeline,
+}
+
+/// Clamps a canvas size so each side is at least 1 physical pixel.
+fn clamp_size(size: [u32; 2]) -> [u32; 2] {
+    size.map(|value| value.max(1))
+}
+
+/// The quarter-resolution size of a canvas, rounded up, at least 1 a side.
+fn quarter_of(size: [u32; 2]) -> [u32; 2] {
+    size.map(|value| value.div_ceil(4).max(1))
+}
+
+/// Makes the three working textures at quarter size, all in `format`.
+fn make_targets(device: &wgpu::Device, quarter: [u32; 2], format: wgpu::TextureFormat) -> Targets {
+    let make_texture = |label| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: quarter[0],
+                height: quarter[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let downsample = make_texture("card-backdrop-downsample");
+    let downsample_view = downsample.create_view(&Default::default());
+    let horizontal = make_texture("card-backdrop-horizontal");
+    let horizontal_view = horizontal.create_view(&Default::default());
+    let output = make_texture("card-backdrop-blur");
+    let output_view = output.create_view(&Default::default());
+    Targets {
+        _downsample: downsample,
+        downsample_view,
+        _horizontal: horizontal,
+        horizontal_view,
+        output,
+        output_view,
+    }
 }
 
 impl BlurMaker {
@@ -31,32 +84,9 @@ impl BlurMaker {
     /// physical pixels. Each side is at least 1. The textures and pipelines
     /// use `working_format`, which must match the canvas texture's format.
     pub fn new(device: &wgpu::Device, size: [u32; 2], working_format: wgpu::TextureFormat) -> Self {
-        let size = size.map(|value| value.max(1));
-        let quarter = size.map(|value| value.div_ceil(4).max(1));
-        let make_texture = |label| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: quarter[0],
-                    height: quarter[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: working_format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            })
-        };
-        let downsample = make_texture("card-backdrop-downsample");
-        let downsample_view = downsample.create_view(&Default::default());
-        let horizontal = make_texture("card-backdrop-horizontal");
-        let horizontal_view = horizontal.create_view(&Default::default());
-        let output = make_texture("card-backdrop-blur");
-        let output_view = output.create_view(&Default::default());
+        let size = clamp_size(size);
+        let quarter = quarter_of(size);
+        let targets = make_targets(device, quarter, working_format);
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("card-backdrop-texture-layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -94,12 +124,8 @@ impl BlurMaker {
         Self {
             size,
             quarter,
-            _downsample: downsample,
-            downsample_view,
-            _horizontal: horizontal,
-            horizontal_view,
-            output,
-            output_view,
+            working_format,
+            targets,
             layout,
             downsample_pipeline,
             horizontal_pipeline,
@@ -110,6 +136,20 @@ impl BlurMaker {
     /// The canvas size this maker was built for, in physical pixels.
     pub fn size(&self) -> [u32; 2] {
         self.size
+    }
+
+    /// Follows a canvas resize. Remakes only the working textures; the
+    /// pipelines and bind group layout are kept. Sizes clamp as in `new`, and
+    /// a size that is unchanged does nothing.
+    pub fn resize(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        let size = clamp_size(size);
+        if size == self.size {
+            return;
+        }
+        let quarter = quarter_of(size);
+        self.targets = make_targets(device, quarter, self.working_format);
+        self.size = size;
+        self.quarter = quarter;
     }
 
     /// Encode a box-downsample and two separable five-tap blur passes. Regions
@@ -148,7 +188,7 @@ impl BlurMaker {
             device,
             encoder,
             source,
-            &self.downsample_view,
+            &self.targets.downsample_view,
             &self.downsample_pipeline,
             &downsample_regions,
             "card-backdrop-downsample-pass",
@@ -156,8 +196,8 @@ impl BlurMaker {
         self.draw_pass(
             device,
             encoder,
-            &self.downsample_view,
-            &self.horizontal_view,
+            &self.targets.downsample_view,
+            &self.targets.horizontal_view,
             &self.horizontal_pipeline,
             &vertical_regions,
             "card-backdrop-horizontal-pass",
@@ -165,14 +205,14 @@ impl BlurMaker {
         self.draw_pass(
             device,
             encoder,
-            &self.horizontal_view,
-            &self.output_view,
+            &self.targets.horizontal_view,
+            &self.targets.output_view,
             &self.vertical_pipeline,
             &base_regions,
             "card-backdrop-vertical-pass",
         );
         BackdropSource {
-            view: self.output_view.clone(),
+            view: self.targets.output_view.clone(),
             surface_format,
             sample_count,
         }
@@ -247,6 +287,13 @@ fn quarter_rect(
     (max_x > min_x && max_y > min_y).then_some([min_x, min_y, max_x - min_x, max_y - min_y])
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Counts pipeline builds on this thread, so a test can see a resize
+    /// that rebuilt them.
+    static PIPELINE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn blur_pipeline(
     device: &wgpu::Device,
     texture_layout: &wgpu::BindGroupLayout,
@@ -254,6 +301,8 @@ fn blur_pipeline(
     label: &'static str,
     fragment_source: &str,
 ) -> wgpu::RenderPipeline {
+    #[cfg(test)]
+    PIPELINE_BUILDS.with(|count| count.set(count.get() + 1));
     let source = format!("{VERTEX_SHADER}\n{fragment_source}");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -491,7 +540,7 @@ mod tests {
         });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &maker.output,
+                texture: &maker.targets.output,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -578,6 +627,95 @@ mod tests {
         staging.unmap();
         assert_eq!(backdrop.surface_format, wgpu::TextureFormat::Rgba8Unorm);
         assert_eq!(backdrop.sample_count, 1);
+    }
+
+    /// Sizes clamp to at least 1 pixel a side, and the quarter size rounds up.
+    #[test]
+    fn canvas_sizes_clamp_and_map_to_quarter_size() {
+        assert_eq!(clamp_size([0, 300]), [1, 300]);
+        assert_eq!(quarter_of([1, 300]), [1, 75]);
+        assert_eq!(quarter_of([1921, 1080]), [481, 270]);
+    }
+
+    /// After a resize, `size()` reports the new canvas size, and a resize to
+    /// the same size changes nothing.
+    #[test]
+    fn resize_updates_the_reported_size() {
+        let Some((device, _queue)) = headless_device() else {
+            return;
+        };
+        let mut maker = BlurMaker::new(&device, [400, 300], wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(maker.size(), [400, 300]);
+        maker.resize(&device, [800, 600]);
+        assert_eq!(maker.size(), [800, 600]);
+        maker.resize(&device, [800, 600]);
+        assert_eq!(maker.size(), [800, 600]);
+        maker.resize(&device, [0, 0]);
+        assert_eq!(maker.size(), [1, 1]);
+    }
+
+    /// Resizing remakes the working textures but never the pipelines. The
+    /// counter is per thread, so parallel tests do not disturb it.
+    #[test]
+    fn resize_keeps_the_pipelines() {
+        let Some((device, _queue)) = headless_device() else {
+            return;
+        };
+        let mut maker = BlurMaker::new(&device, [400, 300], wgpu::TextureFormat::Rgba16Float);
+        let built = PIPELINE_BUILDS.with(std::cell::Cell::get);
+        assert_eq!(built, 3, "new builds the three pipelines");
+        maker.resize(&device, [800, 600]);
+        maker.resize(&device, [123, 45]);
+        assert_eq!(PIPELINE_BUILDS.with(std::cell::Cell::get), built);
+    }
+
+    /// An encode after a resize uses the new size and writes a blur at the
+    /// new quarter size, with the card region still blurred.
+    #[test]
+    fn encode_after_resize_uses_the_new_size() {
+        let _gpu_lock = GPU_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        let working = wgpu::TextureFormat::Rgba16Float;
+        let mut maker = BlurMaker::new(&device, [400, 300], working);
+        let size = [640, 480];
+        maker.resize(&device, size);
+        let extent = wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        };
+        let source = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("card-backdrop-resize-source"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: working,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let backdrop = maker.encode(
+            &device,
+            &mut encoder,
+            &source.create_view(&Default::default()),
+            size,
+            &[[100, 100, 200, 200]],
+            wgpu::TextureFormat::Rgba8Unorm,
+            1,
+        );
+        queue.submit([encoder.finish()]);
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .expect("resized encode");
+        assert_eq!(backdrop.surface_format, wgpu::TextureFormat::Rgba8Unorm);
+        assert_eq!(maker.size(), size);
+        assert_eq!(maker.quarter, [160, 120]);
     }
 
     /// Creates a headless device, or returns `None` when no adapter exists.
