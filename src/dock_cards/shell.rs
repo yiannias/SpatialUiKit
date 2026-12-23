@@ -40,6 +40,25 @@ pub fn set_cards_inert(ctx: &egui::Context, inert: bool) {
     ctx.memory_mut(|m| m.data.insert_temp(inert_id(), inert));
 }
 
+/// The memory key for the frame a row claimed the right click in.
+fn claim_id() -> egui::Id {
+    egui::Id::NULL.with("spatial_ui_kit.dock_cards.secondary_claim")
+}
+
+/// Lets a row inside a card's body own this frame's right click, so the
+/// card's own menu does not open over the row's menu. Call it from the body
+/// while it draws. The claim lasts only for the frame it is made in.
+pub fn claim_secondary_click(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(claim_id(), pass));
+}
+
+/// True when a row claimed this frame's right click. The shell asks this
+/// after the body has drawn.
+fn secondary_claimed_this_frame(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(claim_id())) == Some(pass)
+}
 /// True while the cards must ignore the pointer.
 fn cards_inert(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.top_modal_layer().is_some())
@@ -347,9 +366,12 @@ pub fn show_card<T: CardTab>(
     let area_response = shown.response;
 
     let pointer = ctx.input(|i| i.pointer.latest_pos());
+    // The body has drawn by now, so a row's claim in this frame is in place.
+    let claimed_in_body = secondary_claimed_this_frame(ctx);
     let secondary_on_card = secondary_clicked
         && !inert
         && !input.secondary_claimed
+        && !claimed_in_body
         && pointer.is_some_and(|at| rect.contains(at));
     let menu_response = if inert {
         None

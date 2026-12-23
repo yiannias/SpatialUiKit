@@ -624,7 +624,8 @@ fn window_button(ui: &mut egui::Ui, base: egui::Id, rect: egui::Rect, kind: Butt
             ui.painter()
                 .rect_stroke(icon, 0, stroke, egui::StrokeKind::Inside);
         }
-        ButtonKind::Close => glyphs::close_x(ui.painter(), icon, stroke_color),
+        // The X sits on the middle 60% of the glyph box, as in the app it was ported from.
+        ButtonKind::Close => glyphs::close_x(ui.painter(), icon.shrink(GLYPH_SIDE * 0.2), stroke_color),
     }
     if response.clicked() {
         match kind {
@@ -1053,5 +1054,51 @@ mod tests {
             );
             assert!((row_height(&setup.style) - height).abs() < 1e-3);
         }
+    }
+}
+
+#[cfg(test)]
+mod close_glyph_tests {
+    use super::*;
+    use egui::{Pos2, RawInput, Rect, Shape, vec2};
+
+    /// The two end-point pairs the close button paints.
+    fn close_segments() -> Vec<[Pos2; 2]> {
+        fn walk(shape: &Shape, found: &mut Vec<[Pos2; 2]>) {
+            match shape {
+                Shape::Vec(list) => list.iter().for_each(|s| walk(s, found)),
+                Shape::LineSegment { points, .. } => found.push(*points),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let output = crate::layout_output(ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let button = Rect::from_min_size(Pos2::ZERO, vec2(46.0, 32.0));
+                window_button(ui, egui::Id::NULL, button, ButtonKind::Close);
+            },
+        ));
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut found);
+        }
+        found
+    }
+
+    #[test]
+    fn the_close_x_spans_six_points_not_the_full_ten() {
+        let segments = close_segments();
+        assert_eq!(segments.len(), 2, "two lines make the X");
+        let points: Vec<Pos2> = segments.iter().flatten().copied().collect();
+        let min_x = points.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+        let max_x = points.iter().map(|p| p.x).fold(f32::MIN, f32::max);
+        let min_y = points.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        let max_y = points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!((max_x - min_x - 6.0).abs() < 0.5, "x span {}", max_x - min_x);
+        assert!((max_y - min_y - 6.0).abs() < 0.5, "y span {}", max_y - min_y);
     }
 }

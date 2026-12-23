@@ -97,6 +97,8 @@ struct Driver {
     /// When true, each frame draws the modal cover before the card, as a
     /// child window does over its parent.
     modal: bool,
+    /// When true, the card body claims every right click it sees.
+    claim_right_clicks: bool,
 }
 
 impl Driver {
@@ -107,6 +109,7 @@ impl Driver {
             rect,
             bodies: 0,
             modal: false,
+            claim_right_clicks: false,
         }
     }
 
@@ -123,6 +126,7 @@ impl Driver {
         let mut outcome = None;
         let mut bodies = 0;
         let modal = self.modal;
+        let claim_right_clicks = self.claim_right_clicks;
         let _ = crate::layout_output(ctx.run_ui(raw, |ui| {
             if modal {
                 crate::modal::modal_cover(ui.ctx());
@@ -148,6 +152,11 @@ impl Driver {
                 &input,
                 |ui, _| {
                     bodies += 1;
+                    if claim_right_clicks
+                        && ui.ctx().input(|i| i.pointer.button_clicked(PointerButton::Secondary))
+                    {
+                        claim_secondary_click(ui.ctx());
+                    }
                     ui.label("body");
                 },
                 |_, _| {},
@@ -424,4 +433,53 @@ fn inert_stops_a_right_click_menu_from_opening() {
     run.frame(&mut c, vec![secondary(true)]);
     let out = run.frame(&mut c, vec![secondary(false)]);
     assert!(out.menu_response.is_none(), "no menu opens while inert");
+}
+
+/// Right clicks on the card, one press and one release per click.
+fn right_click(at: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos: at,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[test]
+fn a_body_claim_on_a_right_click_stops_the_card_menu() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    run.claim_right_clicks = true;
+    let at = pos2(rect.center().x, rect.center().y);
+    run.frame(&mut c, vec![hover(at)]);
+    run.frame(&mut c, vec![right_click(at, true)]);
+    let out = run.frame(&mut c, vec![right_click(at, false)]);
+    assert!(out.menu_response.is_none(), "a row claimed the click, so no card menu");
+}
+
+#[test]
+fn without_a_claim_a_right_click_opens_the_card_menu() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    let at = pos2(rect.center().x, rect.center().y);
+    run.frame(&mut c, vec![hover(at)]);
+    run.frame(&mut c, vec![right_click(at, true)]);
+    let out = run.frame(&mut c, vec![right_click(at, false)]);
+    assert!(out.menu_response.is_some(), "no claim, so the card menu opens");
+}
+
+#[test]
+fn a_claim_lasts_only_for_its_own_frame() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    let at = pos2(rect.center().x, rect.center().y);
+    run.claim_right_clicks = true;
+    run.frame(&mut c, vec![hover(at)]);
+    run.frame(&mut c, vec![right_click(at, true)]);
+    let claimed = run.frame(&mut c, vec![right_click(at, false)]);
+    assert!(claimed.menu_response.is_none(), "the first click is claimed");
+    run.claim_right_clicks = false;
+    run.frame(&mut c, vec![right_click(at, true)]);
+    let next = run.frame(&mut c, vec![right_click(at, false)]);
+    assert!(next.menu_response.is_some(), "the next click without a claim opens the menu");
 }
