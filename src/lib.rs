@@ -4,6 +4,8 @@
 //! app-supplied action type and context type, and this crate never depends
 //! on either app's domain crates.
 
+#[cfg(feature = "blur")]
+pub mod card_blur;
 pub mod choice_toggle;
 pub mod chooser;
 pub mod columns;
@@ -12,6 +14,8 @@ pub mod cursor_card;
 pub mod default_frame;
 pub mod dock;
 pub mod dropdown;
+pub mod floating_backdrop;
+pub mod floating_surface;
 pub mod folding_group;
 pub mod followed;
 pub mod font_picker;
