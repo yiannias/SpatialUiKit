@@ -594,8 +594,10 @@ fn stop_switch(
         ui.disable();
         let _ = position_switch_styled(ui, rect, id, current, stops, glyph, look);
     });
+    // This response is made outside the disabled scope, so it is enabled and
+    // needs a plain hover hint to show the reason.
     ui.interact(rect, id.with("disabled_hint"), egui::Sense::hover())
-        .disabled_hover_hint(disabled_hint);
+        .hover_hint(disabled_hint);
     None
 }
 
@@ -904,6 +906,128 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One frame at a set time, so the tooltip delay can run.
+    fn frame_at(
+        ctx: &egui::Context,
+        setup: &Setup,
+        width: f32,
+        events: Vec<Event>,
+        time: f64,
+    ) -> egui::FullOutput {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 300.0));
+        let output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = title_bar(ui, bar_for(setup), menu_titles);
+            },
+        );
+        crate::layout_output(output)
+    }
+
+    /// The x of the middle of the Guided stop, found by clicking across the
+    /// switch while Guided is available.
+    fn guided_stop_x(ctx: &egui::Context, setup: &Setup, width: f32) -> f32 {
+        let mut hits = Vec::new();
+        let mut x = width - 3.0 * 44.0 - 260.0;
+        while x < width - 3.0 * 44.0 - 2.0 {
+            if click_at(ctx, setup, width, Pos2::new(x, 16.0)).help_chosen == Some(2) {
+                hits.push(x);
+            }
+            x += 2.0;
+        }
+        let (first, last) = (hits.first(), hits.last());
+        let (first, last) = first.zip(last).expect("Guided is a choice while available");
+        (first + last) / 2.0
+    }
+
+    /// Hovering the dimmed Guided stop shows its hint after the tooltip delay.
+    #[test]
+    fn hovering_the_dimmed_guided_stop_shows_its_hint() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let width = 1200.0;
+        let setup = Setup::new("Drawing 1 > Workspace 1");
+        let guided_x = guided_stop_x(&ctx, &setup, width);
+        set_guided_help_unavailable(&ctx, Some("Needs the Pro plan"));
+        let point = Pos2::new(guided_x, 16.0);
+        let mut shown = false;
+        for frame_no in 0..30 {
+            let events = if frame_no == 0 {
+                vec![Event::PointerMoved(point)]
+            } else {
+                Vec::new()
+            };
+            let output = frame_at(&ctx, &setup, width, events, 100.0 + frame_no as f64 * 0.1);
+            shown |= find(&texts(&output), "Needs the Pro plan").is_some();
+        }
+        assert!(shown, "hovering the dimmed Guided stop never showed its hint");
+    }
+
+    /// The x of the middle of the stops that `pick` reports, found by clicking
+    /// across the switches while they are enabled.
+    fn switch_x(
+        ctx: &egui::Context,
+        setup: &Setup,
+        width: f32,
+        pick: impl Fn(&TitleBarResponse) -> bool,
+    ) -> f32 {
+        let mut hits = Vec::new();
+        let mut x = width - 3.0 * 44.0 - 260.0;
+        while x < width - 3.0 * 44.0 - 2.0 {
+            if pick(&click_at(ctx, setup, width, Pos2::new(x, 16.0))) {
+                hits.push(x);
+            }
+            x += 2.0;
+        }
+        let (first, last) = hits.first().zip(hits.last()).expect("the switch is a choice while enabled");
+        (first + last) / 2.0
+    }
+
+    /// True when hovering `point` for 30 frames shows `text`.
+    fn hover_shows(setup: &Setup, width: f32, point: Pos2, text: &str) -> bool {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut shown = false;
+        for frame_no in 0..30 {
+            let events = if frame_no == 0 {
+                vec![Event::PointerMoved(point)]
+            } else {
+                Vec::new()
+            };
+            let output = frame_at(&ctx, setup, width, events, 100.0 + frame_no as f64 * 0.1);
+            shown |= find(&texts(&output), text).is_some();
+        }
+        shown
+    }
+
+    /// A fully disabled help or menu switch shows its disabled hint on hover.
+    #[test]
+    fn a_fully_disabled_help_or_menu_switch_shows_its_hint_on_hover() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let width = 1200.0;
+        let enabled = Setup::new("Drawing 1 > Workspace 1");
+        let menu_x = switch_x(&ctx, &enabled, width, |r| r.menu_hidden_chosen.is_some());
+        let help_x = switch_x(&ctx, &enabled, width, |r| r.help_chosen.is_some());
+        let mut disabled = enabled.clone();
+        disabled.menu_enabled = false;
+        disabled.help_enabled = false;
+        let hint = "Turned off for this test";
+        assert!(
+            hover_shows(&disabled, width, Pos2::new(menu_x, 16.0), hint),
+            "a disabled menu switch never showed its hint on hover"
+        );
+        assert!(
+            hover_shows(&disabled, width, Pos2::new(help_x, 16.0), hint),
+            "a disabled help switch never showed its hint on hover"
+        );
     }
 
     /// The unsaved mark is a star after the title. The title keeps its place

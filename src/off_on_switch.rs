@@ -623,8 +623,9 @@ pub fn position_switch_styled_with_unavailable(
     if response.has_focus() && !response.hovered() {
         response.show_tooltip_ui(|ui| card(ui, "Use arrow keys to change"));
     } else if hovered_out {
-        // Same hint a dimmed switch gives: it says why the stop cannot be chosen.
-        let _ = response.clone().disabled_hover_hint(hint);
+        // The switch itself is enabled (only this stop is dimmed), so the hint
+        // is a plain hover hint. It says why the stop cannot be chosen.
+        let _ = response.clone().hover_hint(hint);
     } else {
         response.on_hover_ui(|ui| card(ui, stops[shown].detail));
     }

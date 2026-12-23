@@ -224,8 +224,12 @@ pub fn show_card<T: CardTab>(
     let press_covered = press_origin
         .or(pointer)
         .is_some_and(|at| covered_by_higher_layer(ctx, card_layer, at));
+    // The card's state before a resize starts this frame, so a press that a
+    // widget in the body takes can undo the start (see below).
+    let mut started_resize = None;
     if pointer_pressed && !inert && !press_covered && card.resize_edge.is_none() {
         if let Some(edge) = pointer_resize_edge {
+            started_resize = Some((rect, card.width, card.anchor, card.manual_height));
             card.resize_origin = Some(rect);
             card.resize_pointer_origin = press_origin.or(pointer);
             card.resize_edge = Some(edge);
@@ -291,7 +295,10 @@ pub fn show_card<T: CardTab>(
             width_update = Some((card.id, card.width));
         }
     }
-    if let (false, Some(edge)) = (inert, card.resize_edge.or(pointer_resize_edge)) {
+    // Only an edge that is already resizing sets the cursor here. A hovered
+    // handle sets its own cursor inside the area, so a scroll bar in the edge
+    // zone does not show a resize cursor.
+    if let (false, Some(edge)) = (inert, card.resize_edge) {
         ctx.set_cursor_icon(cursor_for(edge));
     }
 
@@ -374,6 +381,22 @@ pub fn show_card<T: CardTab>(
             if !inert && (right_corner.hovered() || right_corner.dragged()) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeSouthEast);
             }
+            // The handle that took this frame's press, if any. A widget in the
+            // body above the handles (a scroll bar) takes the press instead,
+            // and then no handle reports it.
+            let handle_pressed = if left_corner.is_pointer_button_down_on() {
+                Some(CardResizeEdge::BottomLeft)
+            } else if right_corner.is_pointer_button_down_on() {
+                Some(CardResizeEdge::BottomRight)
+            } else if resize_height.is_pointer_button_down_on() {
+                Some(CardResizeEdge::Bottom)
+            } else if left_width.is_pointer_button_down_on() {
+                Some(CardResizeEdge::Left)
+            } else if right_width.is_pointer_button_down_on() {
+                Some(CardResizeEdge::Right)
+            } else {
+                None
+            };
 
             if card.collapsed {
                 // A folded card shows its front tab's name, left after 8 points
@@ -414,10 +437,25 @@ pub fn show_card<T: CardTab>(
                 card.drag_origin = Some(rect);
                 card.drag_pointer_origin = press_origin.or(pointer);
             }
-            drag
+            (drag, handle_pressed)
         });
-    let title_drag = shown.inner;
+    let (title_drag, handle_pressed) = shown.inner;
     let area_response = shown.response;
+    // A resize starts only when a card handle took the press. When a widget in
+    // the body took it, the card goes back to how it was before this frame.
+    // The press frame moves nothing, so the card looks the same either way.
+    if let Some((start_rect, width, anchor, manual_height)) = started_resize {
+        if handle_pressed.is_none() {
+            card.resize_origin = None;
+            card.resize_edge = None;
+            card.resize_pointer_origin = None;
+            card.width = width;
+            card.anchor = anchor;
+            card.manual_height = manual_height;
+            rect = start_rect;
+            width_update = None;
+        }
+    }
 
     let pointer = ctx.input(|i| i.pointer.latest_pos());
     // The body has drawn by now, so a row's claim in this frame is in place.

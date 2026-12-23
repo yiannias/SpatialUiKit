@@ -135,6 +135,8 @@ struct Driver {
     cover: Option<Rect>,
     /// The texts the last frame painted.
     texts: Vec<(String, Rect)>,
+    /// When true, the card body holds a real vertical scroll area.
+    scroll_body: bool,
 }
 
 impl Driver {
@@ -148,6 +150,7 @@ impl Driver {
             claim_right_clicks: false,
             cover: None,
             texts: Vec::new(),
+            scroll_body: false,
         }
     }
 
@@ -166,6 +169,7 @@ impl Driver {
         let modal = self.modal;
         let claim_right_clicks = self.claim_right_clicks;
         let cover = self.cover;
+        let scroll_body = self.scroll_body;
         let output = crate::layout_output(ctx.run_ui(raw, |ui| {
             if modal {
                 crate::modal::modal_cover(ui.ctx());
@@ -206,7 +210,11 @@ impl Driver {
                     {
                         claim_secondary_click(ui.ctx());
                     }
-                    ui.label("body");
+                    if scroll_body {
+                        scroll_body_ui(ui);
+                    } else {
+                        ui.label("body");
+                    }
                 },
                 |_, _| {},
             ));
@@ -217,6 +225,38 @@ impl Driver {
         self.rect = outcome.rect;
         outcome
     }
+}
+
+/// Where the test scroll area's memory is kept for the test to read back.
+fn scroll_probe_id() -> egui::Id {
+    egui::Id::NULL.with("shell_test.scroll_probe")
+}
+
+/// A real scroll area with its bar always shown, as the app's solid bars.
+/// It leaves its outer rectangle and its offset in memory for the test.
+fn scroll_body_ui(ui: &mut egui::Ui) {
+    ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+    // The scroll area fills this rectangle, and its bar lies at its right edge.
+    let outer = ui.max_rect();
+    let out = egui::ScrollArea::vertical()
+        .id_salt("shell_test_scroll")
+        .max_height(100.0)
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
+            for row in 0..40 {
+                ui.label(format!("row {row}"));
+            }
+        });
+    let probe = (outer, out.state.unclamped_offset().y);
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_probe_id(), probe));
+}
+
+/// The scroll area's rectangle (its bar is at the right of it) and its
+/// vertical offset, as last drawn.
+fn scroll_probe(ctx: &egui::Context) -> (Rect, f32) {
+    ctx.data(|d| d.get_temp::<(Rect, f32)>(scroll_probe_id()))
+        .expect("the body drew its scroll area")
 }
 
 fn hover(pos: Pos2) -> Event {
@@ -331,6 +371,59 @@ fn dragging_the_bottom_handle_never_goes_under_118() {
     let out = run.frame(&mut c, vec![button(to, false)]);
     assert_eq!(c.manual_height, Some(MIN_HEIGHT));
     assert!((out.rect.height() - MIN_HEIGHT).abs() < 0.5);
+}
+
+/// A press on the scroll bar of a body whose bar lies in the right edge
+/// zone must scroll the body, not widen the card.
+#[test]
+fn a_press_on_a_scroll_bar_in_the_edge_zone_does_not_resize_the_card() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    run.scroll_body = true;
+    run.frame(&mut c, Vec::new());
+    run.frame(&mut c, Vec::new());
+    let (outer, before) = scroll_probe(&run.ctx);
+    // The bar sits at the right of the scroll area, at its top: the handle.
+    let grip = pos2(outer.right() - 2.0, outer.top() + 8.0);
+    assert!(
+        grip.x >= rect.right() - RESIZE_HANDLE && grip.x <= rect.right(),
+        "the test press must lie in the right edge zone, got {grip:?} on {rect:?}"
+    );
+    let to = grip + vec2(60.0, 40.0);
+    run.frame(&mut c, vec![hover(grip)]);
+    run.frame(&mut c, vec![button(grip, true)]);
+    run.frame(&mut c, vec![hover(to)]);
+    let out = run.frame(&mut c, vec![button(to, false)]);
+    let (_, after) = scroll_probe(&run.ctx);
+    assert!(after > before, "the press should drag the scroll bar: offset {before} -> {after}");
+    assert!(
+        (out.rect.width() - rect.width()).abs() < 0.5,
+        "a press on a scroll bar must not resize the card: {} -> {}",
+        rect.width(),
+        out.rect.width()
+    );
+    assert!(c.resize_edge.is_none());
+}
+
+/// The plain card edge still resizes when a scroll area sits in the body.
+#[test]
+fn a_press_on_the_plain_edge_beside_a_scroll_area_still_resizes() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    run.scroll_body = true;
+    run.frame(&mut c, Vec::new());
+    run.frame(&mut c, Vec::new());
+    let grip = pos2(rect.right() - 4.0, rect.center().y);
+    let to = grip + vec2(60.0, 0.0);
+    run.frame(&mut c, vec![hover(grip)]);
+    run.frame(&mut c, vec![button(grip, true)]);
+    run.frame(&mut c, vec![hover(to)]);
+    let out = run.frame(&mut c, vec![button(to, false)]);
+    assert!(
+        (out.rect.width() - 360.0).abs() < 0.5,
+        "a press on the plain edge must widen the card, got {}",
+        out.rect.width()
+    );
 }
 
 #[test]
