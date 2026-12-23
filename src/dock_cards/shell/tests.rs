@@ -1,0 +1,302 @@
+//! Headless tests for the dock card shell. Each test drives pointer events
+//! through `egui::Context::run_ui`, one event batch per frame, and feeds each
+//! frame's outcome rectangle back in, the way the host's frame loop does.
+
+use super::*;
+use crate::dock_cards::layout::{resolve, window_free_rect, CardBox};
+use crate::dock_cards::CardAnchor;
+use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, RawInput};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum TestTab {
+    Plain,
+}
+
+impl CardTab for TestTab {
+    fn saved_name(&self) -> String {
+        "plain".to_owned()
+    }
+    fn from_saved_name(name: &str) -> Option<Self> {
+        (name == "plain").then_some(TestTab::Plain)
+    }
+    fn title(&self) -> String {
+        "Plain".to_owned()
+    }
+}
+
+/// The whole window, in points.
+fn screen() -> Rect {
+    Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))
+}
+
+/// The free region the card lives in: the window inset by the shared gap.
+fn free() -> Rect {
+    window_free_rect(screen(), 0.0)
+}
+
+/// Where the card starts: 300 wide, 200 tall, well clear of every edge.
+fn start_rect() -> Rect {
+    Rect::from_min_size(pos2(200.0, 200.0), vec2(300.0, 200.0))
+}
+
+fn colors() -> FloatingColors {
+    FloatingColors {
+        card_shadow: Color32::from_rgb(0, 0, 0),
+        border_width: 1.0,
+        border: Color32::from_rgb(90, 90, 90),
+        rim_width: 0.0,
+        rim_color: Color32::TRANSPARENT,
+    }
+}
+
+fn card(rect: Rect) -> DockCard<TestTab> {
+    DockCard {
+        id: CardId(1),
+        tabs: egui_dock::DockState::new(vec![TestTab::Plain]),
+        anchor: CardAnchor {
+            h: HAnchor::Left(rect.left() - free().left()),
+            v: VAnchor::Top(rect.top() - free().top()),
+        },
+        width: rect.width(),
+        manual_height: Some(rect.height()),
+        collapsed: false,
+        z: 1,
+        width_group: None,
+        natural_body_h: None,
+        drag_origin: None,
+        drag_pointer_origin: None,
+        resize_origin: None,
+        resize_pointer_origin: None,
+        resize_edge: None,
+        closed_panels: Vec::new(),
+        detached: false,
+        os_pos: None,
+        os_place: false,
+    }
+}
+
+/// A driver and a card that have run two empty frames. An Area is in egui's
+/// sizing pass for its first frames and takes no pointer until it has run
+/// them, as it does in the app after the first frame.
+fn setup(rect: Rect) -> (Driver, DockCard<TestTab>) {
+    let mut run = Driver::new(rect);
+    let mut c = card(rect);
+    run.frame(&mut c, Vec::new());
+    run.frame(&mut c, Vec::new());
+    run.bodies = 0;
+    (run, c)
+}
+
+/// Drives one card through frames. `time` advances 0.05 s a frame, so two
+/// clicks two frames apart count as a double click.
+struct Driver {
+    ctx: egui::Context,
+    time: f64,
+    rect: Rect,
+    bodies: u32,
+}
+
+impl Driver {
+    fn new(rect: Rect) -> Self {
+        Self {
+            ctx: egui::Context::default(),
+            time: 0.0,
+            rect,
+            bodies: 0,
+        }
+    }
+
+    fn frame(&mut self, card: &mut DockCard<TestTab>, events: Vec<Event>) -> CardOutcome {
+        self.time += 0.05;
+        let raw = RawInput {
+            screen_rect: Some(screen()),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let ctx = self.ctx.clone();
+        let rect = self.rect;
+        let mut outcome = None;
+        let mut bodies = 0;
+        let _ = crate::layout_output(ctx.run_ui(raw, |ui| {
+            let input = CardInput {
+                free: free(),
+                rect,
+                others: &[],
+                min_width: 200.0,
+                surface: Color32::from_rgb(40, 40, 40),
+                translucency: 0.0,
+                blur: false,
+                colors: colors(),
+                accent: Color32::from_rgb(0, 120, 255),
+                layer: Layer::Floating,
+                next_z: 2,
+                window: Some(screen()),
+                secondary_claimed: false,
+            };
+            outcome = Some(show_card(
+                ui.ctx(),
+                &mut *card,
+                &input,
+                |ui, _| {
+                    bodies += 1;
+                    ui.label("body");
+                },
+                |_, _| {},
+            ));
+        }));
+        self.bodies += bodies;
+        let outcome = outcome.expect("show_card ran");
+        self.rect = outcome.rect;
+        outcome
+    }
+}
+
+fn hover(pos: Pos2) -> Event {
+    Event::PointerMoved(pos)
+}
+
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// The strip is 8 points tall at the card's top edge; this is its middle.
+fn strip_point(rect: Rect) -> Pos2 {
+    pos2(rect.center().x, rect.top() + 4.0)
+}
+
+#[test]
+fn double_click_on_the_strip_folds_and_unfolds() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    let at = strip_point(rect);
+    run.frame(&mut c, vec![hover(at)]);
+    run.frame(&mut c, vec![button(at, true)]);
+    run.frame(&mut c, vec![button(at, false)]);
+    assert!(!c.collapsed, "one click must not fold the card");
+    run.frame(&mut c, vec![button(at, true)]);
+    run.frame(&mut c, vec![button(at, false)]);
+    assert!(c.collapsed, "a double click on the strip folds the card");
+}
+
+#[test]
+fn dragging_the_strip_moves_and_snaps_to_the_free_edge() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    let at = strip_point(rect);
+    // Land 5 points inside the free edge: inside the 48 point window magnet.
+    let dx = free().left() + 5.0 - rect.left();
+    let to = at + vec2(dx, 0.0);
+    run.frame(&mut c, vec![hover(at)]);
+    run.frame(&mut c, vec![button(at, true)]);
+    run.frame(&mut c, vec![hover(to)]);
+    let out = run.frame(&mut c, vec![button(to, false)]);
+    assert!(!c.detached);
+    assert!(c.drag_origin.is_none(), "the drag ends on release");
+    // The release stores the snapped anchor; the host lays the card out from it
+    // on the next frame, so resolve the anchor the way the host does.
+    let placed = resolve(
+        &[CardBox {
+            id: c.id,
+            anchor: c.anchor,
+            size: vec2(c.width, out.rect.height()),
+        }],
+        free(),
+    );
+    assert!(
+        (placed[0].rect.left() - free().left()).abs() < 0.5,
+        "snapped to the free edge: free left {}, placed left {}",
+        free().left(),
+        placed[0].rect.left()
+    );
+    assert!(
+        (out.rect.top() - rect.top()).abs() < 0.5,
+        "a sideways drag keeps its height"
+    );
+}
+
+#[test]
+fn dragging_the_right_handle_widens_the_card() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    let grip = pos2(rect.right() - 4.0, rect.center().y);
+    let to = grip + vec2(60.0, 0.0);
+    run.frame(&mut c, vec![hover(grip)]);
+    run.frame(&mut c, vec![button(grip, true)]);
+    run.frame(&mut c, vec![hover(to)]);
+    let out = run.frame(&mut c, vec![button(to, false)]);
+    assert!(
+        (out.rect.width() - 360.0).abs() < 0.5,
+        "60 points to the right makes it 60 wider, got {}",
+        out.rect.width()
+    );
+    assert_eq!(out.width_update.map(|(id, _)| id), Some(CardId(1)));
+    assert!((c.width - 360.0).abs() < 0.5);
+}
+
+#[test]
+fn dragging_the_bottom_handle_never_goes_under_118() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    let grip = pos2(rect.center().x, rect.bottom() - 4.0);
+    let to = grip + vec2(0.0, -400.0);
+    run.frame(&mut c, vec![hover(grip)]);
+    run.frame(&mut c, vec![button(grip, true)]);
+    run.frame(&mut c, vec![hover(to)]);
+    let out = run.frame(&mut c, vec![button(to, false)]);
+    assert_eq!(c.manual_height, Some(MIN_HEIGHT));
+    assert!((out.rect.height() - MIN_HEIGHT).abs() < 0.5);
+}
+
+#[test]
+fn a_collapsed_card_does_not_call_the_body() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    c.collapsed = true;
+    run.frame(&mut c, Vec::new());
+    assert_eq!(run.bodies, 0, "a folded card shows no body");
+    c.collapsed = false;
+    run.frame(&mut c, Vec::new());
+    assert!(run.bodies >= 1, "an open card shows its body");
+}
+
+#[test]
+fn releasing_outside_the_window_marks_the_card_detached() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    let at = strip_point(rect);
+    // Pull the strip up past the top of the window.
+    let to = at + vec2(0.0, -400.0);
+    run.frame(&mut c, vec![hover(at)]);
+    run.frame(&mut c, vec![button(at, true)]);
+    run.frame(&mut c, vec![hover(to)]);
+    let out = run.frame(&mut c, vec![button(to, false)]);
+    assert!(
+        c.detached,
+        "a card dropped outside the window becomes its own window"
+    );
+    assert!(out.detached_now);
+    assert_eq!(
+        c.os_pos,
+        Some(out.rect.min),
+        "the OS position is where the card sat"
+    );
+    assert!(out.stack_request.is_none());
+}
+
+#[test]
+fn a_click_on_the_card_raises_its_z() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    let at = pos2(rect.center().x, rect.center().y);
+    run.frame(&mut c, vec![hover(at)]);
+    run.frame(&mut c, vec![button(at, true)]);
+    let out = run.frame(&mut c, vec![button(at, false)]);
+    assert_eq!(c.z, 2, "the click gives the card the input's next z");
+    assert_eq!(out.next_z, 3, "the next card gets the value after it");
+}

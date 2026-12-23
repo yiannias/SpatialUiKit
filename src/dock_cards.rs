@@ -11,6 +11,7 @@
 //! defaults must not change, or saved layouts stop loading.
 
 pub mod layout;
+pub mod shell;
 #[cfg(test)]
 mod tests;
 
