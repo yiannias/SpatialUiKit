@@ -476,6 +476,10 @@ fn galley_width(ui: &egui::Ui, text: egui::RichText) -> f32 {
 /// text size.
 fn switches_width(ui: &egui::Ui) -> f32 {
     let scale = position_switch_scale(ui);
+    if help_switch_hidden(ui.ctx()) {
+        // Only the menu switch, with the one gap before it.
+        return (SWITCH_GAP * scale) + position_switch_size(ui, MENU_STOPS.len()).x;
+    }
     2.0 * (SWITCH_GAP * scale) + position_switch_size(ui, 2).x + position_switch_size(ui, 3).x
 }
 
@@ -491,12 +495,19 @@ fn switches(
     let gap = SWITCH_GAP * position_switch_scale(ui);
     let menu_size = position_switch_size(ui, MENU_STOPS.len());
     let help_size = position_switch_size(ui, HELP_STOPS.len());
-    let mut left = row.right() - button_width * 3.0 - switches_width(ui) + gap;
+    let help_hidden = help_switch_hidden(ui.ctx());
+    // With the help switch hidden, the menu switch ends where the help switch
+    // ended, next to the window buttons.
+    let menu_left = if help_hidden {
+        row.right() - button_width * 3.0 - menu_size.x
+    } else {
+        row.right() - button_width * 3.0 - switches_width(ui) + gap
+    };
     let menu_pill = egui::Rect::from_min_size(
-        egui::pos2(left, row.center().y - menu_size.y / 2.0),
+        egui::pos2(menu_left, row.center().y - menu_size.y / 2.0),
         menu_size,
     );
-    left = menu_pill.right() + gap;
+    let left = menu_pill.right() + gap;
     let help_pill = egui::Rect::from_min_size(
         egui::pos2(left, row.center().y - help_size.y / 2.0),
         help_size,
@@ -519,6 +530,9 @@ fn switches(
         out.menu_hidden_chosen = Some(chosen == 1);
     }
 
+    if help_hidden {
+        return;
+    }
     crate::tooltips::mark_anchor(ui.ctx(), "titlebar.help", help_pill);
     // Tier fills: the highlight mixed into the track at 0, 32 and 62 percent for
     // Off, Brief and Guided, with darker stop dots on the light theme. Both
@@ -620,6 +634,30 @@ pub fn set_guided_help_unavailable(ctx: &egui::Context, hint: Option<&str>) {
             m.data.remove::<String>(guided_hint_id());
         }
     });
+}
+
+fn help_switch_hidden_id() -> egui::Id {
+    egui::Id::NULL.with("spatial_ui_kit.title_bar.help_switch_hidden")
+}
+
+/// Hides the help switch, so an app can show the Menu switch alone. The menu
+/// switch then sits where the help switch ended, next to the window buttons,
+/// and the title and menus use the room the help switch took. Nothing is
+/// reported for the help level while it is hidden. `false` (the default)
+/// shows both switches again.
+pub fn set_help_switch_hidden(ctx: &egui::Context, hidden: bool) {
+    ctx.memory_mut(|m| {
+        if hidden {
+            m.data.insert_temp(help_switch_hidden_id(), true);
+        } else {
+            m.data.remove::<bool>(help_switch_hidden_id());
+        }
+    });
+}
+
+/// Whether the help switch is hidden (see [`set_help_switch_hidden`]).
+fn help_switch_hidden(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.data.get_temp::<bool>(help_switch_hidden_id()).unwrap_or(false))
 }
 
 /// The hint while the Guided stop is out of reach, else `None`.
@@ -830,6 +868,32 @@ mod tests {
         ctx.run_ui(Default::default(), |ui| width = switches_width(ui))
             .drop_without_applying_deltas();
         width
+    }
+
+    /// Hiding the help switch takes its room and its glyph, and leaves the menu
+    /// switch in place. The help switch's own stops are never reported.
+    #[test]
+    fn hiding_the_help_switch_leaves_only_the_menu_switch_and_takes_its_room() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let setup = Setup::new("Untitled > Workspace 1");
+        let width = 1200.0;
+
+        let (shown, _) = settled(&ctx, &setup, width);
+        let shown_width = switches_width_at(&ctx);
+        let shown_texts = texts(&shown);
+        assert!(find(&shown_texts, "?").is_some(), "help glyph should show first");
+
+        set_help_switch_hidden(&ctx, true);
+        let hidden_width = switches_width_at(&ctx);
+        let (hidden, _) = settled(&ctx, &setup, width);
+        let hidden_texts = texts(&hidden);
+        assert!(hidden_width < shown_width, "the freed room should go to the title");
+        assert!(find(&hidden_texts, "?").is_none(), "the help glyph should be gone");
+
+        set_help_switch_hidden(&ctx, false);
+        let back_width = switches_width_at(&ctx);
+        assert_eq!(back_width, shown_width, "showing it again restores the room");
     }
 
     #[test]

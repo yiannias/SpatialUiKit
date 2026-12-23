@@ -336,6 +336,89 @@ pub fn draw_detach_ghost(ctx: &egui::Context, pos: egui::Pos2, title: &str) {
     );
 }
 
+/// Text room inside a tab on each side, the same as a connected tab's.
+const GHOST_TEXT_PADDING: f32 = 16.0;
+/// Opacity of the dragged tab: see-through, so the views under it still show.
+const GHOST_ALPHA: u8 = 200;
+
+/// The fill of the dragged tab: `base` at the ghost's opacity.
+pub fn detach_tab_ghost_fill(base: egui::Color32) -> egui::Color32 {
+    base.gamma_multiply(f32::from(GHOST_ALPHA) / 255.0)
+}
+
+/// The name the dragged tab shows: cut at the widest tab, with the suffix
+/// (such as a sheet number) kept whole.
+pub fn detach_tab_ghost_label(
+    name: &str,
+    suffix: &str,
+    widest: f32,
+    measure: impl Fn(&str) -> f32,
+) -> String {
+    crate::connected_tabs::cut_tab_name(
+        name,
+        suffix,
+        widest - 2.0 * GHOST_TEXT_PADDING,
+        measure,
+    )
+}
+
+/// The dragged tab's box: a tab's height, and its text plus padding wide.
+pub fn detach_tab_ghost_rect(pos: egui::Pos2, text_width: f32) -> egui::Rect {
+    egui::Rect::from_min_size(
+        pos,
+        egui::vec2(
+            text_width + 2.0 * GHOST_TEXT_PADDING,
+            crate::spacing::ROW_HEIGHT_COMPACT,
+        ),
+    )
+}
+
+/// Cursor-following tab, drawn like a connected tab (rounded top corners,
+/// the name at the tab's padding) but see-through. Use it for a tab dragged
+/// over open space. [`draw_detach_ghost`] stays as it was.
+pub fn draw_detach_tab_ghost(
+    ctx: &egui::Context,
+    pos: egui::Pos2,
+    name: &str,
+    suffix: &str,
+) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        crate::layers::Layer::DragFeedback.order(),
+        egui::Id::unique("tab_detach_tab_ghost"),
+    ));
+    let font = egui::FontId::proportional(14.0);
+    let colors = crate::interface_tokens::interface_colors(ctx);
+    let label = detach_tab_ghost_label(
+        name,
+        suffix,
+        crate::connected_tabs::WIDEST_TAB_WIDTH,
+        |text| {
+            painter
+                .layout_no_wrap(text.to_owned(), font.clone(), colors.drop_target_text)
+                .size()
+                .x
+        },
+    );
+    let galley = painter.layout_no_wrap(label, font, colors.drop_target_text);
+    let rect = detach_tab_ghost_rect(pos + egui::vec2(14.0, 10.0), galley.size().x);
+    let radius = crate::connected_tabs::TAB_CORNER_RADIUS;
+    painter.rect_filled(rect, radius, detach_tab_ghost_fill(colors.drop_target));
+    painter.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, colors.drop_target_border),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(
+        egui::pos2(
+            rect.left() + GHOST_TEXT_PADDING,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        colors.drop_target_text,
+    );
+}
+
 /// Removes `panel` from both docks (if present) and forgets its proximity-
 /// redock history, then re-places it per `target`. The `redock_watch`
 /// removal is unconditional and happens for every call, not just a move to
@@ -1117,5 +1200,52 @@ mod tests {
                 side: DockSide::Left
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod tab_ghost_tests {
+    use super::*;
+
+    fn measure(text: &str) -> f32 {
+        text.chars().count() as f32 * 7.0
+    }
+
+    #[test]
+    fn a_short_name_is_not_cut_and_keeps_its_suffix() {
+        let label = detach_tab_ghost_label("Steel: S-101", "*", 212.0, measure);
+        assert_eq!(label, "Steel: S-101*");
+    }
+
+    #[test]
+    fn a_long_name_is_cut_with_an_ellipsis_and_the_suffix_stays() {
+        let label = detach_tab_ghost_label(
+            "Library-Structural: S-101 with a very long tail",
+            "*",
+            120.0,
+            measure,
+        );
+        assert!(label.ends_with("\u{2026}*"), "got {label:?}");
+        assert!(measure(&label) <= 120.0, "got {label:?}");
+    }
+
+    #[test]
+    fn the_ghost_is_as_high_as_a_tab_and_as_wide_as_its_text() {
+        let rect = detach_tab_ghost_rect(egui::pos2(10.0, 20.0), 100.0);
+        assert_eq!(rect.height(), crate::spacing::ROW_HEIGHT_COMPACT);
+        assert_eq!(rect.width(), 100.0 + 2.0 * 16.0);
+        assert_eq!(rect.min, egui::pos2(10.0, 20.0));
+    }
+
+    #[test]
+    fn the_ghost_fill_is_see_through_and_keeps_its_colour() {
+        let solid = egui::Color32::from_rgb(40, 60, 90);
+        let ghost = detach_tab_ghost_fill(solid);
+        assert!(ghost.a() < 255, "the ghost must be semi-transparent");
+        // egui stores colours premultiplied, so compare after unmultiplying.
+        let [r, g, b, _] = ghost.to_srgba_unmultiplied();
+        assert!((i32::from(r) - 40).abs() <= 2, "red {r}");
+        assert!((i32::from(g) - 60).abs() <= 2, "green {g}");
+        assert!((i32::from(b) - 90).abs() <= 2, "blue {b}");
     }
 }
