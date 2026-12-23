@@ -11,6 +11,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt as _;
 
+mod maker;
+pub use maker::BlurMaker;
+
 /// The canvas texture the blur samples, with the format and sample count of
 /// the render target it will be drawn into.
 #[derive(Clone)]

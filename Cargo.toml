@@ -33,3 +33,5 @@ windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 [dev-dependencies]
 eframe = { version = "0.37", features = ["wgpu"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "png"] }
+# Only the `blur` maker's offscreen test blocks on the async wgpu adapter call.
+pollster = "1"
