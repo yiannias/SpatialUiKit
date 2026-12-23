@@ -1,0 +1,397 @@
+//! Connected dock tabs: the tab row, the pane frame and the scroll controls of
+//! a dock leaf, drawn as one shape (SDB's dock look). Moved from SDB's
+//! `frame::dock_chrome` and `frame::resize_borders` (SDB TASK-494, TASK-294).
+//! Generic over the app's tab type, so any app's dock gets the same look.
+//!
+//! The geometry and colours are SDB's, unchanged. The colours are computed
+//! from the caller's surface colour, so the caller passes that colour in.
+
+use crate::dock::{tab_rect, TabId};
+use crate::tooltips::ResponseTooltipExt;
+
+#[cfg(test)]
+mod tests;
+
+/// Gap between a dock card's outer frame and the panes inside it.
+pub const DOCK_CONTENT_INSET: f32 = 4.0;
+/// Radius of a content pane's rounded corners: the card's radius less the gap,
+/// so the pane's frame and the card's are concentric (equal spacing all round
+/// the corner) instead of two unrelated curves.
+pub const PANE_RADIUS: f32 = crate::ribbon::FRAME_RADIUS - DOCK_CONTENT_INSET;
+/// Width of a content pane's border.
+pub const PANE_BORDER: f32 = 2.0;
+/// Upper-corner radius of a dock tab. Only the top corners round; the foot
+/// meets the content panel square so the active tab reads as connected to it.
+pub const TAB_CORNER_RADIUS: egui::CornerRadius = egui::CornerRadius {
+    nw: PANE_RADIUS as u8,
+    ne: PANE_RADIUS as u8,
+    sw: 0,
+    se: 0,
+};
+
+/// Scroll delta that brings a tab into its pane. A tab wider than the pane is
+/// aligned to the left; it cannot be wholly visible at that width.
+pub fn dock_tab_reveal_delta(tab: egui::Rect, pane: egui::Rect) -> f32 {
+    if tab.width() > pane.width() || tab.left() < pane.left() {
+        pane.left() - tab.left()
+    } else if tab.right() > pane.right() {
+        pane.right() - tab.right()
+    } else {
+        0.0
+    }
+}
+
+/// Shows a dock's tabs with the connected style. The app's in-window card and
+/// its detached window can both go through this one function, so an offscreen
+/// test renders the real production path.
+///
+/// `surface` is the card's fill: the tabs and the body are coloured from it.
+/// This function also paints the pane frame ([`draw_pane_corners`]), so the
+/// caller does not call it.
+pub fn show_connected_dock_tabs<T>(
+    ui: &mut egui::Ui,
+    tabs: &mut egui_dock::DockState<T>,
+    id: egui::Id,
+    viewer: &mut impl egui_dock::TabViewer<Tab = T>,
+    surface: egui::Color32,
+) where
+    T: TabId + Send + Sync + 'static,
+{
+    let mut style = egui_dock::Style::from_egui(ui.style());
+    apply_connected_tab_style(&mut style, surface);
+    style.tab.tab_body.bg_fill = egui::Color32::TRANSPARENT;
+    let bar_height = style.tab_bar.height;
+    let edge = style.tab.tab_body.stroke.color;
+    let gap = style.separator.color_idle;
+    egui_dock::DockArea::new(tabs)
+        .id(id)
+        .style(style)
+        .show_leaf_collapse_buttons(false)
+        .show_leaf_close_all_buttons(false)
+        .show_close_buttons(false)
+        .allowed_splits(egui_dock::AllowedSplits::None)
+        .show_inside(ui, viewer);
+    // `apply_connected_tab_style` makes egui_dock's active-tab outline
+    // transparent so the tab and pane share one shape. That shape is painted
+    // here, in the one function every connected dock goes through (TASK-494).
+    draw_pane_corners(ui, tabs.main_surface_mut(), bar_height, edge, gap, false);
+}
+
+/// The dock's tab appearance: square tab bar and body, symmetric tabs with
+/// rounded upper corners, one flat surface fill, active tab joined to its
+/// content. A free function so a test can check the real styling.
+pub fn apply_connected_tab_style(
+    dock_style: &mut egui_dock::Style,
+    surface_background: egui::Color32,
+) {
+    // TASK-294: the tab row is one compact row of the kit's spacing scale.
+    dock_style.tab_bar.height = crate::spacing::ROW_HEIGHT_COMPACT;
+    dock_style.tab_bar.corner_radius = egui::CornerRadius::ZERO;
+    dock_style.tab.tab_body.corner_radius = egui::CornerRadius::ZERO;
+    for interaction in [
+        &mut dock_style.tab.active,
+        &mut dock_style.tab.inactive,
+        &mut dock_style.tab.focused,
+        &mut dock_style.tab.hovered,
+        &mut dock_style.tab.active_with_kb_focus,
+        &mut dock_style.tab.inactive_with_kb_focus,
+        &mut dock_style.tab.focused_with_kb_focus,
+    ] {
+        // Symmetric refined tabs (UI brief, 2026-10-25): upright sides
+        // and rounded upper corners only. The tab bar and tab body
+        // stay square above, so the card's outer frame is still the
+        // only curve at a leaf's corners.
+        interaction.corner_radius = TAB_CORNER_RADIUS;
+        // One leaf reads as one solid surface -- tab pill and its whole
+        // content body together. egui_dock renders through one of these
+        // seven states depending on focus, so all of them get the fill.
+        interaction.bg_fill = surface_background;
+    }
+    dock_style.tab.tab_body.bg_fill = surface_background;
+    // The active tab joins its content: no divider under it.
+    dock_style.tab.hline_below_active_tab_name = false;
+    // A narrow leaf whose tabs overflow would get egui_dock's scroll bar
+    // between the tab row and the body, which breaks the join. The tab row
+    // still scrolls; it just draws no bar (the scroll controls below do).
+    dock_style.tab_bar.show_scroll_bar_on_overflow = false;
+    // egui_dock strokes a tab's outline on all four sides, which draws a
+    // line across the foot and breaks the join. The active tab is told apart
+    // by its fill (the surface, against the darker bar) instead; the keyboard
+    // -focus variants keep their outline so focus stays distinct from selection.
+    // On a light surface the bar goes a little darker so the active tab shows.
+    let shade = |c: egui::Color32, f: f32| {
+        let s = |v: u8| (f32::from(v) * f) as u8;
+        egui::Color32::from_rgb(s(c.r()), s(c.g()), s(c.b()))
+    };
+    let bar = shade(
+        surface_background,
+        if surface_background.r() > 200 {
+            0.94
+        } else {
+            // Close enough to the surface that the 1 px of bar egui_dock leaves
+            // outside the body's border line does not read as a strip bleeding
+            // past it; the tab outlines carry the distinction.
+            0.86
+        },
+    );
+    // The strip behind the tabs is the card itself; only the tabs are darker.
+    dock_style.tab_bar.bg_fill = egui::Color32::TRANSPARENT;
+    // Articulated edges: every tab gets a thin outline, the selected one
+    // strongest, the content body gets its own border, and the bar's bottom
+    // rule runs under the unselected tabs.
+    let toward = if surface_background.r() > 128 {
+        egui::Color32::BLACK
+    } else {
+        egui::Color32::WHITE
+    };
+    let edge = |t: f32| {
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
+        egui::Color32::from_rgb(
+            mix(surface_background.r(), toward.r()),
+            mix(surface_background.g(), toward.g()),
+            mix(surface_background.b(), toward.b()),
+        )
+    };
+    dock_style.tab_bar.hline_color = egui::Color32::TRANSPARENT;
+    // egui_dock's own body border is switched off (width 0, colour kept for
+    // `draw_pane_corners`, which paints a rounded one).
+    dock_style.tab.tab_body.stroke = egui::Stroke::new(0.0, edge(0.22));
+    // The selected tab's outline is part of the pane's outline
+    // (`draw_pane_corners`); egui_dock's own stroke would leave a line across
+    // its foot and a different line width.
+    dock_style.tab.active.outline_color = egui::Color32::TRANSPARENT;
+    dock_style.tab.focused.outline_color = egui::Color32::TRANSPARENT;
+    // Tabs sit side by side; no gap between them.
+    dock_style.tab.spacing = 0.0;
+    for unselected in [
+        &mut dock_style.tab.inactive,
+        &mut dock_style.tab.inactive_with_kb_focus,
+    ] {
+        unselected.bg_fill = bar;
+        unselected.outline_color = edge(0.2);
+    }
+    dock_style.tab.hovered.bg_fill = egui::Color32::from_rgb(
+        ((u16::from(bar.r()) + u16::from(surface_background.r())) / 2) as u8,
+        ((u16::from(bar.g()) + u16::from(surface_background.g())) / 2) as u8,
+        ((u16::from(bar.b()) + u16::from(surface_background.b())) / 2) as u8,
+    );
+    dock_style.tab.hovered.outline_color = edge(0.32);
+    // The close X is drawn by the kit adapter, only while a tab is hovered
+    // (`crate::dock`); egui_dock's own glyph is hidden.
+    dock_style.buttons.close_tab_color = egui::Color32::TRANSPARENT;
+    dock_style.buttons.close_tab_active_color = egui::Color32::TRANSPARENT;
+    dock_style.buttons.close_tab_bg_fill = egui::Color32::TRANSPARENT;
+}
+
+/// Paints each content pane's border as one rounded outline, replacing
+/// egui_dock's own (a plain rectangle whose top edge is hidden behind a clip,
+/// so it cannot round its corners). The outline runs from the right end of the
+/// selected tab's foot, around the top-right, right, bottom and left edges and
+/// ends under the tab's left end, so the selected tab still opens into its
+/// pane. Where a pane's bottom corners meet the gap between stacked panes,
+/// the square corner of the pane's fill is covered in the gap colour.
+///
+/// The top-left corner rounds too when no tab sits over it. Runs after
+/// `DockArea::show_inside`. `collapse_chips` leaves room at the right end of
+/// the tab row for the host's collapse chips.
+pub fn draw_pane_corners<T>(
+    ui: &mut egui::Ui,
+    tree: &mut egui_dock::Tree<T>,
+    bar_height: f32,
+    edge: egui::Color32,
+    gap: egui::Color32,
+    collapse_chips: bool,
+) where
+    T: TabId + Send + Sync + 'static,
+{
+    let r = PANE_RADIUS;
+    let half = PANE_BORDER / 2.0;
+    let dock_bottom = ui.max_rect().bottom();
+    let ctx = ui.ctx().clone();
+    let arc = |centre: egui::Pos2, from_deg: f32, out: &mut Vec<egui::Pos2>| {
+        for i in 0..=20 {
+            let t = (from_deg + 90.0 * i as f32 / 20.0).to_radians();
+            out.push(centre + egui::vec2(t.cos(), t.sin()) * (r - half));
+        }
+    };
+    for (index, node) in tree.iter_mut().enumerate() {
+        if !node.is_leaf() {
+            continue;
+        }
+        let Some(leaf_rect) = node.rect() else {
+            continue;
+        };
+        let Some(leaf) = node.get_leaf_mut() else {
+            continue;
+        };
+        // A lone tab needs no pane frame of its own: the card already frames it.
+        if leaf.tabs.len() <= 1 {
+            continue;
+        }
+        let active = leaf.tabs.get(leaf.active.0).copied();
+        let active_rect = active.and_then(|t| tab_rect(&ctx, t));
+        if let (Some(active), Some(tab)) = (active, active_rect) {
+            // Respond to selection or a resize, but not ordinary wheel scrolling:
+            // the user must be able to scroll away from the selected tab to reach
+            // another one. egui_dock applies `scroll` on the next frame.
+            let id = ui
+                .scope_id()
+                .with(("spatial_ui_kit.connected_tabs.reveal", index));
+            let previous = ctx.data(|data| data.get_temp::<(T, f32)>(id));
+            if previous
+                .is_none_or(|(old, width)| old != active || (width - leaf_rect.width()).abs() > 0.5)
+            {
+                let delta = dock_tab_reveal_delta(tab, leaf_rect);
+                if delta.abs() > 0.5 {
+                    leaf.scroll += delta;
+                    ctx.request_repaint();
+                }
+            }
+            ctx.data_mut(|data| data.insert_temp(id, (active, leaf_rect.width())));
+        }
+        // The dock library accepts wheel scrolling but, with its scrollbar
+        // hidden to preserve the joined outline, gives no indication that
+        // other tabs exist. Show small scroll controls only at clipped ends.
+        let first_rect = leaf.tabs.first().and_then(|t| tab_rect(&ctx, *t));
+        let last_rect = leaf.tabs.last().and_then(|t| tab_rect(&ctx, *t));
+        for (left, clipped) in [
+            (
+                true,
+                first_rect.is_some_and(|r| r.left() < leaf_rect.left() - 1.0),
+            ),
+            (
+                false,
+                last_rect.is_some_and(|r| r.right() > leaf_rect.right() + 1.0),
+            ),
+        ] {
+            if !clipped {
+                continue;
+            }
+            let width = 15.0;
+            let x = if left {
+                leaf_rect.left()
+            } else {
+                leaf_rect.right() - width - if collapse_chips { 27.0 } else { 0.0 }
+            };
+            let button = egui::Rect::from_min_size(
+                egui::pos2(x, leaf_rect.top()),
+                egui::vec2(width, bar_height),
+            );
+            let response = ui.interact(
+                button,
+                ui.scope_id()
+                    .with(("spatial_ui_kit.connected_tabs.scroll", index, left)),
+                egui::Sense::click(),
+            );
+            let fill = if response.hovered() {
+                ui.visuals().widgets.hovered.weak_bg_fill
+            } else {
+                ui.visuals().panel_fill
+            };
+            ui.painter().rect_filled(button, 0.0, fill);
+            let center = button.center();
+            let direction = if left { -1.0 } else { 1.0 };
+            ui.painter().add(egui::Shape::line(
+                vec![
+                    center + egui::vec2(-direction * 2.0, -4.0),
+                    center + egui::vec2(direction * 2.0, 0.0),
+                    center + egui::vec2(-direction * 2.0, 4.0),
+                ],
+                egui::Stroke::new(1.5, ui.visuals().text_color()),
+            ));
+            if response.clicked() {
+                leaf.scroll += if left { 100.0 } else { -100.0 };
+                ctx.request_repaint();
+            }
+            response.hover_hint(if left {
+                "Scroll to earlier tabs"
+            } else {
+                "Scroll to later tabs"
+            });
+        }
+        let (x0, x1) = (leaf_rect.left(), leaf_rect.right());
+        let top = active_rect.map_or(leaf_rect.top() + bar_height, |t| t.bottom());
+        let bottom = leaf_rect.bottom();
+
+        // Bottom corners next to another pane: cover the fill's square corner
+        // in the gap colour (the outside of a quarter circle).
+        if (bottom - dock_bottom).abs() >= 2.0 {
+            for (corner, centre, from) in [
+                (
+                    egui::pos2(x1, bottom),
+                    egui::pos2(x1 - r, bottom - r),
+                    0.0_f32,
+                ),
+                (egui::pos2(x0, bottom), egui::pos2(x0 + r, bottom - r), 90.0),
+            ] {
+                let mut pts = Vec::new();
+                let c = centre;
+                for i in 0..=8 {
+                    let t = (from + 90.0 * i as f32 / 8.0).to_radians();
+                    pts.push(c + egui::vec2(t.cos(), t.sin()) * r);
+                }
+                let mut mesh = egui::Mesh::default();
+                mesh.colored_vertex(corner, gap);
+                for p in &pts {
+                    mesh.colored_vertex(*p, gap);
+                }
+                for i in 0..pts.len() - 1 {
+                    mesh.add_triangle(0, i as u32 + 1, i as u32 + 2);
+                }
+                ui.painter().add(egui::Shape::mesh(mesh));
+            }
+        }
+
+        // The outline, as one loop (line centre half a width inside): from the
+        // selected tab's right foot along the pane's top edge, round the pane
+        // clockwise, back up the left edge, then up and over the selected tab
+        // and down its right side to where it began. The selected tab and its
+        // pane are one shape, open between them.
+        let (tl, tr) = (x0 + half, x1 - half);
+        let (ty, by) = (top, bottom - half);
+        let mut path: Vec<egui::Pos2> = Vec::new();
+        match active_rect {
+            Some(tab) => {
+                let tab_top = tab.top();
+                let covers_corner = tab.left() <= x0 + r + 2.0;
+                let a0 = if covers_corner { x0 } else { tab.left() };
+                let a1 = tab.right();
+                path.push(egui::pos2(a1 - half, ty));
+                path.push(egui::pos2(tr - r, ty));
+                arc(egui::pos2(x1 - r, ty + r - half), 270.0, &mut path);
+                path.push(egui::pos2(tr, bottom - r));
+                arc(egui::pos2(x1 - r, bottom - r), 0.0, &mut path);
+                path.push(egui::pos2(x0 + r, by));
+                arc(egui::pos2(x0 + r, bottom - r), 90.0, &mut path);
+                if !covers_corner {
+                    // The pane's own top-left corner is squared off: a tab
+                    // sits over it, and a curve under the tab leaves a notch.
+                    path.push(egui::pos2(tl, ty));
+                    path.push(egui::pos2(a0 + half, ty));
+                }
+                path.push(egui::pos2(a0 + half, tab_top + r));
+                arc(egui::pos2(a0 + r, tab_top + r), 180.0, &mut path);
+                path.push(egui::pos2(a1 - r, tab_top + half));
+                arc(egui::pos2(a1 - r, tab_top + r), 270.0, &mut path);
+                path.push(egui::pos2(a1 - half, ty));
+            }
+            None => {
+                path.push(egui::pos2(tl + r, ty));
+                path.push(egui::pos2(tr - r, ty));
+                arc(egui::pos2(x1 - r, ty + r - half), 270.0, &mut path);
+                path.push(egui::pos2(tr, bottom - r));
+                arc(egui::pos2(x1 - r, bottom - r), 0.0, &mut path);
+                path.push(egui::pos2(x0 + r, by));
+                arc(egui::pos2(x0 + r, bottom - r), 90.0, &mut path);
+                path.push(egui::pos2(tl, ty + r - half));
+                arc(egui::pos2(x0 + r, ty + r - half), 180.0, &mut path);
+            }
+        }
+        ui.painter()
+            .with_clip_rect(ui.clip_rect().intersect(leaf_rect))
+            .add(egui::Shape::line(
+                path,
+                egui::Stroke::new(PANE_BORDER, edge),
+            ));
+    }
+}

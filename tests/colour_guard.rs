@@ -47,6 +47,9 @@ const ALLOWED: &[(&str, usize)] = &[
     // The help bubble's fill at its opacity and its outline shade: computed
     // from the caller's fill (data), not a chosen colour.
     ("tooltips/help_bubble.rs", 2),
+    // The dock tabs' bar shade, hover lift and pane edge, computed from the
+    // caller's surface colour (3 from_rgb, plus black or white for contrast).
+    ("connected_tabs.rs", 5),
 ];
 
 const CONSTRUCTORS: &[&str] = &[
