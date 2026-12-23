@@ -768,6 +768,28 @@ fn density(ui: &egui::Ui) -> f32 {
     ui.ctx().data(|d| d.get_temp(density_key())).unwrap_or(1.0)
 }
 
+fn help_settle_key() -> egui::Id {
+    egui::Id::unique("spatial_ui_kit_settings_help_settle")
+}
+
+/// Sets the gap, in points at 100% text, from a settings control's bottom
+/// edge to the middle of its help text's first line on the tree settings
+/// page. The default is 7.2; Spatial Drawing Board wants 12.0. Only the help
+/// moves: the space kept under the help before the next row does not change,
+/// so the row simply grows. Stored in `ctx` memory like [`set_density`]; an
+/// app that never calls this gets the default, so other apps are unchanged.
+/// Clamped to `0.0..=40.0`.
+pub fn set_help_settle(ctx: &egui::Context, points: f32) {
+    ctx.data_mut(|d| d.insert_temp(help_settle_key(), points.clamp(0.0, 40.0)));
+}
+
+/// The help settle in points at 100% text; [`set_help_settle`] sets it.
+fn help_settle(ui: &egui::Ui) -> f32 {
+    ui.ctx()
+        .data(|d| d.get_temp(help_settle_key()))
+        .unwrap_or(tree_page::HELP_SETTLE)
+}
+
 /// [`row_unit`] scaled by the density: the base of every vertical gap.
 /// Font sizes keep using [`row_unit`] directly.
 fn space_unit(ui: &egui::Ui) -> f32 {

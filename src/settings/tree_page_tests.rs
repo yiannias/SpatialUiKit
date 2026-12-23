@@ -1056,3 +1056,72 @@ fn a_scroll_area_measures_the_sum_of_the_rows() {
         fx.content
     );
 }
+
+/// Sets the help settle on a built fixture, then lays the page out twice more
+/// so the new value is what gets measured.
+fn with_help_settle(fx: &mut Fx, points: f32) {
+    set_help_settle(&fx.ctx, points);
+    fx.run(Vec::new());
+    fx.run(Vec::new());
+}
+
+#[test]
+fn help_settle_moves_the_help_middle_below_the_control() {
+    for (pct, width) in CASES {
+        let mut fx = Fx::with(width, pct, true, Host::default(), tree);
+        with_help_settle(&mut fx, 12.0);
+        let s = fx.text_scale();
+        let box_bottom = fx.middle("Switch row") + fx.control_h / 2.0;
+        let help_middle = fx.text("Shows a help line.").top() + fx.help_lm;
+        assert!(
+            approx(help_middle - box_bottom, 12.0 * s),
+            "{pct}% at {width}: help middle {} under the control box, not {}",
+            help_middle - box_bottom,
+            12.0 * s
+        );
+    }
+}
+
+#[test]
+fn raised_help_settle_keeps_the_gap_under_the_help() {
+    for (pct, width) in CASES {
+        let default = Fx::with(width, pct, true, Host::default(), tree_help_one);
+        let gap_default = default.text("After row").top() - default.text(HELP_ONE).bottom();
+        let mut raised = Fx::with(width, pct, true, Host::default(), tree_help_one);
+        with_help_settle(&mut raised, 12.0);
+        let gap_raised = raised.text("After row").top() - raised.text(HELP_ONE).bottom();
+        assert!(
+            approx(gap_raised, gap_default),
+            "{pct}% at {width}: gap under help {gap_raised} not {gap_default}"
+        );
+    }
+}
+
+#[test]
+fn raised_help_settle_grows_a_help_row_pitch_by_the_difference() {
+    for (pct, width) in CASES {
+        let s = fx_scale(pct);
+        let mut fx = Fx::with(width, pct, true, Host::default(), tree_help_one);
+        with_help_settle(&mut fx, 12.0);
+        let pitch = fx.text("After row").top() - fx.text("Help row").top();
+        assert!(
+            approx(pitch, 45.0 * s + 4.8 * s),
+            "{pct}% at {width}: pitch {pitch} not {}",
+            49.8 * s
+        );
+    }
+}
+
+#[test]
+fn help_settle_is_clamped_to_zero_through_forty() {
+    let mut high = Fx::with(900.0, 100, true, Host::default(), tree);
+    with_help_settle(&mut high, 99.0);
+    let box_bottom = high.middle("Switch row") + high.control_h / 2.0;
+    let help_middle = high.text("Shows a help line.").top() + high.help_lm;
+    assert!(approx(help_middle - box_bottom, 40.0), "high clamp");
+    let mut low = Fx::with(900.0, 100, true, Host::default(), tree);
+    with_help_settle(&mut low, -5.0);
+    let box_bottom = low.middle("Switch row") + low.control_h / 2.0;
+    let help_middle = low.text("Shows a help line.").top() + low.help_lm;
+    assert!(approx(help_middle - box_bottom, 0.0), "low clamp");
+}

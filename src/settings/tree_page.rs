@@ -22,8 +22,10 @@ const HEADING_ROW: f32 = ROW_HEIGHT;
 /// Space above a heading that is not the first child: root, then nested.
 const HEADING_GAP_ROOT: f32 = 8.0;
 const HEADING_GAP_NESTED: f32 = 4.0;
-/// From a control's bottom edge to a help line's lowercase middle.
-const HELP_SETTLE: f32 = 7.2;
+/// From a control's bottom edge to a help line's lowercase middle: the default
+/// that [`super::set_help_settle`] overrides for `help_top`. `help_gap` always
+/// uses this constant, so a raised settle only moves the help and grows the row.
+pub(super) const HELP_SETTLE: f32 = 7.2;
 /// Clear space under a wrapped label, or a taller control, or a custom row.
 const CLEAR_BELOW: f32 = 4.0;
 /// The control column: ideally this far from the left, never closer than the
@@ -487,7 +489,8 @@ impl Page {
             let help_w = (g.right - g.control)
                 .min(comfortable_reading_width(ui))
                 .max(0.0);
-            let help_top = control_bottom + HELP_SETTLE * s - lowercase_middle(ui, &help_font);
+            let help_top =
+                control_bottom + help_settle(ui) * s - lowercase_middle(ui, &help_font);
             let job: egui::WidgetText = match &mark {
                 Some(m) => marked_job(
                     text,
