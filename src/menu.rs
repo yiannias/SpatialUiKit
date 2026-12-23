@@ -14,6 +14,16 @@
 //! implementation supplied by the caller rather than importing either app's
 //! icon/command-registry crate.
 
+pub use crate::menu_rows::{
+    menu_card_style, menu_frame, menu_heading, menu_hover_style, menu_hover_style_on, menu_row,
+    menu_row_with_column, menu_selectable_row, menu_submenu_button, menu_submenu_button_with_icon,
+    remembered_menu_width, toggle_row, with_menu_glyph_column,
+};
+pub use crate::menu_rows::{
+    check_trailing_atom, chevron_reserve_atom, icon_reserve_atom, menu_row_ink, paint_row_check,
+    paint_submenu_chevron, remember_menu_width, row_check_salt,
+};
+
 pub type CheckedFn<Ctx> = Box<dyn Fn(&Ctx) -> bool + Send + Sync>;
 
 /// Cosmetic label color for a top-level or nested submenu button.

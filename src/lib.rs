@@ -32,6 +32,7 @@ pub mod link_lists;
 pub mod list_nav;
 pub mod manager_window;
 pub mod menu;
+pub mod menu_rows;
 pub mod mini_ribbon;
 pub mod modal;
 pub mod motion;
