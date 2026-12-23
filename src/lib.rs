@@ -72,6 +72,7 @@ mod pictures {
         mod tests;
     }
 }
+pub mod path_strip;
 mod pod_handle;
 pub mod popup;
 pub mod property_rows;

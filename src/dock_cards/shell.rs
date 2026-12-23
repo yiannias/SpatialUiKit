@@ -59,9 +59,11 @@ fn secondary_claimed_this_frame(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<u64>(claim_id())) == Some(pass)
 }
-/// The id of a card's own area. The area and its layer both use it.
-fn card_area_id(card_id: CardId) -> egui::Id {
-    egui::Id::NULL.with(("spatial_ui_kit.dock_card", card_id.0))
+/// The id of a card's own area. The area and its layer both use it, and
+/// [`show_card`] gives each card's area exactly this id, so a host can look
+/// the area up in egui's memory by it.
+pub fn card_area_id(id: CardId) -> egui::Id {
+    egui::Id::NULL.with(("spatial_ui_kit.dock_card", id.0))
 }
 
 /// True when something other than this card's own area is the top layer at

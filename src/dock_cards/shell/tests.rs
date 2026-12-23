@@ -238,6 +238,19 @@ fn strip_point(rect: Rect) -> Pos2 {
 }
 
 #[test]
+fn the_card_area_is_in_memory_under_card_area_id_after_a_frame() {
+    let rect = start_rect();
+    let (run, c) = setup(rect);
+    let area = run
+        .ctx
+        .memory(|m| m.area_rect(card_area_id(c.id)));
+    assert!(
+        area.is_some(),
+        "the card's area must be in memory under card_area_id after a frame"
+    );
+}
+
+#[test]
 fn double_click_on_the_strip_folds_and_unfolds() {
     let rect = start_rect();
     let (mut run, mut c) = setup(rect);
