@@ -121,6 +121,18 @@ pub struct TitleBarResponse {
     pub row: Option<egui::Rect>,
 }
 
+/// Where the document title sits in the free strip between the menus and the
+/// switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleAlign {
+    /// Centred on the window when the strip allows it, else at the strip's
+    /// left edge (SDB's look, and what [`title_bar`] uses).
+    Center,
+    /// At the strip's left edge, right after the menus, with the same small
+    /// gap the menus keep to the title.
+    AfterMenus,
+}
+
 /// The height the row uses when shown: the style's height. Host code that
 /// sizes resize zones can call this instead of keeping its own constant.
 pub fn row_height(style: &TitleBarStyle) -> f32 {
@@ -182,6 +194,16 @@ fn identity_span(
     Some((left, width))
 }
 
+/// Where a title goes when it starts at the strip's left edge: the same
+/// rules as [`identity_span`] for the width, without the centring.
+fn leading_span(strip: egui::Rangef, natural: f32, min_letters: f32) -> Option<(f32, f32)> {
+    let room = strip.span();
+    if room < min_letters.max(1.0) {
+        return None;
+    }
+    Some((strip.min, natural.min(room)))
+}
+
 /// Whether the whole row is drawn when auto-hide is on: the pointer at the top
 /// edge or Alt reveals it, an open menu keeps it, and once revealed it stays
 /// while the pointer is on the row.
@@ -202,9 +224,22 @@ fn menus_shown(
 /// Paints the title row. `menus` paints the host's menu titles inside the
 /// row's left part and returns the right end of the last menu title; the row
 /// keeps the title, the switches and the window buttons clear of it.
+/// The title is centred (see [`TitleAlign::Center`]).
 pub fn title_bar(
     ui: &mut egui::Ui,
     bar: TitleBar<'_>,
+    menus: impl FnOnce(&mut egui::Ui, egui::Rect) -> f32,
+) -> TitleBarResponse {
+    title_bar_aligned(ui, bar, TitleAlign::Center, menus)
+}
+
+/// [`title_bar`] with the title's place chosen by `align`. Everything else is
+/// the same: the menus, the truncation, the unsaved star and the secondary
+/// line keep their rules.
+pub fn title_bar_aligned(
+    ui: &mut egui::Ui,
+    bar: TitleBar<'_>,
+    align: TitleAlign,
     menus: impl FnOnce(&mut egui::Ui, egui::Rect) -> f32,
 ) -> TitleBarResponse {
     let style = bar.style;
@@ -323,12 +358,11 @@ pub fn title_bar(
             // rather than shown as a lone ellipsis.
             let head: String = title.chars().take(8).collect();
             let eight_letters = galley_width(ui, heading_text(&head));
-            let span = identity_span(
-                egui::Rangef::new(titles_left, labels_right),
-                row.x_range(),
-                natural,
-                eight_letters,
-            );
+            let strip = egui::Rangef::new(titles_left, labels_right);
+            let span = match align {
+                TitleAlign::Center => identity_span(strip, row.x_range(), natural, eight_letters),
+                TitleAlign::AfterMenus => leading_span(strip, natural, eight_letters),
+            };
             let identity_right = if let Some((left, width)) = span {
                 let title_rect = egui::Rect::from_min_size(
                     egui::pos2(left, drag_rect.top()),
@@ -931,6 +965,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One frame with the title alignment chosen.
+    fn frame_aligned(
+        ctx: &egui::Context,
+        setup: &Setup,
+        width: f32,
+        align: TitleAlign,
+        events: Vec<Event>,
+    ) -> (egui::FullOutput, TitleBarResponse) {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 300.0));
+        let mut response = TitleBarResponse::default();
+        let output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                response = title_bar_aligned(ui, bar_for(setup), align, menu_titles);
+            },
+        );
+        (crate::layout_output(output), response)
+    }
+
+    /// Two settling frames with the alignment chosen, then the measured one.
+    fn settled_aligned(
+        ctx: &egui::Context,
+        setup: &Setup,
+        width: f32,
+        align: TitleAlign,
+    ) -> (egui::FullOutput, TitleBarResponse) {
+        let _ = frame_aligned(ctx, setup, width, align, Vec::new());
+        frame_aligned(ctx, setup, width, align, Vec::new())
+    }
+
+    #[test]
+    fn the_title_starts_right_after_the_menus_when_aligned_after_them() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let setup = Setup::new("Drawing 1");
+        let (output, _) = settled_aligned(&ctx, &setup, 1200.0, TitleAlign::AfterMenus);
+        let painted = texts(&output);
+        let help = find(&painted, "Help").expect("the last menu is painted");
+        let title = find(&painted, "Drawing 1").expect("the title is painted");
+        assert!(
+            (title.left() - (help.right() + 2.0)).abs() < 0.5,
+            "the title should start 2 points after the menus: menus end at {}, title starts at {}",
+            help.right(),
+            title.left()
+        );
+    }
+
+    #[test]
+    fn the_centred_title_is_unchanged_by_the_alignment_option() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let setup = Setup::new("Drawing 1");
+        let (plain, _) = settled(&ctx, &setup, 1200.0);
+        let (centred, _) = settled_aligned(&ctx, &setup, 1200.0, TitleAlign::Center);
+        assert_eq!(texts(&plain), texts(&centred), "Center must paint exactly as title_bar does");
+        let painted = texts(&plain);
+        let help = find(&painted, "Help").expect("the last menu is painted");
+        let title = find(&painted, "Drawing 1").expect("the title is painted");
+        assert!(
+            title.left() > help.right() + 20.0,
+            "the centred title sits well right of the menus: menus end at {}, title starts at {}",
+            help.right(),
+            title.left()
+        );
     }
 
     #[test]

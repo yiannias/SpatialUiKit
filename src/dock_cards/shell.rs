@@ -10,7 +10,7 @@
 //! (`collapsed`, `width`, `anchor`, `detached`, `os_pos` and so on).
 
 use super::layout::{self, ResolvedCard};
-use super::{CardId, CardResizeEdge, CardTab, DockCard, HAnchor, VAnchor};
+use super::{CardAnchor, CardId, CardResizeEdge, CardTab, DockCard, HAnchor, VAnchor};
 use crate::floating_surface::{self, FloatingColors};
 use crate::layers::Layer;
 use crate::{floating_backdrop, surface_snap};
@@ -25,6 +25,28 @@ pub const TITLE_STRIP: f32 = 8.0;
 pub const RESIZE_HANDLE: f32 = 12.0;
 /// The shortest a card may be when it is resized by its bottom edge.
 pub const MIN_HEIGHT: f32 = 118.0;
+
+/// The memory key for the host's inert switch.
+fn inert_id() -> egui::Id {
+    egui::Id::NULL.with("spatial_ui_kit.dock_cards.inert")
+}
+
+/// Turns the cards inert or back on. While inert, a card takes no new drag,
+/// resize, double-click fold, click-to-raise or right-click menu, and shows no
+/// resize cursor. A drag or resize already running ends where the card is
+/// drawn, without a snap or a detach. A modal layer (see `crate::modal`) makes
+/// the cards inert too, so the host only needs this for its own dialogs.
+pub fn set_cards_inert(ctx: &egui::Context, inert: bool) {
+    ctx.memory_mut(|m| m.data.insert_temp(inert_id(), inert));
+}
+
+/// True while the cards must ignore the pointer.
+fn cards_inert(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
+        || ctx
+            .memory(|m| m.data.get_temp::<bool>(inert_id()))
+            .unwrap_or(false)
+}
 
 /// Everything the shell reads for one card this frame. The host fills it in.
 #[derive(Clone, Copy, Debug)]
@@ -129,11 +151,28 @@ pub fn show_card<T: CardTab>(
         rect = origin.translate(at - start);
     }
 
+    // Inert: a drag or resize already running ends here, where the card is
+    // drawn. Its anchor becomes a free one at that spot, so nothing snaps.
+    let inert = cards_inert(ctx);
+    if inert {
+        if card.drag_origin.is_some() {
+            card.anchor = CardAnchor {
+                h: HAnchor::Left(rect.left() - free.left()),
+                v: VAnchor::Top(rect.top() - free.top()),
+            };
+        }
+        card.drag_origin = None;
+        card.drag_pointer_origin = None;
+        card.resize_origin = None;
+        card.resize_edge = None;
+        card.resize_pointer_origin = None;
+    }
+
     let docked_left = (rect.left() - free.left()).abs() <= 1.0;
     let docked_right = (rect.right() - free.right()).abs() <= 1.0;
     let pointer_resize_edge =
         pointer.and_then(|at| resize_edge_at(rect, docked_left, docked_right, at));
-    if pointer_pressed && card.resize_edge.is_none() {
+    if pointer_pressed && !inert && card.resize_edge.is_none() {
         if let Some(edge) = pointer_resize_edge {
             card.resize_origin = Some(rect);
             card.resize_pointer_origin = press_origin.or(pointer);
@@ -198,7 +237,7 @@ pub fn show_card<T: CardTab>(
             width_update = Some((card.id, card.width));
         }
     }
-    if let Some(edge) = card.resize_edge.or(pointer_resize_edge) {
+    if let (false, Some(edge)) = (inert, card.resize_edge.or(pointer_resize_edge)) {
         ctx.set_cursor_icon(cursor_for(edge));
     }
 
@@ -225,7 +264,7 @@ pub fn show_card<T: CardTab>(
                 ui.scope_id().with("title_drag"),
                 egui::Sense::click_and_drag(),
             );
-            if drag.double_clicked() {
+            if !inert && drag.double_clicked() {
                 card.collapsed = !card.collapsed;
             }
 
@@ -246,10 +285,11 @@ pub fn show_card<T: CardTab>(
                 ui.scope_id().with("resize_width_right"),
                 egui::Sense::drag(),
             );
-            if left_width.hovered()
-                || left_width.dragged()
-                || right_width.hovered()
-                || right_width.dragged()
+            if !inert
+                && (left_width.hovered()
+                    || left_width.dragged()
+                    || right_width.hovered()
+                    || right_width.dragged())
             {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
             }
@@ -261,7 +301,7 @@ pub fn show_card<T: CardTab>(
                 ui.scope_id().with("resize_height"),
                 egui::Sense::drag(),
             );
-            if resize_height.hovered() || resize_height.dragged() {
+            if !inert && (resize_height.hovered() || resize_height.dragged()) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeRow);
             }
             let left_corner = ui.interact(
@@ -274,10 +314,10 @@ pub fn show_card<T: CardTab>(
                 ui.scope_id().with("resize_corner_right"),
                 egui::Sense::drag(),
             );
-            if left_corner.hovered() || left_corner.dragged() {
+            if !inert && (left_corner.hovered() || left_corner.dragged()) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeSouthWest);
             }
-            if right_corner.hovered() || right_corner.dragged() {
+            if !inert && (right_corner.hovered() || right_corner.dragged()) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeSouthEast);
             }
 
@@ -297,7 +337,7 @@ pub fn show_card<T: CardTab>(
                 body(&mut content, &mut *card);
             }
 
-            if drag.drag_started() {
+            if !inert && drag.drag_started() {
                 card.drag_origin = Some(rect);
                 card.drag_pointer_origin = press_origin.or(pointer);
             }
@@ -308,18 +348,23 @@ pub fn show_card<T: CardTab>(
 
     let pointer = ctx.input(|i| i.pointer.latest_pos());
     let secondary_on_card = secondary_clicked
+        && !inert
         && !input.secondary_claimed
         && pointer.is_some_and(|at| rect.contains(at));
-    let menu_response = card_menu(ctx, &area_response, secondary_on_card, |ui| {
-        menu(ui, &mut *card)
-    });
+    let menu_response = if inert {
+        None
+    } else {
+        card_menu(ctx, &area_response, secondary_on_card, |ui| {
+            menu(ui, &mut *card)
+        })
+    };
 
-    if area_response.clicked() {
+    if !inert && area_response.clicked() {
         card.z = next_z;
         next_z = next_z.saturating_add(1);
     }
 
-    if title_drag.dragged() {
+    if !inert && title_drag.dragged() {
         if card.drag_origin.is_none() {
             card.drag_origin = Some(rect);
             card.drag_pointer_origin = press_origin.or(pointer);

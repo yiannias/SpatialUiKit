@@ -94,6 +94,9 @@ struct Driver {
     time: f64,
     rect: Rect,
     bodies: u32,
+    /// When true, each frame draws the modal cover before the card, as a
+    /// child window does over its parent.
+    modal: bool,
 }
 
 impl Driver {
@@ -103,6 +106,7 @@ impl Driver {
             time: 0.0,
             rect,
             bodies: 0,
+            modal: false,
         }
     }
 
@@ -118,7 +122,11 @@ impl Driver {
         let rect = self.rect;
         let mut outcome = None;
         let mut bodies = 0;
+        let modal = self.modal;
         let _ = crate::layout_output(ctx.run_ui(raw, |ui| {
+            if modal {
+                crate::modal::modal_cover(ui.ctx());
+            }
             let input = CardInput {
                 free: free(),
                 rect,
@@ -299,4 +307,121 @@ fn a_click_on_the_card_raises_its_z() {
     let out = run.frame(&mut c, vec![button(at, false)]);
     assert_eq!(c.z, 2, "the click gives the card the input's next z");
     assert_eq!(out.next_z, 3, "the next card gets the value after it");
+}
+
+/// Presses the strip and drags it right, then widens the card by its right
+/// handle. Checks that neither moved the card, changed its width, or left a
+/// drag or resize running.
+fn drags_do_nothing(run: &mut Driver, c: &mut DockCard<TestTab>, rect: Rect) {
+    let at = strip_point(rect);
+    let to = at + vec2(80.0, 0.0);
+    run.frame(c, vec![hover(at)]);
+    run.frame(c, vec![button(at, true)]);
+    run.frame(c, vec![hover(to)]);
+    let out = run.frame(c, vec![button(to, false)]);
+    assert!(c.drag_origin.is_none(), "no strip drag may start");
+    assert!(!c.detached);
+    assert!(
+        (out.rect.left() - rect.left()).abs() < 0.5 && (out.rect.top() - rect.top()).abs() < 0.5,
+        "the strip drag must not move the card: was {rect:?}, now {:?}",
+        out.rect
+    );
+
+    let grip = pos2(rect.right() - 4.0, rect.center().y);
+    let grip_to = grip + vec2(60.0, 0.0);
+    run.frame(c, vec![hover(grip)]);
+    run.frame(c, vec![button(grip, true)]);
+    run.frame(c, vec![hover(grip_to)]);
+    let out = run.frame(c, vec![button(grip_to, false)]);
+    assert!(c.resize_edge.is_none(), "no resize may start");
+    assert!(
+        (out.rect.width() - rect.width()).abs() < 0.5,
+        "the right handle must not widen the card, got {}",
+        out.rect.width()
+    );
+    assert!(out.width_update.is_none());
+}
+
+#[test]
+fn a_modal_up_stops_drags_on_the_strip_and_the_right_handle() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    run.modal = true;
+    run.frame(&mut c, Vec::new());
+    drags_do_nothing(&mut run, &mut c, rect);
+}
+
+#[test]
+fn set_cards_inert_stops_drags_on_the_strip_and_the_right_handle() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    set_cards_inert(&run.ctx, true);
+    drags_do_nothing(&mut run, &mut c, rect);
+}
+
+#[test]
+fn turning_inert_off_restores_dragging() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    set_cards_inert(&run.ctx, true);
+    drags_do_nothing(&mut run, &mut c, rect);
+    set_cards_inert(&run.ctx, false);
+    let grip = pos2(rect.right() - 4.0, rect.center().y);
+    let grip_to = grip + vec2(60.0, 0.0);
+    run.frame(&mut c, vec![hover(grip)]);
+    run.frame(&mut c, vec![button(grip, true)]);
+    run.frame(&mut c, vec![hover(grip_to)]);
+    let out = run.frame(&mut c, vec![button(grip_to, false)]);
+    assert!(
+        (out.rect.width() - (rect.width() + 60.0)).abs() < 0.5,
+        "with inert off the handle widens the card again, got {}",
+        out.rect.width()
+    );
+}
+
+#[test]
+fn inert_turning_on_mid_drag_ends_the_drag_without_a_snap_or_detach() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    let at = strip_point(rect);
+    let to = at + vec2(80.0, 0.0);
+    run.frame(&mut c, vec![hover(at)]);
+    run.frame(&mut c, vec![button(at, true)]);
+    let moving = run.frame(&mut c, vec![hover(to)]);
+    assert!(c.drag_origin.is_some(), "the drag is running before inert");
+
+    set_cards_inert(&run.ctx, true);
+    let ended = run.frame(&mut c, vec![hover(to)]);
+    assert!(c.drag_origin.is_none(), "the inert frame ends the drag");
+    assert!(!c.detached, "ending a drag inert never detaches");
+    assert!(ended.stack_request.is_none(), "and never stacks");
+    assert!(
+        (ended.rect.left() - moving.rect.left()).abs() < 0.5
+            && (ended.rect.top() - moving.rect.top()).abs() < 0.5,
+        "the card stays where it was: was {:?}, now {:?}",
+        moving.rect,
+        ended.rect
+    );
+
+    let released = run.frame(&mut c, vec![button(to, false)]);
+    assert!(!c.detached);
+    assert!(released.stack_request.is_none());
+}
+
+#[test]
+fn inert_stops_a_right_click_menu_from_opening() {
+    let rect = start_rect();
+    let (mut run, mut c) = setup(rect);
+    let at = pos2(rect.center().x, rect.center().y);
+    let secondary = |pressed: bool| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    set_cards_inert(&run.ctx, true);
+    run.frame(&mut c, vec![hover(at)]);
+    run.frame(&mut c, vec![secondary(true)]);
+    let out = run.frame(&mut c, vec![secondary(false)]);
+    assert!(out.menu_response.is_none(), "no menu opens while inert");
 }
