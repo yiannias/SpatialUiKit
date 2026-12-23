@@ -1,0 +1,890 @@
+//! The window's top row: an optional app icon, the host's menu titles, a drag
+//! region that holds the document title, an optional secondary line, two
+//! switches (menu auto-hide and a help level), and flat minimize, maximize and
+//! close buttons. Ported from SDB's title bar (Windows and Linux; macOS keeps
+//! its native title bar and menu).
+//!
+//! The host turns off its own window decorations and draws this row as the
+//! whole top chrome. The row keeps the menus, the switches and the window
+//! buttons clear of the title, and the title is never painted under them.
+//!
+//! Height for window resize zones: the row is exactly `style.height` tall when
+//! it is shown. When auto-hide has collapsed it, the host should keep using the
+//! same height for its top-edge resize zones (see [`row_height`]).
+
+use crate::glyphs;
+use crate::off_on_switch::{
+    PositionGlyph, PositionLook, PositionStop as Stop, position_switch_scale, position_switch_size,
+    position_switch_styled,
+};
+use crate::tooltips::ResponseTooltipExt;
+
+/// How close to the top edge the pointer reveals a hidden row.
+const REVEAL_EDGE: f32 = 4.0;
+/// The narrowest strip the secondary line will use. Below this it has room
+/// only for an ellipsis, so it is left out rather than painted as a ghost.
+const SECONDARY_MIN_STRIP: f32 = 40.0;
+/// The gap before each switch group, in switch-scale units (SDB's 28 pt).
+const SWITCH_GAP: f32 = 28.0;
+/// The side of the close X, minimize line and maximize box.
+const GLYPH_SIDE: f32 = 10.0;
+/// The gap between the title and the right-hand strip, and after the menus.
+const TITLE_GAP: f32 = 8.0;
+
+/// Looks and sizes of the title row. [`Default`] is SDB's title bar today.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleBarStyle {
+    /// The row's height. Window resize zones should read this (see the module
+    /// note).
+    pub height: f32,
+    /// The square side of the app icon.
+    pub icon_size: f32,
+    /// Space before the icon (0 when the app has none).
+    pub icon_gap_before: f32,
+    /// Space between the icon (or the row's start) and the menu titles.
+    pub icon_gap_after: f32,
+    /// The width of each window button (minimize, maximize, close).
+    pub button_width: f32,
+    /// Points added to the Button text style inside the menu area. 0 by
+    /// default; a host with larger menu text sets it, and the switches keep
+    /// their own size.
+    pub menu_text_bump: f32,
+    /// The row's fill. `None` uses the panel fill.
+    pub background: Option<egui::Color32>,
+}
+
+impl Default for TitleBarStyle {
+    fn default() -> Self {
+        Self {
+            height: 32.0,
+            icon_size: 18.0,
+            icon_gap_before: 0.0,
+            icon_gap_after: 6.0,
+            button_width: 44.0,
+            menu_text_bump: 0.0,
+            background: None,
+        }
+    }
+}
+
+/// The two switches at the right of the row, left of the window buttons.
+#[derive(Clone, Copy, Debug)]
+pub struct TitleSwitches<'a> {
+    /// Whether the menu bar is hidden until the pointer reaches the top edge.
+    pub menu_hidden: bool,
+    /// `false` draws the menu switch dimmed; it cannot be changed.
+    pub menu_hidden_enabled: bool,
+    /// The help level: 0 Off, 1 Brief, 2 Guided.
+    pub help_level: usize,
+    /// `false` draws the help switch dimmed; it cannot be changed.
+    pub help_enabled: bool,
+    /// The hover hint on a dimmed switch, for example why it is off.
+    pub disabled_hint: &'a str,
+    /// The highlight for the help switch's tier fills. `None` uses the
+    /// visuals' selection colour.
+    pub help_highlight: Option<egui::Color32>,
+}
+
+/// One title row to paint.
+#[derive(Clone, Copy)]
+pub struct TitleBar<'a> {
+    /// Keeps this row's egui ids apart from another row in the same app.
+    pub id_salt: &'a str,
+    /// The row's sizes and fill.
+    pub style: TitleBarStyle,
+    /// The app icon, if the app has one.
+    pub icon: Option<&'a egui::TextureHandle>,
+    /// The document title, already joined by the host (for example
+    /// "Drawing 1 > Workspace 1"). Empty for none.
+    pub title: &'a str,
+    /// Adds a `*` right after the title when the document has unsaved changes.
+    pub unsaved: bool,
+    /// A small secondary line at the right of the drag region (a build
+    /// string, for example). Empty for none.
+    pub secondary: &'a str,
+    /// Hides the whole row until the pointer reaches the top edge, Alt is held,
+    /// or a menu is open.
+    pub auto_hide: bool,
+    /// The two switches, or `None` to leave them out.
+    pub switches: Option<TitleSwitches<'a>>,
+}
+
+/// What the user chose on the row this frame. The host applies the change.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TitleBarResponse {
+    /// `Some(true)` when the user chose "menu bar hidden", `Some(false)` when
+    /// they chose "shown".
+    pub menu_hidden_chosen: Option<bool>,
+    /// The help level the user chose (0 Off, 1 Brief, 2 Guided).
+    pub help_chosen: Option<usize>,
+    /// The row's rectangle, or `None` when auto-hide has collapsed it.
+    pub row: Option<egui::Rect>,
+}
+
+/// The height the row uses when shown: the style's height. Host code that
+/// sizes resize zones can call this instead of keeping its own constant.
+pub fn row_height(style: &TitleBarStyle) -> f32 {
+    style.height
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonKind {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+const MENU_STOPS: [Stop; 2] = [
+    Stop {
+        title: "Menu bar: shown",
+        detail: "The menu stays visible",
+    },
+    Stop {
+        title: "Menu bar: hidden",
+        detail: "Point at the top edge or hold Alt to show it",
+    },
+];
+const HELP_STOPS: [Stop; 3] = [
+    Stop {
+        title: "Help: Off",
+        detail: "No hover hints",
+    },
+    Stop {
+        title: "Help: Brief",
+        detail: "Show brief tooltips",
+    },
+    Stop {
+        title: "Help: Guided",
+        detail: "Tooltips, Show me links and guide cards",
+    },
+];
+
+/// Where the title goes in the free strip, if it is shown at all: `None` when
+/// fewer than `min_letters` points fit. A title that fits is centred on the
+/// window when the strip allows it, else it starts at the strip's left edge; a
+/// title that does not fit starts at the strip's left and is cut to it.
+fn identity_span(
+    strip: egui::Rangef,
+    row: egui::Rangef,
+    natural: f32,
+    min_letters: f32,
+) -> Option<(f32, f32)> {
+    let room = strip.span();
+    if room < min_letters.max(1.0) {
+        return None;
+    }
+    let width = natural.min(room);
+    let left = if natural <= room {
+        (row.center() - width * 0.5).clamp(strip.min, strip.max - width)
+    } else {
+        strip.min
+    };
+    Some((left, width))
+}
+
+/// Whether the whole row is drawn when auto-hide is on: the pointer at the top
+/// edge or Alt reveals it, an open menu keeps it, and once revealed it stays
+/// while the pointer is on the row.
+fn menus_shown(
+    auto_hide: bool,
+    was_shown: bool,
+    pointer: Option<egui::Pos2>,
+    row: egui::Rect,
+    alt: bool,
+    popup_open: bool,
+) -> bool {
+    if !auto_hide || alt || popup_open {
+        return true;
+    }
+    pointer.is_some_and(|p| p.y <= row.top() + REVEAL_EDGE || (was_shown && row.contains(p)))
+}
+
+/// Paints the title row. `menus` paints the host's menu titles inside the
+/// row's left part and returns the right end of the last menu title; the row
+/// keeps the title, the switches and the window buttons clear of it.
+pub fn title_bar(
+    ui: &mut egui::Ui,
+    bar: TitleBar<'_>,
+    menus: impl FnOnce(&mut egui::Ui, egui::Rect) -> f32,
+) -> TitleBarResponse {
+    let style = bar.style;
+    let height = style.height;
+    let base = ui.scope_id().with(("spatial_ui_kit_title_bar", bar.id_salt));
+    let mut out = TitleBarResponse::default();
+
+    // The frame's inner margin is SDB's 4 points on each side, none vertical.
+    let mut frame =
+        egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(4, 0));
+    if let Some(background) = style.background {
+        frame = frame.fill(background);
+    }
+
+    // Decide before the panel is laid out: when auto-hide is on, the whole row
+    // collapses toward the top edge. The rect here is where the expanded row
+    // will sit, so "the pointer left the row" means the same thing whether the
+    // row is fully shown or sliding away.
+    let edge_rect =
+        egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
+    let shown_id = base.with("menus_shown");
+    let was_shown = ui.data(|d| d.get_temp(shown_id)).unwrap_or(false);
+    let (pointer, alt) = ui.input(|i| (i.pointer.hover_pos(), i.modifiers.alt));
+    let mut shown = menus_shown(
+        bar.auto_hide,
+        was_shown,
+        pointer,
+        edge_rect,
+        alt,
+        egui::Popup::is_any_open(ui.ctx()),
+    );
+    ui.data_mut(|d| d.insert_temp(shown_id, shown));
+
+    // egui's own collapsible panel supplies the slide and keeps the ids
+    // stable; it reserves only the visible part of the row.
+    let _ = egui::Panel::top(base)
+        .frame(frame)
+        .show_collapsible(ui, &mut shown, |ui| {
+            ui.set_min_height(height);
+
+            // The row's bounds are known up front. The menus, the drag zone and
+            // the buttons are placed at absolute rects, because the menu bar
+            // stretches to the full width and would starve what follows.
+            let row = egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(ui.available_width(), height),
+            );
+            out.row = Some(row);
+            let switch_width = if bar.switches.is_some() {
+                switches_width(ui)
+            } else {
+                0.0
+            };
+            let button_area = style.button_width * 3.0 + switch_width;
+            let drag_rect = egui::Rect::from_min_size(
+                row.min,
+                egui::vec2((row.width() - button_area).max(0.0), height),
+            );
+
+            // Added first, so the menus and buttons added later take the
+            // clicks on their own rects; only the empty space falls through.
+            let drag = ui.interact(drag_rect, base.with("drag"), egui::Sense::click_and_drag());
+            if drag.drag_started() {
+                // Routes through the OS move loop, so Aero Snap still works.
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if drag.double_clicked() {
+                toggle_maximized(ui.ctx());
+            }
+
+            let mut titles_right = drag_rect.left();
+            let mut menus_left = row.left();
+            ui.horizontal_centered(|ui| {
+                if let Some(icon) = bar.icon {
+                    ui.add_space(style.icon_gap_before);
+                    let side = egui::vec2(style.icon_size, style.icon_size);
+                    ui.add(egui::Image::new((icon.id(), side)).fit_to_exact_size(side));
+                    ui.add_space(style.icon_gap_after);
+                }
+                menus_left = ui.cursor().left();
+                titles_right = ui
+                    .scope(|ui| {
+                        if style.menu_text_bump != 0.0 {
+                            if let Some(font) =
+                                ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button)
+                            {
+                                font.size += style.menu_text_bump;
+                            }
+                        }
+                        menus(ui, row)
+                    })
+                    .inner;
+            });
+            let menu_rect = egui::Rect::from_min_max(
+                egui::pos2(menus_left, row.top()),
+                egui::pos2(titles_right.max(menus_left), row.bottom()),
+            );
+            crate::tooltips::mark_anchor(ui.ctx(), "menu.bar", menu_rect);
+
+            // The document title sits in the free strip: from just after the
+            // menus to just before the switches, and never over them.
+            let labels_right = drag_rect.right() - TITLE_GAP;
+            let titles_left = (titles_right + 2.0).min(labels_right);
+            let title = bar.title;
+            let natural = if title.is_empty() {
+                0.0
+            } else {
+                galley_width(ui, heading_text(title))
+            };
+            // Fewer than about eight letters fit: the title is left out
+            // rather than shown as a lone ellipsis.
+            let head: String = title.chars().take(8).collect();
+            let eight_letters = galley_width(ui, heading_text(&head));
+            let span = identity_span(
+                egui::Rangef::new(titles_left, labels_right),
+                row.x_range(),
+                natural,
+                eight_letters,
+            );
+            let identity_right = if let Some((left, width)) = span {
+                let title_rect = egui::Rect::from_min_size(
+                    egui::pos2(left, drag_rect.top()),
+                    egui::vec2(width, height),
+                );
+                let wrap = if width >= natural - 0.5 {
+                    egui::TextWrapMode::Extend
+                } else {
+                    egui::TextWrapMode::Truncate
+                };
+                ui.scope_builder(egui::UiBuilder::new().max_rect(title_rect), |ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let label = ui.add(egui::Label::new(heading_text(title)).wrap_mode(wrap));
+                        // The whole title, even when only part of it shows.
+                        label.hover_hint(title.to_owned());
+                    });
+                });
+
+                // The unsaved star goes after the title's own width, which is
+                // measured without it, so the title never moves. The star is
+                // never cut.
+                if bar.unsaved {
+                    let star_left = left + natural.min(width);
+                    let star_width = galley_width(
+                        ui,
+                        egui::RichText::new("*").text_style(egui::TextStyle::Button),
+                    );
+                    let star_rect = egui::Rect::from_min_size(
+                        egui::pos2(star_left, drag_rect.top()),
+                        egui::vec2(star_width, height),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(star_rect), |ui| {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new("*").text_style(egui::TextStyle::Button),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                        });
+                    });
+                }
+                left + width
+            } else {
+                titles_left
+            };
+
+            // The secondary line takes the strip after the title, up to the
+            // switches, right-aligned. It is left out when it has no room.
+            if !bar.secondary.is_empty() {
+                let secondary_left = (identity_right + TITLE_GAP).max(titles_left);
+                if labels_right - secondary_left >= SECONDARY_MIN_STRIP {
+                    let secondary_rect = egui::Rect::from_min_max(
+                        egui::pos2(secondary_left, drag_rect.top()),
+                        egui::pos2(labels_right, drag_rect.bottom()),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(secondary_rect), |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(bar.secondary).small().weak())
+                                    .truncate(),
+                            );
+                        });
+                    });
+                }
+            }
+
+            if let Some(sw) = bar.switches {
+                switches(ui, base, row, style.button_width, sw, &mut out);
+            }
+
+            // Added last, so the window buttons always take their own clicks.
+            let mut next_right = row.right();
+            for kind in [
+                ButtonKind::Close,
+                ButtonKind::Maximize,
+                ButtonKind::Minimize,
+            ] {
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(next_right - style.button_width, row.top()),
+                    egui::vec2(style.button_width, height),
+                );
+                next_right -= style.button_width;
+                window_button(ui, base, rect, kind);
+            }
+        });
+    out
+}
+
+/// The title's look: the heading text of the menu's size, in strong ink.
+fn heading_text(text: &str) -> egui::RichText {
+    egui::RichText::new(text)
+        .strong()
+        .text_style(egui::TextStyle::Button)
+}
+
+/// The width a text lays out to on one line, at the Button size.
+fn galley_width(ui: &egui::Ui, text: egui::RichText) -> f32 {
+    egui::WidgetText::from(text)
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        )
+        .size()
+        .x
+}
+
+/// The width the two switches and the gaps before them take at this UI's
+/// text size.
+fn switches_width(ui: &egui::Ui) -> f32 {
+    let scale = position_switch_scale(ui);
+    2.0 * (SWITCH_GAP * scale) + position_switch_size(ui, 2).x + position_switch_size(ui, 3).x
+}
+
+/// The menu auto-hide and help switches, just left of the window buttons.
+fn switches(
+    ui: &mut egui::Ui,
+    base: egui::Id,
+    row: egui::Rect,
+    button_width: f32,
+    sw: TitleSwitches<'_>,
+    out: &mut TitleBarResponse,
+) {
+    let gap = SWITCH_GAP * position_switch_scale(ui);
+    let menu_size = position_switch_size(ui, MENU_STOPS.len());
+    let help_size = position_switch_size(ui, HELP_STOPS.len());
+    let mut left = row.right() - button_width * 3.0 - switches_width(ui) + gap;
+    let menu_pill = egui::Rect::from_min_size(
+        egui::pos2(left, row.center().y - menu_size.y / 2.0),
+        menu_size,
+    );
+    left = menu_pill.right() + gap;
+    let help_pill = egui::Rect::from_min_size(
+        egui::pos2(left, row.center().y - help_size.y / 2.0),
+        help_size,
+    );
+
+    let menu_id = base.with("menu_hidden");
+    if let Some(chosen) = stop_switch(
+        ui,
+        menu_pill,
+        menu_id,
+        usize::from(sw.menu_hidden),
+        &MENU_STOPS,
+        PositionGlyph::Lines,
+        &PositionLook::default(),
+        sw.menu_hidden_enabled,
+        sw.disabled_hint,
+    ) {
+        out.menu_hidden_chosen = Some(chosen == 1);
+    }
+
+    crate::tooltips::mark_anchor(ui.ctx(), "titlebar.help", help_pill);
+    // Tier fills: the highlight mixed into the track at 0, 32 and 62 percent for
+    // Off, Brief and Guided, with darker stop dots on the light theme. Both
+    // ends are theme colours, so nothing here is a literal.
+    let theme = crate::interface_tokens::theme_colors(ui);
+    let track = theme.map_or(ui.visuals().widgets.inactive.bg_fill, |c| {
+        c.switch_off_track
+    });
+    let highlight = sw.help_highlight.unwrap_or(ui.visuals().selection.bg_fill);
+    let fills: [egui::Color32; 3] = [0.0, 0.32, 0.62].map(|t| track.lerp_to_gamma(highlight, t));
+    let stop_dot = (!ui.visuals().dark_mode).then(|| match theme {
+        Some(c) => c.switch_off_edge.lerp_to_gamma(c.text_strong, 0.45),
+        None => ui
+            .visuals()
+            .weak_text_color()
+            .lerp_to_gamma(ui.visuals().strong_text_color(), 0.45),
+    });
+    let look = PositionLook {
+        fills: Some(&fills),
+        stop_dot,
+    };
+    if let Some(chosen) = stop_switch(
+        ui,
+        help_pill,
+        base.with("help_level"),
+        sw.help_level,
+        &HELP_STOPS,
+        PositionGlyph::Text("?"),
+        &look,
+        sw.help_enabled,
+        sw.disabled_hint,
+    ) {
+        out.help_chosen = Some(chosen);
+    }
+}
+
+/// One stop switch. A disabled one is drawn dimmed and takes no click; its
+/// hover hint still names it. Returns the newly chosen stop, if any.
+#[allow(clippy::too_many_arguments)]
+fn stop_switch(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    current: usize,
+    stops: &[Stop],
+    glyph: PositionGlyph,
+    look: &PositionLook<'_>,
+    enabled: bool,
+    disabled_hint: &str,
+) -> Option<usize> {
+    if enabled {
+        return position_switch_styled(ui, rect, id, current, stops, glyph, look);
+    }
+    ui.scope(|ui| {
+        ui.disable();
+        let _ = position_switch_styled(ui, rect, id, current, stops, glyph, look);
+    });
+    ui.interact(rect, id.with("disabled_hint"), egui::Sense::hover())
+        .disabled_hover_hint(disabled_hint);
+    None
+}
+
+fn toggle_maximized(ctx: &egui::Context) {
+    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+}
+
+fn window_button(ui: &mut egui::Ui, base: egui::Id, rect: egui::Rect, kind: ButtonKind) {
+    let response = ui.interact(
+        rect,
+        base.with(("window_button", kind as u8)),
+        egui::Sense::click(),
+    );
+    // Close turns red on hover, as on native Windows 11; the other two use the
+    // theme's own hover fill.
+    if response.hovered() {
+        let hover_background = if kind == ButtonKind::Close {
+            crate::interface_tokens::interface_colors(ui.ctx()).close_hover
+        } else {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        };
+        ui.painter().rect_filled(rect, 0, hover_background);
+    }
+    let stroke_color = if response.hovered() && kind == ButtonKind::Close {
+        crate::interface_tokens::interface_colors(ui.ctx()).text_strong
+    } else {
+        ui.visuals().text_color()
+    };
+    let stroke = egui::Stroke::new(
+        glyphs::stroke::px(ui.painter(), glyphs::stroke::THIN),
+        stroke_color,
+    );
+    // A centred square glyph, not a shrink of the button's rect: the button
+    // is wider than it is tall.
+    let icon = egui::Rect::from_center_size(rect.center(), egui::vec2(GLYPH_SIDE, GLYPH_SIDE));
+    match kind {
+        ButtonKind::Minimize => {
+            let y = icon.bottom();
+            ui.painter().line_segment(
+                [egui::pos2(icon.left(), y), egui::pos2(icon.right(), y)],
+                stroke,
+            );
+        }
+        ButtonKind::Maximize => {
+            ui.painter()
+                .rect_stroke(icon, 0, stroke, egui::StrokeKind::Inside);
+        }
+        ButtonKind::Close => glyphs::close_x(ui.painter(), icon, stroke_color),
+    }
+    if response.clicked() {
+        match kind {
+            ButtonKind::Minimize => ui
+                .ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+            ButtonKind::Maximize => toggle_maximized(ui.ctx()),
+            ButtonKind::Close => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Pos2, RawInput, Rect, Shape, vec2};
+
+    const MENUS: [&str; 9] = [
+        "File", "Edit", "Create", "Annotate", "Modify", "Manage", "View", "Navigate", "Help",
+    ];
+
+    /// The host's menu titles: plain labels, so the tests can read their rects.
+    fn menu_titles(ui: &mut egui::Ui, row: Rect) -> f32 {
+        let mut right = row.left();
+        for title in MENUS {
+            right = ui.add(egui::Label::new(title)).rect.right();
+        }
+        right
+    }
+
+    #[derive(Clone)]
+    struct Setup {
+        title: String,
+        unsaved: bool,
+        style: TitleBarStyle,
+        switches: bool,
+        menu_enabled: bool,
+        help_enabled: bool,
+        auto_hide: bool,
+    }
+
+    impl Setup {
+        fn new(title: &str) -> Self {
+            Self {
+                title: title.to_owned(),
+                unsaved: false,
+                style: TitleBarStyle::default(),
+                switches: true,
+                menu_enabled: true,
+                help_enabled: true,
+                auto_hide: false,
+            }
+        }
+    }
+
+    fn bar_for(setup: &Setup) -> TitleBar<'_> {
+        TitleBar {
+            id_salt: "test",
+            style: setup.style,
+            icon: None,
+            title: &setup.title,
+            unsaved: setup.unsaved,
+            secondary: "",
+            auto_hide: setup.auto_hide,
+            switches: setup.switches.then_some(TitleSwitches {
+                menu_hidden: false,
+                menu_hidden_enabled: setup.menu_enabled,
+                help_level: 1,
+                help_enabled: setup.help_enabled,
+                disabled_hint: "Turned off for this test",
+                help_highlight: None,
+            }),
+        }
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        setup: &Setup,
+        width: f32,
+        events: Vec<Event>,
+    ) -> (egui::FullOutput, TitleBarResponse) {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 300.0));
+        let mut response = TitleBarResponse::default();
+        let output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                response = title_bar(ui, bar_for(setup), menu_titles);
+            },
+        );
+        (crate::layout_output(output), response)
+    }
+
+    /// Two settling frames, then the one that is measured.
+    fn settled(
+        ctx: &egui::Context,
+        setup: &Setup,
+        width: f32,
+    ) -> (egui::FullOutput, TitleBarResponse) {
+        let _ = frame(ctx, setup, width, Vec::new());
+        frame(ctx, setup, width, Vec::new())
+    }
+
+    /// Every text the frame paints, with its rectangle.
+    fn texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
+        fn walk(shape: &Shape, found: &mut Vec<(String, Rect)>) {
+            match shape {
+                Shape::Vec(list) => list.iter().for_each(|s| walk(s, found)),
+                Shape::Text(text) => found.push((
+                    text.galley.text().to_owned(),
+                    Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut found);
+        }
+        found
+    }
+
+    fn find(texts: &[(String, Rect)], text: &str) -> Option<Rect> {
+        texts.iter().find(|(t, _)| t == text).map(|(_, r)| *r)
+    }
+
+    /// One press and release at `pos`, with the pointer moved there first.
+    fn click_at(ctx: &egui::Context, setup: &Setup, width: f32, pos: Pos2) -> TitleBarResponse {
+        let press = Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        };
+        let release = Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        };
+        let _ = frame(ctx, setup, width, vec![Event::PointerMoved(pos)]);
+        let _ = frame(ctx, setup, width, vec![Event::PointerMoved(pos), press]);
+        frame(ctx, setup, width, vec![release]).1
+    }
+
+    /// The width the two switches take at the context's current text size.
+    fn switches_width_at(ctx: &egui::Context) -> f32 {
+        let mut width = 0.0;
+        ctx.run_ui(Default::default(), |ui| width = switches_width(ui))
+            .drop_without_applying_deltas();
+        width
+    }
+
+    #[test]
+    fn the_title_stays_in_its_strip_and_is_dropped_when_too_little_fits() {
+        let strip = egui::Rangef::new(100.0, 300.0);
+        let row = egui::Rangef::new(0.0, 400.0);
+        // It fits: centred on the window, never outside the strip.
+        assert_eq!(identity_span(strip, row, 80.0, 40.0), Some((160.0, 80.0)));
+        // The window centre is left of the strip: it starts at the strip.
+        assert_eq!(
+            identity_span(strip, egui::Rangef::new(0.0, 150.0), 80.0, 40.0),
+            Some((100.0, 80.0))
+        );
+        // Too wide: it starts at the strip and is cut to it.
+        assert_eq!(identity_span(strip, row, 500.0, 40.0), Some((100.0, 200.0)));
+        // Fewer than eight letters fit: it is left out.
+        assert_eq!(identity_span(strip, row, 500.0, 250.0), None);
+    }
+
+    #[test]
+    fn an_auto_hidden_menu_shows_at_the_top_edge_on_alt_and_while_open() {
+        let row = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 32.0));
+        let at = |y: f32| Some(Pos2::new(100.0, y));
+        // Always shown when auto-hide is off.
+        assert!(menus_shown(false, false, None, row, false, false));
+        assert!(!menus_shown(true, false, None, row, false, false));
+        assert!(!menus_shown(true, false, at(20.0), row, false, false));
+        assert!(menus_shown(true, false, at(2.0), row, false, false));
+        // Revealed: stays while the pointer is on the row, goes when it leaves.
+        assert!(menus_shown(true, true, at(20.0), row, false, false));
+        assert!(!menus_shown(true, true, at(80.0), row, false, false));
+        assert!(menus_shown(true, false, at(300.0), row, true, false));
+        assert!(menus_shown(true, false, at(300.0), row, false, true));
+    }
+
+    /// The title never runs under the menus, the switches or the window
+    /// buttons: it is cut with an ellipsis in its own strip, and left out when
+    /// that strip is too narrow for about eight letters.
+    #[test]
+    fn the_title_never_runs_under_the_switches_at_any_width_or_text_size() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        for file in ["Untitled", "A very long drawing name for the title bar"] {
+            let setup = Setup::new(&format!("{file} > Workspace 1"));
+            for width in [1024.0_f32, 1200.0, 1400.0] {
+                for percent in [100_u16, 125, 150] {
+                    crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
+                    let switches_left =
+                        width - 3.0 * setup.style.button_width - switches_width_at(&ctx);
+                    let (output, _) = settled(&ctx, &setup, width);
+                    let painted = texts(&output);
+                    let where_ = format!("{file:?} at {width} wide, {percent}% text");
+                    if let Some(help) = find(&painted, "Help") {
+                        assert!(
+                            help.right() <= switches_left + 0.5,
+                            "{where_}: the menus run under the switches: {help:?} vs {switches_left}"
+                        );
+                    }
+                    for (text, rect) in painted
+                        .iter()
+                        .filter(|(t, _)| t.starts_with(file) || t.starts_with('\u{2026}'))
+                    {
+                        assert!(
+                            rect.right() <= switches_left + 0.5,
+                            "{where_}: the title runs under the switches: {rect:?} vs {switches_left}"
+                        );
+                        assert!(rect.left() >= 0.0, "{where_}: the title runs off the left");
+                        let whole = *text == setup.title;
+                        assert!(
+                            whole || text.ends_with('\u{2026}'),
+                            "{where_}: a shortened title ends with an ellipsis: {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The unsaved mark is a star after the title. The title keeps its place
+    /// when the star appears, and the star sits right after the title.
+    #[test]
+    fn the_title_does_not_move_when_the_unsaved_mark_appears() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut setup = Setup::new("Drawing 1 > Workspace 1");
+        let (saved, _) = settled(&ctx, &setup, 1200.0);
+        setup.unsaved = true;
+        let (dirty, _) = settled(&ctx, &setup, 1200.0);
+        let before = find(&texts(&saved), &setup.title).expect("the title is painted");
+        let dirty_texts = texts(&dirty);
+        let after = find(&dirty_texts, &setup.title).expect("the title is painted");
+        assert!(
+            (before.left() - after.left()).abs() < 0.01,
+            "the title moved from {before:?} to {after:?} when the mark appeared"
+        );
+        let star = find(&dirty_texts, "*").expect("the unsaved star is painted");
+        assert!(
+            (star.left() - after.right()).abs() <= 1.0,
+            "the star {star:?} is not right after the title {after:?}"
+        );
+    }
+
+    /// A dimmed switch names itself on hover and takes no click. The same
+    /// sweep over an enabled row does report a choice, so the sweep is a real
+    /// test.
+    #[test]
+    fn a_disabled_switch_does_not_report_a_choice_when_clicked() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let width = 1200.0;
+        let row_centre_y = 16.0;
+        let sweep = |setup: &Setup| {
+            let mut chosen = false;
+            let mut x = width - 3.0 * 44.0 - 260.0;
+            while x < width - 3.0 * 44.0 - 2.0 {
+                let reply = click_at(&ctx, setup, width, Pos2::new(x, row_centre_y));
+                chosen |= reply.menu_hidden_chosen.is_some() || reply.help_chosen.is_some();
+                x += 2.0;
+            }
+            chosen
+        };
+        let mut setup = Setup::new("Drawing 1 > Workspace 1");
+        setup.menu_enabled = false;
+        setup.help_enabled = false;
+        assert!(!sweep(&setup), "a disabled switch reported a choice");
+        setup.menu_enabled = true;
+        setup.help_enabled = true;
+        assert!(sweep(&setup), "the control sweep never reached a switch");
+    }
+
+    #[test]
+    fn the_style_height_sets_the_height_of_the_row() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        for height in [32.0_f32, 40.0] {
+            let mut setup = Setup::new("Drawing 1");
+            setup.style.height = height;
+            let (_, reply) = settled(&ctx, &setup, 1200.0);
+            let row = reply.row.expect("the row is shown");
+            assert!(
+                (row.height() - height).abs() < 1e-3,
+                "style height {height} gave a row {} tall",
+                row.height()
+            );
+            assert!((row_height(&setup.style) - height).abs() < 1e-3);
+        }
+    }
+}

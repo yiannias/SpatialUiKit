@@ -89,6 +89,7 @@ pub mod tag;
 pub mod text_centre;
 pub mod theme;
 pub mod theme_schemes;
+pub mod title_bar;
 pub mod tooltips;
 pub mod tree_branches;
 pub mod type_find;
