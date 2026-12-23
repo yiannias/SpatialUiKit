@@ -24,6 +24,8 @@ pub use crate::menu_rows::{
     paint_submenu_chevron, remember_menu_width, row_check_salt,
 };
 
+use crate::tooltips::ResponseTooltipExt as _;
+
 pub type CheckedFn<Ctx> = Box<dyn Fn(&Ctx) -> bool + Send + Sync>;
 
 /// Cosmetic label color for a top-level or nested submenu button.
@@ -214,6 +216,35 @@ pub trait MenuHost {
         label: &str,
         shortcut: &str,
     ) -> egui::Response;
+
+    /// Whether [`render_menu_bar`] draws its rows with the shared menu rows
+    /// (a check mark for a toggle, no check box, a leading icon column).
+    /// Default `false`: the bar keeps the check boxes it has always drawn.
+    fn uses_menu_rows(&self) -> bool {
+        false
+    }
+
+    /// Paints a submenu's icon in its leading cell, when the bar uses the
+    /// shared rows. `label` is the submenu's label. Default: no icon.
+    fn paint_submenu_icon(
+        &self,
+        _label: &str,
+        _painter: &egui::Painter,
+        _cell: egui::Rect,
+        _color: egui::Color32,
+    ) {
+    }
+
+    /// Paints an item's icon in its leading cell, when the bar uses the
+    /// shared rows. Default: no icon.
+    fn paint_item_icon(
+        &self,
+        _icon: &str,
+        _painter: &egui::Painter,
+        _cell: egui::Rect,
+        _color: egui::Color32,
+    ) {
+    }
 }
 
 const MENU_BAR_USED_ID: &str = "spatial_ui_kit_menu_bar_used_until_leave";
@@ -293,10 +324,15 @@ fn render_node<A: Clone, Ctx>(
     host: &impl MenuHost,
     node: &MenuNode<A, Ctx>,
     actions: &mut Vec<A>,
+    rows: bool,
 ) {
     match node {
         MenuNode::Heading(text) => {
-            ui.label(*text);
+            if rows {
+                let _ = menu_heading(ui, *text);
+            } else {
+                ui.label(*text);
+            }
         }
         MenuNode::Separator => {
             ui.separator();
@@ -304,9 +340,25 @@ fn render_node<A: Clone, Ctx>(
         MenuNode::Row(children) => {
             ui.horizontal(|ui| {
                 for child in children {
-                    render_node(ui, ctx, host, child, actions);
+                    render_node(ui, ctx, host, child, actions, rows);
                 }
             });
+        }
+        MenuNode::Submenu {
+            label,
+            color,
+            children,
+        } if rows => {
+            let _ = menu_submenu_button_with_icon(
+                ui,
+                colorize(label, color),
+                |painter, cell, ink| host.paint_submenu_icon(label, painter, cell, ink),
+                |ui| {
+                    for child in children {
+                        render_node(ui, ctx, host, child, actions, rows);
+                    }
+                },
+            );
         }
         MenuNode::Submenu {
             label,
@@ -315,9 +367,55 @@ fn render_node<A: Clone, Ctx>(
         } => {
             ui.menu_button(colorize(label, color), |ui| {
                 for child in children {
-                    render_node(ui, ctx, host, child, actions);
+                    render_node(ui, ctx, host, child, actions, rows);
                 }
             });
+        }
+        MenuNode::Item {
+            label,
+            action,
+            command_id,
+            literal_shortcut,
+            icon,
+            hover,
+            enabled,
+            disabled_hint,
+            checked,
+            guard_unchecked,
+            right_text,
+            close_menu,
+            ..
+        } if rows && right_text.is_none() => {
+            let shortcut = host.shortcut_label(*command_id, *literal_shortcut);
+            let on = checked.as_ref().map(|is_checked| is_checked(ctx));
+            let resp = ui
+                .add_enabled_ui(*enabled, |ui| {
+                    menu_row_with_column(ui, on, label, &shortcut, true)
+                })
+                .inner;
+            if let Some(icon) = icon {
+                let side = ui.spacing().interact_size.y;
+                let cell = egui::Rect::from_center_size(
+                    egui::pos2(resp.rect.min.x + side / 2.0, resp.rect.center().y),
+                    egui::vec2(side, side),
+                );
+                host.paint_item_icon(icon, ui.painter(), cell, menu_row_ink(ui));
+            }
+            let resp = if let Some(hint) = disabled_hint {
+                resp.disabled_hover_hint(*hint)
+            } else if let Some(text) = hover {
+                resp.hover_hint(*text)
+            } else {
+                resp
+            };
+            // A checked item with the guard is a no-op when it is already on.
+            let guarded = *guard_unchecked && on == Some(true);
+            if resp.clicked() && !guarded {
+                actions.push(action.clone());
+                if *close_menu {
+                    ui.close();
+                }
+            }
         }
         MenuNode::Item {
             label,
@@ -718,6 +816,7 @@ pub fn render_menu_bar<A: Clone, Ctx>(
     host: &impl MenuHost,
 ) -> Vec<A> {
     let mut actions: Vec<A> = Vec::new();
+    let rows = host.uses_menu_rows();
 
     egui::Panel::top("menu_bar").show(ui, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
@@ -729,8 +828,18 @@ pub fn render_menu_bar<A: Clone, Ctx>(
                 } = node
                 {
                     ui.menu_button(colorize(label, color), |ui| {
-                        for child in children {
-                            render_node(ui, ctx, host, child, &mut actions);
+                        // The shared rows reserve a leading icon column, so every
+                        // row's name starts in one place.
+                        if rows {
+                            with_menu_glyph_column(ui, true, |ui| {
+                                for child in children {
+                                    render_node(ui, ctx, host, child, &mut actions, rows);
+                                }
+                            });
+                        } else {
+                            for child in children {
+                                render_node(ui, ctx, host, child, &mut actions, rows);
+                            }
                         }
                     });
                 }
@@ -1062,5 +1171,169 @@ mod title_menu_tests {
             "card top {top} vs bar bottom {}",
             bar.bottom()
         );
+    }
+}
+
+#[cfg(test)]
+mod menu_rows_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A host that opts in to the shared rows and records the submenu icons it paints.
+    struct Host {
+        rows: bool,
+        icons: RefCell<Vec<String>>,
+    }
+
+    impl MenuHost for Host {
+        fn shortcut_label(&self, _command: Option<&str>, literal: Option<&str>) -> String {
+            literal.unwrap_or("").to_owned()
+        }
+
+        fn item_button(
+            &self,
+            ui: &mut egui::Ui,
+            enabled: bool,
+            _icon: Option<&str>,
+            label: &str,
+            _shortcut: &str,
+        ) -> egui::Response {
+            ui.add_enabled(enabled, egui::Button::new(label))
+        }
+
+        fn uses_menu_rows(&self) -> bool {
+            self.rows
+        }
+
+        fn paint_submenu_icon(
+            &self,
+            label: &str,
+            painter: &egui::Painter,
+            cell: egui::Rect,
+            color: egui::Color32,
+        ) {
+            self.icons.borrow_mut().push(label.to_owned());
+            painter.circle_filled(cell.center(), 2.0, color);
+        }
+    }
+
+    fn tree() -> Vec<MenuNode<u8, bool>> {
+        vec![MenuNode::Submenu {
+            label: "File",
+            color: MenuColor::Default,
+            children: vec![
+                MenuNode::item("snap", "Snap", 1).checked(|on: &bool| *on),
+                MenuNode::item("join", "Join", 2),
+                MenuNode::Submenu {
+                    label: "Tools",
+                    color: MenuColor::Default,
+                    children: vec![MenuNode::item("nested", "Nested", 3)],
+                },
+            ],
+        }]
+    }
+
+    fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+        tree: &[MenuNode<u8, bool>],
+        host: &Host,
+    ) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        crate::layout_output(ctx.run_ui(raw, |ui| {
+            let _ = render_menu_bar(ui, tree, &true, host);
+        }))
+    }
+
+    /// Opens the File menu and returns the frame where it is drawn.
+    fn open_file(host: &Host) -> egui::FullOutput {
+        let tree = tree();
+        let ctx = egui::Context::default();
+        let closed = frame(&ctx, 1.0, vec![], &tree, host);
+        let file = text_rect(&closed, "File").center();
+        frame(&ctx, 2.0, click(file), &tree, host);
+        frame(&ctx, 3.0, vec![], &tree, host);
+        frame(&ctx, 4.0, vec![], &tree, host)
+    }
+
+    fn texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_owned(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn text_rect(output: &egui::FullOutput, needle: &str) -> egui::Rect {
+        texts(output)
+            .into_iter()
+            .find_map(|(text, rect)| (text == needle).then_some(rect))
+            .unwrap_or_else(|| panic!("the text {needle:?} is painted"))
+    }
+
+    #[test]
+    fn the_rows_option_lines_a_checked_row_up_with_a_plain_row() {
+        let host = Host {
+            rows: true,
+            icons: RefCell::new(Vec::new()),
+        };
+        let open = open_file(&host);
+        assert_eq!(
+            text_rect(&open, "Snap").left(),
+            text_rect(&open, "Join").left(),
+            "a checked row and a plain row start their names in one column"
+        );
+    }
+
+    #[test]
+    fn the_rows_option_gives_a_submenu_its_icon() {
+        let host = Host {
+            rows: true,
+            icons: RefCell::new(Vec::new()),
+        };
+        open_file(&host);
+        assert!(
+            host.icons.borrow().iter().any(|label| label == "Tools"),
+            "the Tools submenu asked its host for an icon"
+        );
+    }
+
+    #[test]
+    fn without_the_rows_option_the_menu_bar_is_unchanged() {
+        let host = Host {
+            rows: false,
+            icons: RefCell::new(Vec::new()),
+        };
+        open_file(&host);
+        assert!(host.icons.borrow().is_empty(), "no icon is painted by default");
     }
 }

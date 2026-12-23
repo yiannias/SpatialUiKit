@@ -197,11 +197,9 @@ pub fn menu_row_with_column(
     let check_id = row_check_salt(label);
     let label = egui::RichText::new(label).color(menu_row_ink(ui));
     let has_check = on.is_some();
-    let icon_slot = if has_check {
-        side + ui.spacing().icon_spacing
-    } else {
-        side
-    };
+    // The leading cell is one square. The button's own gap sets the space
+    // after it, on a check row and on a plain row alike, so the names line up.
+    let icon_slot = side;
     let button = if glyph_column {
         egui::Button::new((icon_reserve_atom(icon_slot), label))
     } else {
@@ -209,9 +207,9 @@ pub fn menu_row_with_column(
     };
     // Shortcut first, then the check, both at the right end; a trailing cell
     // after the check keeps the mark off the menu's edge. A toggle's cells are
-    // reserved on or off, so the row (and the menu) keeps its width. The
-    // check's gaps go to that trailing cell, so the row stays inside its
-    // menu's width budget.
+    // reserved on or off, so the row (and the menu) keeps its width. The gaps
+    // between the name, the key and the check use the button's normal gap, the
+    // same one an unchecked row uses, so a long name never runs into the mark.
     let shortcut_atom =
         (!shortcut.is_empty()).then(|| egui::Atom::from(egui::RichText::new(shortcut).weak()));
     let check_atom = has_check.then(|| {
@@ -220,7 +218,6 @@ pub fn menu_row_with_column(
             check_trailing_atom(side),
         )
     });
-    let button = if has_check { button.gap(0.0) } else { button };
     let button = match (shortcut_atom, check_atom) {
         (Some(shortcut), Some((check, trailing))) => button.right_text((shortcut, check, trailing)),
         (Some(shortcut), None) => button.right_text(shortcut),
@@ -548,6 +545,59 @@ mod tests {
         assert!(
             heading > heading_plain,
             "the glyph column moves the text right ({heading} vs {heading_plain})"
+        );
+    }
+
+    /// A checked row keeps the same gap before its key as an unchecked row
+    /// does, and its key and its name stop short of the check mark.
+    #[test]
+    fn a_checked_row_keeps_normal_gaps_before_its_key_and_its_check() {
+        let ctx = egui::Context::default();
+        let spacing = ctx.global_style().spacing.clone();
+        let side = spacing.interact_size.y;
+        let pad = spacing.button_padding.x;
+        let name = "Command & Status Panel";
+        let key = "Ctrl+Shift+P";
+
+        let mut plain_row = egui::Rect::NOTHING;
+        let plain = run(&ctx, |ui| {
+            plain_row = menu_row(ui, None, name, key).rect;
+        });
+        let plain_gap = text_rect(&plain, key).left() - text_rect(&plain, name).right();
+
+        let mut checked_row = egui::Rect::NOTHING;
+        let checked = run(&ctx, |ui| {
+            checked_row = menu_row(ui, Some(true), name, key).rect;
+        });
+        let label = text_rect(&checked, name);
+        let shortcut = text_rect(&checked, key);
+        let checked_gap = shortcut.left() - label.right();
+        assert!(
+            checked_gap >= plain_gap - 0.5,
+            "the name and key of a checked row sit {checked_gap} apart, an unchecked row {plain_gap}"
+        );
+
+        // The check cell is `side` wide, then 12 points of trailing cell, then the padding.
+        let check_left = checked_row.right() - pad - side - 12.0;
+        assert!(
+            check_left - shortcut.right() >= plain_gap - 0.5,
+            "the key {shortcut:?} touches the check cell at {check_left}"
+        );
+        assert!(
+            plain_row.width() < checked_row.width(),
+            "the check and its gaps add to the row"
+        );
+
+        // A long name with no key must not run into the check cell either.
+        let mut long_row = egui::Rect::NOTHING;
+        let long = run(&ctx, |ui| {
+            long_row = menu_row(ui, Some(true), name, "").rect;
+        });
+        let long_label = text_rect(&long, name);
+        let long_check_left = long_row.right() - pad - side - 12.0;
+        assert!(
+            long_check_left - long_label.right() >= plain_gap - 0.5,
+            "the name {long_label:?} touches the check cell at {long_check_left}"
         );
     }
 

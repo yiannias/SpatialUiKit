@@ -360,7 +360,26 @@ pub fn title_bar_aligned(
             let eight_letters = galley_width(ui, heading_text(&head));
             let strip = egui::Rangef::new(titles_left, labels_right);
             let span = match align {
-                TitleAlign::Center => identity_span(strip, row.x_range(), natural, eight_letters),
+                TitleAlign::Center => {
+                    let centered = identity_span(strip, row.x_range(), natural, eight_letters);
+                    let clearance = title_menu_clearance(ui.ctx());
+                    match centered {
+                        // Too close to the menus or the switches: center it in the
+                        // room that is left once the clearance is kept on both sides.
+                        Some((left, width))
+                            if clearance > 0.0
+                                && (left - titles_right < clearance
+                                    || drag_rect.right() - (left + width) < clearance) =>
+                        {
+                            let free = egui::Rangef::new(
+                                (titles_right + clearance).max(titles_left),
+                                (drag_rect.right() - clearance).min(labels_right),
+                            );
+                            identity_span(free, free, natural, eight_letters)
+                        }
+                        other => other,
+                    }
+                }
                 TitleAlign::AfterMenus => leading_span(strip, natural, eight_letters),
             };
             let identity_right = if let Some((left, width)) = span {
@@ -658,6 +677,31 @@ pub fn set_help_switch_hidden(ctx: &egui::Context, hidden: bool) {
 /// Whether the help switch is hidden (see [`set_help_switch_hidden`]).
 fn help_switch_hidden(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.data.get_temp::<bool>(help_switch_hidden_id()).unwrap_or(false))
+}
+
+fn title_menu_clearance_id() -> egui::Id {
+    egui::Id::NULL.with("spatial_ui_kit.title_bar.title_menu_clearance")
+}
+
+/// Keeps a centered title at least `points` away from the menus and from the
+/// switches. When the centered title would sit closer, it moves to the middle
+/// of the room left between them, and is cut to fit when that room is short.
+/// `0.0` (the default) keeps the title centered wherever the strip allows.
+pub fn set_title_menu_clearance(ctx: &egui::Context, points: f32) {
+    let points = if points.is_finite() { points.max(0.0) } else { 0.0 };
+    ctx.memory_mut(|m| {
+        if points > 0.0 {
+            m.data.insert_temp(title_menu_clearance_id(), points);
+        } else {
+            m.data.remove::<f32>(title_menu_clearance_id());
+        }
+    });
+}
+
+/// The clearance set by [`set_title_menu_clearance`], or `0.0`.
+fn title_menu_clearance(ctx: &egui::Context) -> f32 {
+    ctx.memory(|m| m.data.get_temp::<f32>(title_menu_clearance_id()))
+        .unwrap_or(0.0)
 }
 
 /// The hint while the Guided stop is out of reach, else `None`.
@@ -1306,6 +1350,63 @@ mod tests {
             help.right(),
             title.left()
         );
+    }
+
+    /// A centered title that would sit closer than the clearance to the menus
+    /// moves to the middle of the free space, and keeps the clearance there.
+    #[test]
+    fn a_title_clearance_moves_a_crowded_centered_title_into_the_free_space() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let setup = Setup::new("Drawing 1");
+        let clearance = 24.0;
+
+        // The narrowest window where the centered title starts within the clearance.
+        let mut crowded = None;
+        for step in 0..=60 {
+            let width = 420.0 + step as f32 * 10.0;
+            let (output, _) = settled(&ctx, &setup, width);
+            let painted = texts(&output);
+            if let (Some(help), Some(title)) = (find(&painted, "Help"), find(&painted, "Drawing 1"))
+            {
+                if title.left() - help.right() < clearance {
+                    crowded = Some(width);
+                    break;
+                }
+            }
+        }
+        let width = crowded.expect("some width puts the centered title within 24 points of the menus");
+
+        set_title_menu_clearance(&ctx, clearance);
+        let (output, _) = settled(&ctx, &setup, width);
+        let painted = texts(&output);
+        let help = find(&painted, "Help").expect("the last menu is painted");
+        if let Some(title) = find(&painted, "Drawing 1") {
+            assert!(
+                title.left() - help.right() >= clearance - 0.5,
+                "the title starts {} points after the menus, under the {clearance} point clearance",
+                title.left() - help.right()
+            );
+        }
+
+        // Wide enough: nothing is crowded, so the title stays centered as before.
+        set_title_menu_clearance(&ctx, 0.0);
+        let (wide_default, _) = settled(&ctx, &setup, 1200.0);
+        set_title_menu_clearance(&ctx, clearance);
+        let (wide_clear, _) = settled(&ctx, &setup, 1200.0);
+        assert_eq!(texts(&wide_default), texts(&wide_clear));
+    }
+
+    /// With no clearance set, the title keeps today's centering at every width.
+    #[test]
+    fn no_title_clearance_leaves_the_centered_title_where_it_was() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let setup = Setup::new("Drawing 1");
+        let (before, _) = settled(&ctx, &setup, 500.0);
+        set_title_menu_clearance(&ctx, 0.0);
+        let (after, _) = settled(&ctx, &setup, 500.0);
+        assert_eq!(texts(&before), texts(&after));
     }
 
     #[test]
