@@ -283,12 +283,12 @@ pub fn capsule_styled_with_margin(
         },
     };
 
-    let colors = crate::interface_tokens::interface_colors(ui.ctx());
+    let ink = capsule_ink(ui);
     let (text, color): (&str, egui::Color32) = if flashing {
         let (name, _) = state.flash.as_ref().unwrap();
-        (name.as_str(), style.color.unwrap_or(colors.highlight))
+        (name.as_str(), style.color.unwrap_or(ink.flash))
     } else {
-        (&state.buffer, style.color.unwrap_or(colors.attention))
+        (&state.buffer, style.color.unwrap_or(ink.typing))
     };
 
     egui::Area::new(egui::Id::unique("idle_input_capsule"))
@@ -298,7 +298,7 @@ pub fn capsule_styled_with_margin(
         .interactable(false)
         .show(&ctx, |ui| {
             egui::Frame::new()
-                .fill(colors.capsule)
+                .fill(ink.fill)
                 .stroke(egui::Stroke::new(2.0, color))
                 .corner_radius(20)
                 .inner_margin(egui::Margin::symmetric(
@@ -319,6 +319,35 @@ pub fn capsule_styled_with_margin(
         });
 }
 
+/// The capsule's fill and its two ink colors in `ui`. A theme's colors give
+/// the same colors they always have. With no theme colors, which is the
+/// built-in Light with nothing published, the capsule takes the window's own
+/// fill and strong ink, so the text reads on its fill. Light has no separate
+/// typing and flash color, so both use the strong ink.
+struct CapsuleInk {
+    fill: egui::Color32,
+    typing: egui::Color32,
+    flash: egui::Color32,
+}
+
+fn capsule_ink(ui: &egui::Ui) -> CapsuleInk {
+    match crate::interface_tokens::theme_colors(ui) {
+        Some(c) => CapsuleInk {
+            fill: c.capsule,
+            typing: c.attention,
+            flash: c.highlight,
+        },
+        None => {
+            let v = ui.visuals();
+            CapsuleInk {
+                fill: v.extreme_bg_color,
+                typing: v.strong_text_color(),
+                flash: v.strong_text_color(),
+            }
+        }
+    }
+}
+
 /// Paints a static sample capsule reading `text` inside `area` with the same
 /// size, anchor and colour [`capsule_styled`] would use, for a settings
 /// preview. `typing` picks the typing colour instead of the flash colour.
@@ -329,12 +358,8 @@ pub fn paint_capsule_preview(
     typing: bool,
     style: &CapsuleStyle,
 ) {
-    let colors = crate::interface_tokens::interface_colors(ui.ctx());
-    let color = style.color.unwrap_or(if typing {
-        colors.attention
-    } else {
-        colors.highlight
-    });
+    let ink = capsule_ink(ui);
+    let color = style.color.unwrap_or(if typing { ink.typing } else { ink.flash });
     // The real capsule's 24 px margin and 28 pt text, scaled down to the
     // preview box so a Large pill still fits.
     let fit = (area.height() / 160.0).clamp(0.3, 1.0);
@@ -366,7 +391,7 @@ pub fn paint_capsule_preview(
     painter.rect(
         rect,
         20.0 * k,
-        colors.capsule,
+        ink.fill,
         egui::Stroke::new(2.0 * k.max(0.5), color),
         egui::StrokeKind::Inside,
     );
@@ -376,6 +401,134 @@ pub fn paint_capsule_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WCAG relative luminance of an sRGB color.
+    fn luminance(c: egui::Color32) -> f32 {
+        let lin = |v: u8| {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+
+    /// The WCAG contrast ratio between two colors, from 1 to 21.
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let (hi, lo) = (luminance(a).max(luminance(b)), luminance(a).min(luminance(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Every shape in `shape`, including the ones nested in groups.
+    fn collect_shapes(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(list) => list.iter().for_each(|s| collect_shapes(s, out)),
+            other => out.push(other.clone()),
+        }
+    }
+
+    /// Paints the capsule for `state` in `visuals`. Returns the capsule's
+    /// text with its color, and the fill of the rectangle behind it.
+    fn paint(
+        visuals: egui::Visuals,
+        state: &IdleInputState,
+    ) -> Option<((String, egui::Color32), egui::Color32)> {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(visuals);
+        // An area fades in; no fade, so the painted colors are the real ones.
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        // A new area is hidden during its sizing pass, so the first frame
+        // only sizes it. The second frame is the one that paints.
+        let mut output = None;
+        for _ in 0..2 {
+            let frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ui| capsule(ui, viewport, state),
+            );
+            output = Some(crate::layout_output(frame));
+        }
+        let output = output.expect("two frames ran");
+        let mut shapes = Vec::new();
+        for clipped in &output.shapes {
+            collect_shapes(&clipped.shape, &mut shapes);
+        }
+        let mut text = None;
+        let mut fills = Vec::new();
+        for shape in &shapes {
+            match shape {
+                egui::Shape::Text(t) => {
+                    let color = t
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map_or(egui::Color32::TRANSPARENT, |s| s.format.color);
+                    let at = t.pos + t.galley.size() / 2.0;
+                    text = Some((t.galley.text().to_owned(), color, at));
+                }
+                egui::Shape::Rect(r) => fills.push((r.rect, r.fill)),
+                _ => {}
+            }
+        }
+        let (words, color, at) = text?;
+        // The fill behind the text is the most opaque rectangle around its
+        // centre; a translucent drop shadow sits under the capsule's fill.
+        let fill = fills
+            .iter()
+            .filter(|(rect, _)| rect.contains(at))
+            .max_by_key(|(_, fill)| fill.a())?
+            .1;
+        Some(((words, color), fill))
+    }
+
+    fn typing() -> IdleInputState {
+        IdleInputState {
+            buffer: "CO".to_owned(),
+            last_key_time: None,
+            flash: None,
+        }
+    }
+
+    fn flashing() -> IdleInputState {
+        IdleInputState {
+            buffer: String::new(),
+            last_key_time: None,
+            flash: Some(("COPY".to_owned(), std::time::Instant::now())),
+        }
+    }
+
+    #[test]
+    fn the_capsule_keeps_the_dark_colors_in_dark_visuals() {
+        let dark = crate::interface_tokens::InterfaceColors::DARK;
+        let ((_, typed), fill) = paint(egui::Visuals::dark(), &typing()).expect("painted");
+        assert_eq!(typed, dark.attention, "typing color changed in dark");
+        assert_eq!(fill, dark.capsule, "capsule fill changed in dark");
+        let ((_, flash), fill) = paint(egui::Visuals::dark(), &flashing()).expect("painted");
+        assert_eq!(flash, dark.highlight, "flash color changed in dark");
+        assert_eq!(fill, dark.capsule, "capsule fill changed in dark");
+    }
+
+    #[test]
+    fn the_capsule_text_reads_on_its_fill_in_light_visuals_with_nothing_published() {
+        for state in [typing(), flashing()] {
+            let visuals = egui::Visuals::light();
+            let (want_fill, want_ink) = (visuals.extreme_bg_color, visuals.strong_text_color());
+            let ((words, text), fill) = paint(visuals, &state).expect("painted");
+            assert_eq!(fill, want_fill, "the capsule keeps Dark's fill in light visuals");
+            assert_eq!(text, want_ink, "{words:?} keeps Dark's ink in light visuals");
+            let ratio = contrast(text, fill);
+            assert!(
+                ratio >= 4.5,
+                "capsule text {words:?} is {text:?} on {fill:?}: contrast {ratio:.2} is under 4.5"
+            );
+        }
+    }
 
     #[test]
     fn clear_resets_buffer_and_timer() {

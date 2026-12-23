@@ -88,6 +88,22 @@ pub fn feed_color_with(
     }
 }
 
+/// The text color of a feed line in `ui`. A theme's colors (the built-in
+/// Dark, or any published theme) give the same colors they always have. With
+/// no theme colors, which is the built-in Light with nothing published, the
+/// line takes the window's own ink, so it reads on the window's fill. Light
+/// has no separate success or error color, so errors use the strong ink and
+/// their cross mark tells them apart.
+fn feed_color(ui: &egui::Ui, kind: FeedKind) -> egui::Color32 {
+    match crate::interface_tokens::theme_colors(ui) {
+        Some(c) => feed_color_with(kind, &c),
+        None => match kind {
+            FeedKind::Error => ui.visuals().strong_text_color(),
+            FeedKind::Info | FeedKind::Success | FeedKind::Echo => ui.visuals().text_color(),
+        },
+    }
+}
+
 pub struct FeedEntry {
     pub kind: FeedKind,
     pub text: String,
@@ -720,8 +736,7 @@ pub fn render_feed(
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 for entry in feed {
-                    let c = crate::interface_tokens::interface_colors(ui.ctx());
-                    style_label(ui, entry, feed_color_with(entry.kind, &c));
+                    style_label(ui, entry, feed_color(ui, entry.kind));
                 }
             });
         return;
@@ -755,12 +770,7 @@ pub fn render_feed(
                     if *a < 1.0 {
                         any_fading = true;
                     }
-                    let c = crate::interface_tokens::interface_colors(ui.ctx());
-                    style_label(
-                        ui,
-                        entry,
-                        feed_color_with(entry.kind, &c).gamma_multiply(*a),
-                    );
+                    style_label(ui, entry, feed_color(ui, entry.kind).gamma_multiply(*a));
                 }
                 any_fading
             },
@@ -855,6 +865,106 @@ pub fn context_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WCAG relative luminance of an sRGB color.
+    fn luminance(c: egui::Color32) -> f32 {
+        let lin = |v: u8| {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+
+    /// The WCAG contrast ratio between two colors, from 1 to 21.
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let (hi, lo) = (luminance(a).max(luminance(b)), luminance(a).min(luminance(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// One feed line per kind, painted in `visuals` on its window fill. Returns
+    /// each painted text with its color.
+    fn paint_feed(visuals: egui::Visuals) -> Vec<(String, egui::Color32)> {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(visuals);
+        let feed: VecDeque<FeedEntry> = [
+            FeedKind::Info,
+            FeedKind::Success,
+            FeedKind::Error,
+            FeedKind::Echo,
+        ]
+        .into_iter()
+        .map(|kind| FeedEntry {
+            kind,
+            text: format!("{kind:?} line"),
+            at: Instant::now(),
+        })
+        .collect();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(vp(600.0, 400.0)),
+                ..Default::default()
+            },
+            |ui| {
+                let fill = ui.visuals().window_fill;
+                egui::Frame::new().fill(fill).show(ui, |ui| {
+                    let ctx = ui.ctx().clone();
+                    render_feed(ui, &ctx, &feed, true, 200.0, false);
+                });
+            },
+        );
+        let output = crate::layout_output(output);
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                let color = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(egui::Color32::TRANSPARENT, |s| s.format.color);
+                found.push((t.galley.text().to_owned(), color));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn feed_text_keeps_the_dark_colors_in_dark_visuals() {
+        let dark = crate::interface_tokens::InterfaceColors::DARK;
+        let expected = [
+            ("Info line", dark.text),
+            ("Success line", dark.highlight),
+            ("Error line", dark.error),
+            ("Echo line", dark.feed_echo),
+        ];
+        let painted = paint_feed(egui::Visuals::dark());
+        for (text, color) in expected {
+            let (_, got) = painted
+                .iter()
+                .find(|(t, _)| t == text)
+                .unwrap_or_else(|| panic!("{text} is not painted"));
+            assert_eq!(*got, color, "{text} changed color in dark visuals");
+        }
+    }
+
+    #[test]
+    fn feed_text_reads_on_the_fill_in_light_visuals_with_nothing_published() {
+        let visuals = egui::Visuals::light();
+        let fill = visuals.window_fill;
+        let painted = paint_feed(visuals);
+        assert_eq!(painted.len(), 4, "every feed line is painted");
+        for (text, color) in painted {
+            let ratio = contrast(color, fill);
+            assert!(
+                ratio >= 4.5,
+                "{text} is {color:?} on {fill:?}: contrast {ratio:.2} is under 4.5"
+            );
+        }
+    }
 
     fn vp(w: f32, h: f32) -> egui::Rect {
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))

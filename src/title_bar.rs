@@ -244,6 +244,10 @@ pub fn title_bar(
         .frame(frame)
         .show_collapsible(ui, &mut shown, |ui| {
             ui.set_min_height(height);
+            // The row is exactly `height` tall. Each placed item would add a
+            // vertical gap, so the row takes none; the menus keep their own.
+            let menu_gap_y = ui.spacing().item_spacing.y;
+            ui.spacing_mut().item_spacing.y = 0.0;
 
             // The row's bounds are known up front. The menus, the drag zone and
             // the buttons are placed at absolute rects, because the menu bar
@@ -287,6 +291,7 @@ pub fn title_bar(
                 menus_left = ui.cursor().left();
                 titles_right = ui
                     .scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = menu_gap_y;
                         if style.menu_text_bump != 0.0 {
                             if let Some(font) =
                                 ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button)
@@ -625,6 +630,7 @@ mod tests {
         menu_enabled: bool,
         help_enabled: bool,
         auto_hide: bool,
+        secondary: String,
     }
 
     impl Setup {
@@ -632,6 +638,7 @@ mod tests {
             Self {
                 title: title.to_owned(),
                 unsaved: false,
+                secondary: String::new(),
                 style: TitleBarStyle::default(),
                 switches: true,
                 menu_enabled: true,
@@ -648,7 +655,7 @@ mod tests {
             icon: None,
             title: &setup.title,
             unsaved: setup.unsaved,
-            secondary: "",
+            secondary: &setup.secondary,
             auto_hide: setup.auto_hide,
             switches: setup.switches.then_some(TitleSwitches {
                 menu_hidden: false,
@@ -868,6 +875,62 @@ mod tests {
         setup.menu_enabled = true;
         setup.help_enabled = true;
         assert!(sweep(&setup), "the control sweep never reached a switch");
+    }
+
+    /// The y where a central panel's content starts, placed below the row.
+    /// Four frames, because a panel takes its height from the frame before.
+    fn content_top_below_row(ctx: &egui::Context, setup: &Setup) -> f32 {
+        let mut top = f32::NAN;
+        for _ in 0..4 {
+            let output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = title_bar(ui, bar_for(setup), menu_titles);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        top = ui.max_rect().top();
+                    });
+                },
+            );
+            let _ = crate::layout_output(output);
+        }
+        top
+    }
+
+    /// The title, the unsaved star, the secondary line and the switches do not
+    /// push the content below the row down. The style uses SDB's 4 pt vertical
+    /// item spacing, which is where the extra gap came from.
+    #[test]
+    fn the_row_stays_style_height_with_any_title_star_secondary_or_switches() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| {
+            style.animation_time = 0.0;
+            style.spacing.item_spacing.y = 4.0;
+        });
+        let mut bare = Setup::new("");
+        bare.switches = false;
+        let baseline = content_top_below_row(&ctx, &bare);
+        for title in ["", "Drawing 1", "A very long drawing name for the title bar"] {
+            for unsaved in [false, true] {
+                for secondary in ["", "Saved 2 minutes ago"] {
+                    for switches in [false, true] {
+                        let mut setup = Setup::new(title);
+                        setup.unsaved = unsaved;
+                        setup.secondary = secondary.to_owned();
+                        setup.switches = switches;
+                        let top = content_top_below_row(&ctx, &setup);
+                        assert!(
+                            (top - baseline).abs() < 0.01,
+                            "{title:?} unsaved={unsaved} secondary={secondary:?} \
+                             switches={switches}: the content below starts at {top}, \
+                             not {baseline}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
