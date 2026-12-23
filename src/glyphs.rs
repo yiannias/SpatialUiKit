@@ -13,6 +13,7 @@
 //! given, so a caller sizes the glyph by the rectangle. Additive: nothing here
 //! changes an existing kit item.
 
+use egui::epaint::PathShape;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 /// The three stroke weights, in physical pixels (SDB TASK-350, wave 5): a
@@ -107,6 +108,20 @@ impl<'a> Frame<'a> {
         let pts: Vec<Pos2> = pts.iter().map(|&(x, y)| self.at(x, y)).collect();
         self.painter
             .add(Shape::line(pts, Stroke::new(self.width, color)));
+    }
+
+    /// A vertex of a path with `count` points: a few straight corners land on
+    /// the pixel grid; a long point list is a curve and keeps its exact place,
+    /// so an arc never goes jagged (SDB's `vertex` rule).
+    fn vertex(&self, count: usize, x: f32, y: f32) -> Pos2 {
+        if count <= 12 {
+            self.at(x, y)
+        } else {
+            Pos2::new(
+                self.origin.x + x * self.scale,
+                self.origin.y + y * self.scale,
+            )
+        }
     }
 }
 
@@ -441,4 +456,193 @@ mod ring_and_link_tests {
         let level = segs.iter().filter(|p| (p[0].y - 50.0).abs() < 1e-3 && (p[1].y - 50.0).abs() < 1e-3).count();
         assert_eq!(level, 2);
     }
+}
+
+// ---- Row and state glyphs (SDB One Look, 2026-12-12) ---------------------
+//
+// The padlock, the eye and the construction plane, drawn from SDB's approved
+// geometry (`sdb_ui_shared::icons`: group.lock, category.lock_inherited,
+// category.hidden, plane.construction, plane.construction.3d) and its eye
+// (`icons_redraw`: show). Each glyph is first a list of marks in the 0..100
+// box, so a test can check the shape without a painter; the painters below
+// draw those marks with the glyph standard's stroke.
+
+/// One stroke of a glyph, in the 0..100 unit box.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Mark {
+    /// A polyline through `points`; `closed` joins the last point to the first.
+    Path { points: Vec<(f32, f32)>, closed: bool },
+    /// One straight edge drawn as dashes, in the muted tone (65% of the ink).
+    Dashed { a: (f32, f32), b: (f32, f32) },
+    /// A filled dot of radius `r`.
+    Dot { c: (f32, f32), r: f32 },
+    /// A circle outline of radius `r`.
+    Ring { c: (f32, f32), r: f32 },
+}
+
+/// Samples per arc: the same count SDB uses (25 points, 24 steps).
+const ARC_STEPS: usize = 24;
+
+/// The points of an arc about `c` from `a0` to `a1` degrees, measured
+/// clockwise from east (y grows downward, so it reads clockwise on screen).
+fn arc_points(c: (f32, f32), r: f32, a0: f32, a1: f32) -> Vec<(f32, f32)> {
+    (0..=ARC_STEPS)
+        .map(|i| {
+            let t = a0 + (a1 - a0) * (i as f32 / ARC_STEPS as f32);
+            let rad = t.to_radians();
+            (c.0 + r * rad.cos(), c.1 + r * rad.sin())
+        })
+        .collect()
+}
+
+fn open(points: Vec<(f32, f32)>) -> Mark {
+    Mark::Path { points, closed: false }
+}
+
+fn closed(points: Vec<(f32, f32)>) -> Mark {
+    Mark::Path { points, closed: true }
+}
+
+/// The closed padlock (SDB `group.lock`): a shackle over a body with a keyhole.
+pub(crate) fn padlock_marks() -> Vec<Mark> {
+    vec![
+        open(arc_points((50.0, 44.0), 20.0, 180.0, 360.0)),
+        open(vec![(30.0, 44.0), (30.0, 52.0)]),
+        open(vec![(70.0, 44.0), (70.0, 52.0)]),
+        closed(vec![(22.0, 52.0), (78.0, 52.0), (78.0, 88.0), (22.0, 88.0)]),
+        Mark::Dot { c: (50.0, 70.0), r: 7.0 },
+    ]
+}
+
+/// The padlock held by a parent category (SDB `category.lock_inherited`): the
+/// same shackle, the body dashed with no keyhole, so the state reads by shape.
+pub(crate) fn padlock_inherited_marks() -> Vec<Mark> {
+    vec![
+        open(arc_points((50.0, 44.0), 20.0, 180.0, 360.0)),
+        open(vec![(30.0, 44.0), (30.0, 52.0)]),
+        open(vec![(70.0, 44.0), (70.0, 52.0)]),
+        Mark::Dashed { a: (22.0, 52.0), b: (78.0, 52.0) },
+        Mark::Dashed { a: (78.0, 52.0), b: (78.0, 88.0) },
+        Mark::Dashed { a: (78.0, 88.0), b: (22.0, 88.0) },
+        Mark::Dashed { a: (22.0, 88.0), b: (22.0, 52.0) },
+    ]
+}
+
+/// The open eye (SDB `show`): two almond lids meeting at the corners and a
+/// ring pupil. The grid is SDB's 32-unit master grid, scaled to 0..100.
+pub(crate) fn eye_marks() -> Vec<Mark> {
+    const K: f32 = 100.0 / 32.0;
+    let lid = |sign: f32| -> Vec<(f32, f32)> {
+        (0..=12)
+            .map(|i| {
+                let t = i as f32 / 12.0;
+                let x = 3.0 + 26.0 * t;
+                let y = 16.0 + sign * 9.0 * (std::f32::consts::PI * t).sin();
+                (x * K, y * K)
+            })
+            .collect()
+    };
+    vec![
+        open(lid(-1.0)),
+        open(lid(1.0)),
+        Mark::Ring { c: (16.0 * K, 16.0 * K), r: 4.0 * K },
+    ]
+}
+
+/// The eye with a slash (SDB `category.hidden`): two lens arcs, a filled pupil
+/// and a slash from corner to corner.
+pub(crate) fn eye_slashed_marks() -> Vec<Mark> {
+    vec![
+        open(arc_points((50.0, 78.0), 46.0, 217.5, 322.5)),
+        open(arc_points((50.0, 22.0), 46.0, 37.5, 142.5)),
+        Mark::Dot { c: (50.0, 50.0), r: 11.0 },
+        open(vec![(18.0, 86.0), (82.0, 14.0)]),
+    ]
+}
+
+/// A construction plane (SDB `plane.construction`): a diamond with its normal.
+pub(crate) fn plane_marks() -> Vec<Mark> {
+    vec![
+        closed(vec![(50.0, 20.0), (82.0, 40.0), (50.0, 60.0), (18.0, 40.0)]),
+        open(vec![(50.0, 60.0), (50.0, 82.0)]),
+    ]
+}
+
+/// A 3D only construction plane (SDB `plane.construction.3d`): the same
+/// diamond and normal, dashed, so the state reads by form.
+pub(crate) fn plane_dashed_marks() -> Vec<Mark> {
+    vec![
+        Mark::Dashed { a: (50.0, 20.0), b: (82.0, 40.0) },
+        Mark::Dashed { a: (82.0, 40.0), b: (50.0, 60.0) },
+        Mark::Dashed { a: (50.0, 60.0), b: (18.0, 40.0) },
+        Mark::Dashed { a: (18.0, 40.0), b: (50.0, 20.0) },
+        Mark::Dashed { a: (50.0, 60.0), b: (50.0, 82.0) },
+    ]
+}
+
+/// Draws `marks` into `rect` in `color`, at the glyph standard's stroke.
+fn paint_marks(painter: &Painter, rect: Rect, color: Color32, marks: &[Mark]) {
+    let f = Frame::new(painter, rect);
+    let muted = color.gamma_multiply(0.65);
+    let stroke = Stroke::new(f.width, color);
+    for mark in marks {
+        match mark {
+            Mark::Path { points, closed } => {
+                let n = points.len();
+                let pts: Vec<Pos2> = points.iter().map(|&(x, y)| f.vertex(n, x, y)).collect();
+                let shape = if *closed {
+                    PathShape::closed_line(pts, stroke)
+                } else {
+                    PathShape::line(pts, stroke)
+                };
+                painter.add(Shape::Path(shape));
+            }
+            Mark::Dashed { a, b } => {
+                let ends = [f.at(a.0, a.1), f.at(b.0, b.1)];
+                let dash = 3.0 * f.scale;
+                painter.extend(crate::outline::dashed_polyline(
+                    &ends,
+                    Stroke::new(f.width, muted),
+                    dash,
+                    dash,
+                ));
+            }
+            Mark::Dot { c, r } => {
+                painter.circle_filled(f.at(c.0, c.1), r * f.scale, color);
+            }
+            Mark::Ring { c, r } => {
+                painter.circle_stroke(f.at(c.0, c.1), r * f.scale, stroke);
+            }
+        }
+    }
+}
+
+/// The closed padlock filling `rect`.
+pub fn padlock(painter: &Painter, rect: Rect, color: Color32) {
+    paint_marks(painter, rect, color, &padlock_marks());
+}
+
+/// The padlock held by a parent category, filling `rect`: dashed body, no keyhole.
+pub fn padlock_inherited(painter: &Painter, rect: Rect, color: Color32) {
+    paint_marks(painter, rect, color, &padlock_inherited_marks());
+}
+
+/// The open eye filling `rect` (SDB's Show).
+pub fn eye(painter: &Painter, rect: Rect, color: Color32) {
+    paint_marks(painter, rect, color, &eye_marks());
+}
+
+/// The eye with a slash filling `rect` (SDB's hidden category).
+pub fn eye_slashed(painter: &Painter, rect: Rect, color: Color32) {
+    paint_marks(painter, rect, color, &eye_slashed_marks());
+}
+
+/// A construction plane filling `rect`: a diamond with its normal.
+pub fn plane(painter: &Painter, rect: Rect, color: Color32) {
+    paint_marks(painter, rect, color, &plane_marks());
+}
+
+/// A 3D only construction plane filling `rect`: the dashed diamond.
+pub fn plane_dashed(painter: &Painter, rect: Rect, color: Color32) {
+    paint_marks(painter, rect, color, &plane_dashed_marks());
 }
