@@ -110,6 +110,7 @@ pub mod virtual_list;
 pub use theme::section_label;
 pub mod tokens;
 pub mod window_chrome;
+pub mod window_edges;
 pub mod window_zoom;
 
 /// Keep shapes, interaction and viewport output from a headless layout pass.
