@@ -203,6 +203,102 @@ pub fn view_mode_switch_in_row(ui: &mut egui::Ui, id: egui::Id, mode: &mut Style
 }
 
 // ---------------------------------------------------------------------------
+// The three-stop switch (List, Thumbnails, Thumbnails with Names)
+// ---------------------------------------------------------------------------
+
+/// The three-stop switch's height in points, so it fits a card's title row.
+pub const THREE_STOP_SWITCH_HEIGHT: f32 = 20.0;
+
+/// The stops of [`view_three_stop_switch_at`], in the order the picture shows
+/// them. A separate type from [`StyleListMode`] and [`ViewChoice`], so the
+/// existing switches and their callers do not change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ThreeStop {
+    /// One name per row.
+    #[default]
+    List,
+    /// Thumbnail previews.
+    Thumbnails,
+    /// Thumbnail previews, each with its name under it.
+    ThumbnailsWithNames,
+}
+
+impl ThreeStop {
+    /// The hover hint (and accessibility label).
+    pub fn hint(self) -> &'static str {
+        match self {
+            ThreeStop::List => "List",
+            ThreeStop::Thumbnails => "Thumbnails",
+            ThreeStop::ThumbnailsWithNames => "Thumbnails with Names",
+        }
+    }
+}
+
+/// The size of the three-stop switch at `scale`: 82 points wide (three
+/// 26-point segments in a 2-point pad) and [`THREE_STOP_SWITCH_HEIGHT`] high.
+pub fn three_stop_switch_size(scale: f32) -> Vec2 {
+    Vec2::new(
+        crate::choice_toggle::icon_choice_toggle_size(3, scale).x,
+        THREE_STOP_SWITCH_HEIGHT * scale,
+    )
+}
+
+/// Paints the "Thumbnails with Names" glyph in `rect`, in the same 100-unit
+/// box as [`paint_view_glyph`]: two small sheets side by side, each with a
+/// short line under it.
+pub fn paint_names_glyph(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let size = rect.width().min(rect.height());
+    let stroke = Stroke::new((size * 0.072).max(1.0), color);
+    let at = |x: f32, y: f32| rect.center() + Vec2::new(x - 50.0, y - 50.0) * (size / 100.0);
+    for x in [12.0, 54.0] {
+        painter.rect_stroke(
+            Rect::from_min_max(at(x, 20.0), at(x + 34.0, 62.0)),
+            CornerRadius::ZERO,
+            stroke,
+            StrokeKind::Middle,
+        );
+        painter.line_segment([at(x, 76.0), at(x + 24.0, 76.0)], stroke);
+    }
+}
+
+/// The three-stop switch drawn in `rect` (size it with
+/// [`three_stop_switch_size`]): the kit icon choice toggle with the List and
+/// Thumbnails glyphs of [`paint_view_glyph`], the names glyph of
+/// [`paint_names_glyph`], and the hover hints of [`ThreeStop::hint`]. Returns
+/// whether the stop changed.
+pub fn view_three_stop_switch_at(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    mode: &mut ThreeStop,
+) -> bool {
+    let paint_list = |p: &egui::Painter, r: Rect, c: Color32| {
+        paint_view_glyph(p, r, ViewChoice::List, c)
+    };
+    let paint_thumbs = |p: &egui::Painter, r: Rect, c: Color32| {
+        paint_view_glyph(p, r, ViewChoice::Thumbnails, c)
+    };
+    let paint_names = |p: &egui::Painter, r: Rect, c: Color32| paint_names_glyph(p, r, c);
+    let stops = [
+        ThreeStop::List,
+        ThreeStop::Thumbnails,
+        ThreeStop::ThumbnailsWithNames,
+    ];
+    let painters: [&dyn Fn(&egui::Painter, Rect, Color32); 3] =
+        [&paint_list, &paint_thumbs, &paint_names];
+    let options: Vec<crate::choice_toggle::IconChoice<'_, ThreeStop>> = stops
+        .iter()
+        .zip(painters)
+        .map(|(&stop, paint)| crate::choice_toggle::IconChoice {
+            value: stop,
+            hint: stop.hint(),
+            icon: paint,
+        })
+        .collect();
+    crate::choice_toggle::icon_choice_toggle(ui, rect, id, mode, &options).changed()
+}
+
+// ---------------------------------------------------------------------------
 // Row data and events
 // ---------------------------------------------------------------------------
 

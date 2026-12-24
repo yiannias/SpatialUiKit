@@ -1314,3 +1314,94 @@ fn thumbnails_in_the_sketch_list_move_with_left_and_right() {
     h.key(Key::ArrowLeft, &mut |ui| f.show(ui));
     assert_eq!(f.selected, Some(0));
 }
+
+// ---- Three-stop switch: List, Thumbnails, Thumbnails with Names ------------
+
+/// The card title row's switch: 82 x 20, with its three stops in order.
+fn three_stop_rect() -> Rect {
+    Rect::from_min_size(Pos2::new(100.0, 40.0), three_stop_switch_size(1.0))
+}
+
+#[test]
+fn the_three_stop_switch_is_20_high_and_82_wide() {
+    let size = three_stop_switch_size(1.0);
+    assert_eq!(size, Vec2::new(82.0, 20.0));
+    assert_eq!(THREE_STOP_SWITCH_HEIGHT, 20.0);
+    assert_eq!(three_stop_switch_size(2.0), Vec2::new(164.0, 40.0));
+    let segments = crate::choice_toggle::icon_choice_segments(three_stop_rect(), 3);
+    assert_eq!(segments.len(), 3);
+    for seg in &segments {
+        assert!(three_stop_rect().contains_rect(*seg));
+    }
+}
+
+#[test]
+fn the_three_stops_are_in_picture_order_with_their_hints() {
+    assert_eq!(ThreeStop::default(), ThreeStop::List);
+    assert_eq!(ThreeStop::List.hint(), "List");
+    assert_eq!(ThreeStop::Thumbnails.hint(), "Thumbnails");
+    assert_eq!(ThreeStop::ThumbnailsWithNames.hint(), "Thumbnails with Names");
+}
+
+#[test]
+fn clicking_each_three_stop_returns_that_stop() {
+    let mode = RefCell::new(ThreeStop::List);
+    let rect = three_stop_rect();
+    let segments = crate::choice_toggle::icon_choice_segments(rect, 3);
+    let mut h = Harness::new();
+    let mut show = |ui: &mut egui::Ui| {
+        view_three_stop_switch_at(
+            ui,
+            rect,
+            egui::Id::unique("three_stop_click_test"),
+            &mut mode.borrow_mut(),
+        );
+    };
+    h.settle(2, &mut show);
+    h.click(segments[2].center(), &mut show);
+    assert_eq!(*mode.borrow(), ThreeStop::ThumbnailsWithNames);
+    h.click(segments[1].center(), &mut show);
+    assert_eq!(*mode.borrow(), ThreeStop::Thumbnails);
+    h.click(segments[0].center(), &mut show);
+    assert_eq!(*mode.borrow(), ThreeStop::List);
+}
+
+#[test]
+fn the_names_picture_paints_inside_its_stop() {
+    let mode = RefCell::new(ThreeStop::ThumbnailsWithNames);
+    let rect = three_stop_rect();
+    let segments = crate::choice_toggle::icon_choice_segments(rect, 3);
+    let mut h = Harness::new();
+    let mut show = |ui: &mut egui::Ui| {
+        view_three_stop_switch_at(
+            ui,
+            rect,
+            egui::Id::unique("three_stop_paint_test"),
+            &mut mode.borrow_mut(),
+        );
+    };
+    h.settle(2, &mut show);
+    let out = h.frame(Vec::new(), &mut show);
+    // Two sheets (rectangles) and two lines under them, all inside stop 3.
+    let inside = glyph_colors(&out, segments[2]);
+    assert!(inside.len() >= 4, "names picture paints {} shapes", inside.len());
+    // Stop 2's picture is a different, simpler glyph.
+    let plain = glyph_colors(&out, segments[1]);
+    assert!(plain.len() >= 4);
+}
+
+#[test]
+fn the_existing_switches_are_unchanged() {
+    // The two-stop switch keeps its 56 x 24 size and its two stops.
+    assert_eq!(crate::choice_toggle::icon_choice_toggle_size(2, 1.0), Vec2::new(56.0, 24.0));
+    let sk = SketchFrame::fit(
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0)),
+        Vec2::new(900.0, 700.0),
+    );
+    let [list, thumbs] = view_mode_switch_rects(&sk, sk.rect(600.0, 40.0, 150.0, 20.0));
+    assert!((thumbs.width() - sk.len(26.0)).abs() < 1e-3);
+    assert!((list.height() - sk.len(20.0)).abs() < 1e-3);
+    // The old enum keeps its two modes; the Details view keeps its hint.
+    assert_eq!(ViewChoice::Details.hint(), "Details");
+    assert_eq!(ViewChoice::Thumbnails.hint(), "Thumbnails");
+}
