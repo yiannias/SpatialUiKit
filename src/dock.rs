@@ -402,6 +402,24 @@ pub fn detach_tab_ghost_rect(pos: egui::Pos2, text_width: f32) -> egui::Rect {
     )
 }
 
+/// The font a connected tab's name uses: the app's Button text style, with the
+/// same 14 point fallback the connected tabs use.
+fn ghost_tab_font(style: &egui::Style) -> egui::FontId {
+    style
+        .text_styles
+        .get(&egui::TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(14.0))
+}
+
+/// The room for a picture, just after the name inside a ghost tab.
+fn ghost_picture_slot(tab: egui::Rect, text_width: f32, picture_width: f32) -> egui::Rect {
+    egui::Rect::from_min_size(
+        egui::pos2(tab.left() + GHOST_TEXT_PADDING + text_width, tab.top()),
+        egui::vec2(picture_width, tab.height()),
+    )
+}
+
 /// Cursor-following tab, drawn like a connected tab (rounded top corners,
 /// the name at the tab's padding) but see-through. Use it for a tab dragged
 /// over open space. [`draw_detach_ghost`] stays as it was.
@@ -411,16 +429,32 @@ pub fn draw_detach_tab_ghost(
     name: &str,
     suffix: &str,
 ) {
+    draw_detach_tab_ghost_with_picture(ctx, pos, name, suffix, 0.0, |_, _| {});
+}
+
+/// [`draw_detach_tab_ghost`] with a small picture after the name, as a
+/// connected tab has. `picture_width` is the room in points (0 for none), and
+/// `paint_picture` draws into the room it reserved, like
+/// `ConnectedTabsContent::paint_picture`.
+pub fn draw_detach_tab_ghost_with_picture(
+    ctx: &egui::Context,
+    pos: egui::Pos2,
+    name: &str,
+    suffix: &str,
+    picture_width: f32,
+    paint_picture: impl FnOnce(&egui::Painter, egui::Rect),
+) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         crate::layers::Layer::DragFeedback.order(),
         egui::Id::unique("tab_detach_tab_ghost"),
     ));
-    let font = egui::FontId::proportional(14.0);
+    let font = ghost_tab_font(&ctx.global_style());
+    let picture_width = picture_width.max(0.0);
     let colors = crate::interface_tokens::interface_colors(ctx);
     let label = detach_tab_ghost_label(
         name,
         suffix,
-        crate::connected_tabs::WIDEST_TAB_WIDTH,
+        crate::connected_tabs::WIDEST_TAB_WIDTH - picture_width,
         |text| {
             painter
                 .layout_no_wrap(text.to_owned(), font.clone(), colors.drop_target_text)
@@ -429,7 +463,11 @@ pub fn draw_detach_tab_ghost(
         },
     );
     let galley = painter.layout_no_wrap(label, font, colors.drop_target_text);
-    let rect = detach_tab_ghost_rect(pos + egui::vec2(14.0, 10.0), galley.size().x);
+    let text_width = galley.size().x;
+    let rect = detach_tab_ghost_rect(
+        pos + egui::vec2(14.0, 10.0),
+        text_width + picture_width,
+    );
     let radius = crate::connected_tabs::TAB_CORNER_RADIUS;
     painter.rect_filled(rect, radius, detach_tab_ghost_fill(colors.drop_target));
     painter.rect_stroke(
@@ -446,6 +484,9 @@ pub fn draw_detach_tab_ghost(
         galley,
         colors.drop_target_text,
     );
+    if picture_width > 0.0 {
+        paint_picture(&painter, ghost_picture_slot(rect, text_width, picture_width));
+    }
 }
 
 /// Removes `panel` from both docks (if present) and forgets its proximity-
@@ -1317,5 +1358,30 @@ mod ignore_open_space_tests {
         let inside = egui::pos2(50.0, 50.0);
         let out = classify_drag_release_ignoring_open_space(&drag, true, false, Some(inside), &[region], 30.0);
         assert!(matches!(out, DragReleaseOutcome::Released { action: ReleaseAction::MoveTo { .. } }));
+    }
+}
+
+#[cfg(test)]
+mod ghost_font_and_picture_tests {
+    use super::*;
+
+    #[test]
+    fn the_ghost_uses_the_connected_tabs_font() {
+        let mut style = egui::Style::default();
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
+        assert_eq!(ghost_tab_font(&style).size, 13.0);
+    }
+
+    #[test]
+    fn the_ghost_picture_sits_after_the_name_inside_the_tab() {
+        let tab = detach_tab_ghost_rect(egui::pos2(10.0, 20.0), 124.0);
+        let slot = ghost_picture_slot(tab, 100.0, 24.0);
+        assert_eq!(slot.left(), 10.0 + GHOST_TEXT_PADDING + 100.0);
+        assert_eq!(slot.width(), 24.0);
+        assert!(slot.right() <= tab.right());
+        assert_eq!(slot.top(), tab.top());
+        assert_eq!(slot.height(), tab.height());
     }
 }

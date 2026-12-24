@@ -522,3 +522,52 @@ fn off_screen_saved_position_is_detected() {
     assert!(!os_placement_visible(pos2(5000.0, 5000.0), size, &work));
     assert!(!os_placement_visible(pos2(100.0, 100.0), size, &[]));
 }
+
+/// A content-sized card takes a set share of the free height, and may grow to
+/// all of it only when nothing sits under it and the app allows that.
+#[test]
+fn height_share_and_fill_free_height_are_opt_in() {
+    let mut cards = CardSet::<Tab>::default();
+    let id = cards.insert_new(
+        Tab::Plain,
+        CardAnchor {
+            h: HAnchor::Left(0.0),
+            v: VAnchor::Top(0.0),
+        },
+        312.0,
+    );
+    cards.cards[0].natural_body_h = Some(2000.0);
+    let free = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 900.0));
+
+    // Default: 60 percent of the free height, as before.
+    assert!((rect_of(&cards, id, free).height() - 540.0).abs() < 0.5);
+
+    cards.set_height_share(0.9);
+    assert!((rect_of(&cards, id, free).height() - 810.0).abs() < 0.5);
+
+    // Out-of-range shares clamp to the same limits as 1.0.
+    cards.set_height_share(5.0);
+    let clamped = rect_of(&cards, id, free).height();
+    cards.set_height_share(1.0);
+    assert!((clamped - rect_of(&cards, id, free).height()).abs() < 0.5);
+    cards.set_height_share(0.6);
+
+    // Fill is off by default: the card stops at its share.
+    cards.set_height_share(0.6);
+    assert!((rect_of(&cards, id, free).height() - 540.0).abs() < 0.5);
+
+    // Fill on, nothing below: the card grows to the free height.
+    cards.set_fill_free_height(true);
+    assert!((rect_of(&cards, id, free).height() - 900.0).abs() < 0.5);
+
+    // Fill on, but a card sits under it: it keeps its share.
+    cards.insert_new(
+        Tab::Nav,
+        CardAnchor {
+            h: HAnchor::Left(0.0),
+            v: VAnchor::Below(id),
+        },
+        312.0,
+    );
+    assert!((rect_of(&cards, id, free).height() - 540.0).abs() < 0.5);
+}

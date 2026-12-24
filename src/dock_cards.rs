@@ -169,9 +169,16 @@ pub enum CardResizeEdge {
     BottomRight,
 }
 
+/// The share of the free height a content-sized card may take, by default.
+const DEFAULT_HEIGHT_SHARE: f32 = 0.6;
+
 pub struct CardSet<T> {
     pub cards: Vec<DockCard<T>>,
     next_id: u32,
+    /// Largest share of the free height a content-sized card takes (0.2 to 1.0).
+    height_share: f32,
+    /// Whether a card with nothing under it may grow to the whole free height.
+    fill_free_height: bool,
 }
 
 impl<T> Default for CardSet<T> {
@@ -179,7 +186,38 @@ impl<T> Default for CardSet<T> {
         Self {
             cards: Vec::new(),
             next_id: 0,
+            height_share: DEFAULT_HEIGHT_SHARE,
+            fill_free_height: false,
         }
+    }
+}
+
+impl<T> CardSet<T> {
+    /// Sets the most a content-sized card may take, as a share of the free
+    /// height. Values outside 0.2 to 1.0 are clamped. Default: 0.6.
+    pub fn set_height_share(&mut self, share: f32) {
+        if share.is_finite() {
+            self.height_share = share.clamp(0.2, 1.0);
+        }
+    }
+
+    /// Lets a content-sized card with no other card under it grow to the whole
+    /// free height when its content needs that much. Default: off.
+    pub fn set_fill_free_height(&mut self, on: bool) {
+        self.fill_free_height = on;
+    }
+
+    /// True when no other card sits under `id`: none is placed below it, and
+    /// none is anchored to the bottom or by a fraction, which could sit under it.
+    fn nothing_below(&self, id: CardId) -> bool {
+        !self.cards.iter().any(|other| {
+            other.id != id
+                && match other.anchor.v {
+                    VAnchor::Below(parent) => parent == id,
+                    VAnchor::Bottom(_) | VAnchor::Fraction(_) => true,
+                    _ => false,
+                }
+        })
     }
 }
 
@@ -655,7 +693,12 @@ impl<T: CardTab> CardSet<T> {
                 let width = card
                     .width
                     .clamp(minimum, (free.width() * 0.6).max(minimum).min(free.width()));
-                let cap = (free.height() * 0.6 - STRIP_H).max(min_body_h);
+                let share_h = if self.fill_free_height && self.nothing_below(card.id) {
+                    free.height()
+                } else {
+                    free.height() * self.height_share
+                };
+                let cap = (share_h - STRIP_H).max(min_body_h);
                 let body = if card.collapsed {
                     0.0
                 } else {
