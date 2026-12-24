@@ -367,8 +367,28 @@ pub fn draw_detach_ghost(ctx: &egui::Context, pos: egui::Pos2, title: &str) {
 
 /// Text room inside a tab on each side, the same as a connected tab's.
 const GHOST_TEXT_PADDING: f32 = 16.0;
-/// Opacity of the dragged tab: see-through, so the views under it still show.
-const GHOST_ALPHA: u8 = 200;
+/// Opacity of the dragged tab: nearly solid, so its name reads over a drawing.
+const GHOST_ALPHA: u8 = 236;
+
+/// The floating-surface look of the dragged tab: the shared shadow and edge,
+/// with the theme's ghost outline as the hairline.
+fn ghost_floating_colors(colors: &crate::interface_tokens::InterfaceColors) -> crate::floating_surface::FloatingColors {
+    crate::floating_surface::FloatingColors {
+        card_shadow: colors.card_shadow,
+        border_width: 1.0,
+        border: colors.drop_target_border,
+        rim_width: 0.0,
+        rim_color: egui::Color32::TRANSPARENT,
+    }
+}
+
+/// The shared drop shadow under the dragged tab's box.
+fn ghost_shadow(rect: egui::Rect, colors: &crate::interface_tokens::InterfaceColors) -> egui::Shape {
+    egui::Shape::Rect(
+        crate::floating_surface::shadow(&ghost_floating_colors(colors))
+            .as_shape(rect, crate::floating_surface::corner_radius()),
+    )
+}
 
 /// The fill of the dragged tab: `base` at the ghost's opacity.
 pub fn detach_tab_ghost_fill(base: egui::Color32) -> egui::Color32 {
@@ -468,12 +488,13 @@ pub fn draw_detach_tab_ghost_with_picture(
         pos + egui::vec2(14.0, 10.0),
         text_width + picture_width,
     );
-    let radius = crate::connected_tabs::TAB_CORNER_RADIUS;
-    painter.rect_filled(rect, radius, detach_tab_ghost_fill(colors.drop_target));
+    let radius = crate::floating_surface::corner_radius();
+    painter.add(ghost_shadow(rect, &colors));
+    painter.rect_filled(rect, radius, detach_tab_ghost_fill(colors.popup_background));
     painter.rect_stroke(
         rect,
         radius,
-        egui::Stroke::new(1.0, crate::connected_tabs::tab_edge_color(colors.drop_target, 0.2)),
+        crate::floating_surface::edge_stroke(&ghost_floating_colors(&colors)),
         egui::StrokeKind::Inside,
     );
     painter.galley(
@@ -1358,6 +1379,60 @@ mod ignore_open_space_tests {
         let inside = egui::pos2(50.0, 50.0);
         let out = classify_drag_release_ignoring_open_space(&drag, true, false, Some(inside), &[region], 30.0);
         assert!(matches!(out, DragReleaseOutcome::Released { action: ReleaseAction::MoveTo { .. } }));
+    }
+}
+
+#[cfg(test)]
+mod ghost_look_tests {
+    use super::*;
+
+    /// A light palette for the contrast test. The app publishes its own light
+    /// tokens at runtime; this fixture only checks the text against a light fill.
+    fn light_colors() -> crate::interface_tokens::InterfaceColors {
+        crate::interface_tokens::InterfaceColors {
+            popup_background: egui::Color32::from_gray(245),
+            drop_target_text: egui::Color32::from_rgb(20, 30, 50),
+            ..crate::interface_tokens::InterfaceColors::DARK
+        }
+    }
+
+    #[test]
+    fn the_ghost_corners_are_eight_points() {
+        assert_eq!(crate::floating_surface::corner_radius(), egui::CornerRadius::same(8));
+    }
+
+    #[test]
+    fn the_ghost_paints_the_shared_floating_shadow() {
+        let colors = crate::interface_tokens::InterfaceColors::DARK;
+        let rect = detach_tab_ghost_rect(egui::pos2(10.0, 20.0), 100.0);
+        let shape = ghost_shadow(rect, &colors);
+        assert!(!matches!(shape, egui::Shape::Noop), "no shadow was painted");
+        assert!(
+            shape.visual_bounding_rect().contains_rect(rect),
+            "the shadow must reach the ghost's edge"
+        );
+    }
+
+    #[test]
+    fn the_ghost_fill_is_solid_enough_to_read_over_a_drawing() {
+        assert!(GHOST_ALPHA >= 230, "alpha {GHOST_ALPHA} is under 230");
+        let fill = detach_tab_ghost_fill(egui::Color32::from_gray(27));
+        assert!(fill.a() >= 230, "fill alpha {} is under 230", fill.a());
+    }
+
+    #[test]
+    fn the_ghost_text_contrasts_with_its_fill_in_dark_and_light() {
+        for colors in [
+            crate::interface_tokens::InterfaceColors::DARK,
+            light_colors(),
+        ] {
+            let fill = colors.popup_background.to_srgba_unmultiplied();
+            let text = colors.drop_target_text.to_srgba_unmultiplied();
+            let fill = egui::Color32::from_rgb(fill[0], fill[1], fill[2]);
+            let text = egui::Color32::from_rgb(text[0], text[1], text[2]);
+            let ratio = crate::os_style::contrast_ratio(text, fill);
+            assert!(ratio >= 4.5, "text on fill contrast {ratio:.2} is under 4.5");
+        }
     }
 }
 
