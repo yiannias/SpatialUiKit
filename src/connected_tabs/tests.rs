@@ -194,6 +194,7 @@ fn the_active_view_takes_the_outline_colour_and_width_only_when_split() {
         radius: PANE_RADIUS,
         active_stroke: Some(green),
         frame_lone: false,
+        pane: None,
     };
     assert_eq!(pane_stroke(true, true, edge, &frame), green);
     assert_eq!(pane_stroke(false, true, edge, &frame).color, edge);
@@ -289,4 +290,84 @@ fn fit_title_budget_check() -> f32 {
     let budget = title_budget(WIDEST_TAB_WIDTH, pic, close);
     let body = cut_tab_name("Library-Permit-Set-Very-Long-Name", ": A-102", budget, text_width);
     text_width(&body) + pic + close + TAB_TEXT_PADDING
+}
+
+// ---- One dock per pane (the app does its own splitting) ------------------
+
+const PANE_TEST_OUTLINE: egui::Color32 = egui::Color32::from_rgb(1, 2, 3);
+
+/// Renders one lone-tab dock as a pane and returns the stroked paths it drew
+/// as (width, colour) pairs, from the second frame.
+fn pane_strokes(pane: PaneState, style: &ConnectedTabsStyle) -> Vec<(f32, egui::Color32)> {
+    let ctx = egui::Context::default();
+    let mut tabs = egui_dock::DockState::new(vec![1u8]);
+    let mut strokes = Vec::new();
+    for _ in 0..2 {
+        let out = crate::layout_output(ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 300.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show_connected_dock_tabs_in_pane(
+                    ui,
+                    &mut tabs,
+                    egui::Id::unique("spatial_ui_kit.connected_tabs.pane_test"),
+                    &mut Labels,
+                    egui::Color32::from_rgb(40, 44, 52),
+                    style,
+                    pane,
+                    &mut (),
+                );
+            },
+        ));
+        strokes = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Path(path) if path.points.len() > 10 => match path.stroke.color {
+                    egui::epaint::ColorMode::Solid(color) => Some((path.stroke.width, color)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+    }
+    strokes
+}
+
+fn pane_style() -> ConnectedTabsStyle {
+    ConnectedTabsStyle::default()
+        .active_outline(egui::Stroke::new(3.0, PANE_TEST_OUTLINE))
+        .frame_lone_tab_when_split()
+}
+
+#[test]
+fn a_split_active_pane_draws_the_outline_and_the_lone_tab_frame() {
+    // The frame and the outline are one path: the active view's stroke replaces
+    // the frame's edge stroke, so there is exactly one framed pane, in the outline.
+    let strokes = pane_strokes(PaneState { split: true, active: true }, &pane_style());
+    assert_eq!(strokes, vec![(3.0, PANE_TEST_OUTLINE)], "frame or outline missing");
+}
+
+#[test]
+fn a_split_inactive_pane_draws_the_frame_without_the_outline() {
+    let strokes = pane_strokes(PaneState { split: true, active: false }, &pane_style());
+    assert!(!strokes.iter().any(|&(_, c)| c == PANE_TEST_OUTLINE), "outline: {strokes:?}");
+    assert!(
+        strokes.iter().any(|&(w, c)| w == PANE_BORDER && c != PANE_TEST_OUTLINE),
+        "no lone-tab frame: {strokes:?}"
+    );
+}
+
+#[test]
+fn an_unsplit_pane_draws_neither_the_outline_nor_the_frame() {
+    for active in [true, false] {
+        let strokes = pane_strokes(PaneState { split: false, active }, &pane_style());
+        assert!(!strokes.iter().any(|&(_, c)| c == PANE_TEST_OUTLINE), "outline: {strokes:?}");
+        assert!(
+            !strokes.iter().any(|&(w, c)| w == PANE_BORDER && c != PANE_TEST_OUTLINE),
+            "frame: {strokes:?}"
+        );
+    }
 }

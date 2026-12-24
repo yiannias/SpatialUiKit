@@ -242,6 +242,54 @@ pub fn show_connected_dock_tabs_styled<T>(
 ) where
     T: TabId + Send + Sync + 'static,
 {
+    show_connected_dock_tabs_with(ui, tabs, id, viewer, surface, style, content, None);
+}
+
+/// What the app says about one pane when it splits the window itself, with one
+/// dock per pane. A dock cannot see the app's other panes, so the app passes
+/// this in. The default is one view, not active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneState {
+    /// The window is split into more views. A lone tab then gets its frame
+    /// (when the style asks for one).
+    pub split: bool,
+    /// This pane is the active view. It takes the style's outline, and only
+    /// when `split` is also true.
+    pub active: bool,
+}
+
+/// Shows one dock as one pane of a window the app splits itself. Same as
+/// [`show_connected_dock_tabs_styled`], except the split and active state come
+/// from `pane`, not from this dock's own splits.
+pub fn show_connected_dock_tabs_in_pane<T>(
+    ui: &mut egui::Ui,
+    tabs: &mut egui_dock::DockState<T>,
+    id: egui::Id,
+    viewer: &mut impl egui_dock::TabViewer<Tab = T>,
+    surface: egui::Color32,
+    style: &ConnectedTabsStyle,
+    pane: PaneState,
+    content: &mut impl ConnectedTabsContent<T>,
+) where
+    T: TabId + Send + Sync + 'static,
+{
+    show_connected_dock_tabs_with(ui, tabs, id, viewer, surface, style, content, Some(pane));
+}
+
+/// The shared body. `pane` is `None` for a dock that reads its own splits.
+#[allow(clippy::too_many_arguments)]
+fn show_connected_dock_tabs_with<T>(
+    ui: &mut egui::Ui,
+    tabs: &mut egui_dock::DockState<T>,
+    id: egui::Id,
+    viewer: &mut impl egui_dock::TabViewer<Tab = T>,
+    surface: egui::Color32,
+    style: &ConnectedTabsStyle,
+    content: &mut impl ConnectedTabsContent<T>,
+    pane: Option<PaneState>,
+) where
+    T: TabId + Send + Sync + 'static,
+{
     let mut dock_style = egui_dock::Style::from_egui(ui.style());
     apply_connected_tab_style_with_radius(&mut dock_style, surface, style.corner_radius);
     dock_style.tab.tab_body.bg_fill = egui::Color32::TRANSPARENT;
@@ -280,6 +328,7 @@ pub fn show_connected_dock_tabs_styled<T>(
         radius: style.corner_radius,
         active_stroke: style.active_outline,
         frame_lone: style.frame_lone_tab_when_split,
+        pane,
     };
     // `apply_connected_tab_style` makes egui_dock's active-tab outline
     // transparent so the tab and pane share one shape. That shape is painted
@@ -470,7 +519,13 @@ where
 /// Whether a leaf gets a pane frame: more than one tab, or a lone tab when the
 /// window is split and the style asks for it.
 pub fn frames_leaf(tab_count: usize, leaf_count: usize, frame_lone_when_split: bool) -> bool {
-    tab_count > 1 || (frame_lone_when_split && leaf_count > 1)
+    frames_pane(tab_count, leaf_count > 1, frame_lone_when_split)
+}
+
+/// [`frames_leaf`] with the split as a flag, so a pane the app splits itself
+/// can pass its own split state.
+fn frames_pane(tab_count: usize, split: bool, frame_lone_when_split: bool) -> bool {
+    tab_count > 1 || (frame_lone_when_split && split)
 }
 
 /// How a pane frame is drawn.
@@ -479,6 +534,8 @@ struct PaneFrame {
     radius: f32,
     active_stroke: Option<egui::Stroke>,
     frame_lone: bool,
+    /// The app's pane state, or `None` to read the splits from the dock.
+    pane: Option<PaneState>,
 }
 
 /// The outline of one pane. The active view takes the style's outline, and only
@@ -641,6 +698,7 @@ pub fn draw_pane_corners<T>(
         radius: PANE_RADIUS,
         active_stroke: None,
         frame_lone: false,
+        pane: None,
     };
     draw_pane_corners_styled(ui, tree, bar_height, edge, gap, collapse_chips, frame);
 }
@@ -658,7 +716,7 @@ fn draw_pane_corners_styled<T>(
 {
     let r = frame.radius;
     let leaf_count = tree.iter().filter(|n| n.is_leaf()).count();
-    let split = leaf_count > 1;
+    let split = frame.pane.map_or(leaf_count > 1, |pane| pane.split);
     let focused = tree.focused_leaf();
     let half = PANE_BORDER / 2.0;
     let dock_bottom = ui.max_rect().bottom();
@@ -670,7 +728,10 @@ fn draw_pane_corners_styled<T>(
         }
     };
     for (index, node) in tree.iter_mut().enumerate() {
-        let is_active = focused == Some(egui_dock::NodeIndex(index));
+        let is_active = match frame.pane {
+            Some(pane) => pane.active,
+            None => focused == Some(egui_dock::NodeIndex(index)),
+        };
         if !node.is_leaf() {
             continue;
         }
@@ -682,7 +743,7 @@ fn draw_pane_corners_styled<T>(
         };
         // A lone tab needs no pane frame of its own: the card already frames it,
         // unless the window is split and the style asks for one.
-        if !frames_leaf(leaf.tabs.len(), leaf_count, frame.frame_lone) {
+        if !frames_pane(leaf.tabs.len(), split, frame.frame_lone) {
             continue;
         }
         let stroke = pane_stroke(is_active, split, edge, &frame);
