@@ -371,3 +371,64 @@ fn an_unsplit_pane_draws_neither_the_outline_nor_the_frame() {
         );
     }
 }
+
+#[test]
+fn a_cut_name_never_ends_in_a_separator_before_the_ellipsis() {
+    // Cut right after a hyphen: the hyphen goes too.
+    let shown = cut_tab_name("Library-Furniture-and-Equipment", ": F-101", 300.0, text_width);
+    assert_eq!(shown, "Library-Furniture-and\u{2026}: F-101");
+    // Underscores and spaces go as well.
+    let shown = cut_tab_name("Plan_Set ", ": A-1", 80.0, text_width);
+    assert!(!shown.contains("_\u{2026}") && !shown.contains(" \u{2026}"), "{shown}");
+}
+
+#[test]
+fn the_drag_ghost_edge_is_a_shade_of_its_fill() {
+    let fill = egui::Color32::from_rgb(40, 44, 52);
+    assert_eq!(tab_edge_color(fill, 0.0), fill);
+    assert_ne!(tab_edge_color(fill, 0.2), fill);
+}
+
+#[test]
+fn the_new_settings_are_off_by_default() {
+    let style = ConnectedTabsStyle::default();
+    assert!(!style.touching_tabs);
+    assert!(!style.reserve_close_room);
+}
+
+#[test]
+fn the_new_builders_turn_their_settings_on() {
+    let style = ConnectedTabsStyle::default()
+        .touching_tabs()
+        .reserve_close_room();
+    assert!(style.touching_tabs);
+    assert!(style.reserve_close_room);
+}
+
+#[test]
+fn touching_tabs_square_every_tab_top() {
+    let mut dock_style = egui_dock::Style::from_egui(&egui::Style::default());
+    apply_connected_tab_style(&mut dock_style, egui::Color32::from_rgb(40, 44, 52));
+    square_tab_tops(&mut dock_style);
+    for state in [
+        &dock_style.tab.active,
+        &dock_style.tab.inactive,
+        &dock_style.tab.hovered,
+    ] {
+        assert_eq!(state.corner_radius.nw, 0);
+        assert_eq!(state.corner_radius.ne, 0);
+    }
+}
+
+#[test]
+fn reserve_close_room_reserves_room_without_a_picture() {
+    assert!(reserves_close_room(0.0, true));
+    assert!(reserves_close_room(20.0, false));
+    assert!(!reserves_close_room(0.0, false));
+}
+
+#[test]
+fn the_close_x_moves_three_points_left_only_when_reserved() {
+    assert_eq!(close_x_shift(true), 3.0);
+    assert_eq!(close_x_shift(false), 0.0);
+}

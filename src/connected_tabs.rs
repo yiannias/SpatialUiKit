@@ -93,6 +93,13 @@ pub struct ConnectedTabsStyle {
     pub frame_lone_tab_when_split: bool,
     /// Widest a tab may be, in points. `None` leaves tabs as wide as their names.
     pub widest_tab: Option<f32>,
+    /// Square tab tops, so neighbouring tabs meet with no notch between them.
+    /// Off, the tops are rounded as before.
+    pub touching_tabs: bool,
+    /// Keep room for the close X after every name, with or without a picture,
+    /// and draw the X 3 points further left. Off, the room is only reserved
+    /// when a tab has a picture.
+    pub reserve_close_room: bool,
 }
 
 impl Default for ConnectedTabsStyle {
@@ -103,6 +110,8 @@ impl Default for ConnectedTabsStyle {
             corner_radius: PANE_RADIUS,
             frame_lone_tab_when_split: false,
             widest_tab: None,
+            touching_tabs: false,
+            reserve_close_room: false,
         }
     }
 }
@@ -136,6 +145,53 @@ impl ConnectedTabsStyle {
     pub fn widest_tab(mut self, width: f32) -> Self {
         self.widest_tab = Some(width);
         self
+    }
+
+    /// Square tab tops, so tabs touch with no notch between them.
+    pub fn touching_tabs(mut self) -> Self {
+        self.touching_tabs = true;
+        self
+    }
+
+    /// Room for the close X after every name, and the X 3 points further left.
+    pub fn reserve_close_room(mut self) -> Self {
+        self.reserve_close_room = true;
+        self
+    }
+}
+
+/// How far left, in points, the close X sits when the style reserves its room.
+pub const CLOSE_X_LEFT_SHIFT: f32 = 3.0;
+
+/// The X's left shift for a style: [`CLOSE_X_LEFT_SHIFT`] when the room is
+/// reserved, otherwise none.
+pub fn close_x_shift(reserve_close_room: bool) -> f32 {
+    if reserve_close_room {
+        CLOSE_X_LEFT_SHIFT
+    } else {
+        0.0
+    }
+}
+
+/// Whether a tab keeps room for its close X: always when reserved, and when it
+/// has a picture (as before).
+pub fn reserves_close_room(picture: f32, reserve_close_room: bool) -> bool {
+    reserve_close_room || picture > 0.0
+}
+
+/// Squares the top corners of every tab state, so neighbouring tabs meet
+/// without the rounded notch between them.
+pub fn square_tab_tops(dock_style: &mut egui_dock::Style) {
+    for interaction in [
+        &mut dock_style.tab.active,
+        &mut dock_style.tab.inactive,
+        &mut dock_style.tab.focused,
+        &mut dock_style.tab.hovered,
+        &mut dock_style.tab.active_with_kb_focus,
+        &mut dock_style.tab.inactive_with_kb_focus,
+        &mut dock_style.tab.focused_with_kb_focus,
+    ] {
+        interaction.corner_radius = egui::CornerRadius::ZERO;
     }
 }
 
@@ -171,7 +227,9 @@ pub fn cut_tab_name(
     let chars: Vec<char> = name.chars().collect();
     for keep in (0..chars.len()).rev() {
         let kept: String = chars[..keep].iter().collect();
-        let candidate = format!("{}\u{2026}{suffix}", kept.trim_end());
+        // No separator (hyphen, dash, space, underscore) may end the cut name.
+        let trimmed = kept.trim_end_matches(|c: char| !c.is_alphanumeric());
+        let candidate = format!("{trimmed}\u{2026}{suffix}");
         if measure(&candidate) <= max_width {
             return candidate;
         }
@@ -292,6 +350,9 @@ fn show_connected_dock_tabs_with<T>(
 {
     let mut dock_style = egui_dock::Style::from_egui(ui.style());
     apply_connected_tab_style_with_radius(&mut dock_style, surface, style.corner_radius);
+    if style.touching_tabs {
+        square_tab_tops(&mut dock_style);
+    }
     dock_style.tab.tab_body.bg_fill = egui::Color32::TRANSPARENT;
     let bar_height = dock_style.tab_bar.height;
     let edge = dock_style.tab.tab_body.stroke.color;
@@ -315,6 +376,7 @@ fn show_connected_dock_tabs_with<T>(
         painter: ui.painter().clone(),
         font,
         color: ui.visuals().text_color(),
+        reserve_close: style.reserve_close_room,
     };
     egui_dock::DockArea::new(tabs)
         .id(id)
@@ -354,6 +416,7 @@ struct StyledTabs<'a, V, C, T> {
     painter: egui::Painter,
     font: egui::FontId,
     color: egui::Color32,
+    reserve_close: bool,
 }
 
 impl<V, C, T> StyledTabs<'_, V, C, T> {
@@ -367,7 +430,7 @@ impl<V, C, T> StyledTabs<'_, V, C, T> {
     /// Widths reserved for a picture and for the close X after it. Both are zero
     /// without a picture, so such a tab is laid out as before.
     fn picture_rooms(&self, picture: f32) -> (f32, f32) {
-        if picture <= 0.0 {
+        if !reserves_close_room(picture, self.reserve_close) {
             return (0.0, 0.0);
         }
         let space = self.measure("\u{a0}");
@@ -403,7 +466,7 @@ where
     fn title(&mut self, tab: &mut T) -> egui::WidgetText {
         let name = self.content.tab_name(*tab);
         let picture = self.content.picture_width(*tab).max(0.0);
-        if name.is_none() && self.widest.is_none() && picture <= 0.0 {
+        if name.is_none() && self.widest.is_none() && !reserves_close_room(picture, self.reserve_close) {
             self.full_names.remove(tab);
             return self.viewer.title(tab);
         }
@@ -426,7 +489,12 @@ where
             self.full_names.remove(tab);
         }
         // The picture's room, then the close X's room, after the name.
-        let spaces = self.spaces_for(picture) + self.spaces_for(close);
+        let close_spaces = if reserves_close_room(picture, self.reserve_close) {
+            self.spaces_for(CLOSE_X_ROOM)
+        } else {
+            0
+        };
+        let spaces = self.spaces_for(picture) + close_spaces;
         format!("{shown}{}", "\u{a0}".repeat(spaces)).into()
     }
 
@@ -449,6 +517,11 @@ where
     }
 
     fn on_tab_button(&mut self, tab: &mut T, response: &egui::Response) {
+        // The X's left shift, read by the adapter's close X (`crate::dock`).
+        let shift = close_x_shift(self.reserve_close);
+        response
+            .ctx
+            .data_mut(|d| d.insert_temp(crate::dock::close_x_shift_id(), shift));
         self.viewer.on_tab_button(tab, response);
         if let Some(full) = self.full_names.get(tab) {
             // Pointing at a cut tab shows its whole name.
@@ -629,19 +702,7 @@ pub fn apply_connected_tab_style_with_radius(
     // Articulated edges: every tab gets a thin outline, the selected one
     // strongest, the content body gets its own border, and the bar's bottom
     // rule runs under the unselected tabs.
-    let toward = if surface_background.r() > 128 {
-        egui::Color32::BLACK
-    } else {
-        egui::Color32::WHITE
-    };
-    let edge = |t: f32| {
-        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
-        egui::Color32::from_rgb(
-            mix(surface_background.r(), toward.r()),
-            mix(surface_background.g(), toward.g()),
-            mix(surface_background.b(), toward.b()),
-        )
-    };
+    let edge = |t: f32| tab_edge_color(surface_background, t);
     dock_style.tab_bar.hline_color = egui::Color32::TRANSPARENT;
     // egui_dock's own body border is switched off (width 0, colour kept for
     // `draw_pane_corners`, which paints a rounded one).
@@ -910,4 +971,20 @@ fn draw_pane_corners_styled<T>(
             .with_clip_rect(ui.clip_rect().intersect(leaf_rect))
             .add(egui::Shape::line(path, stroke));
     }
+}
+
+/// The tab outline colour: `t` of the way from `surface` toward black (on a
+/// light surface) or white (on a dark one). Shared by the tabs and the drag ghost.
+pub fn tab_edge_color(surface: egui::Color32, t: f32) -> egui::Color32 {
+    let toward = if surface.r() > 128 {
+        egui::Color32::BLACK
+    } else {
+        egui::Color32::WHITE
+    };
+    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
+    egui::Color32::from_rgb(
+        mix(surface.r(), toward.r()),
+        mix(surface.g(), toward.g()),
+        mix(surface.b(), toward.b()),
+    )
 }

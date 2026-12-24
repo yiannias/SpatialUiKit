@@ -310,6 +310,35 @@ pub fn classify_drag_release<T: TabId>(
     DragReleaseOutcome::Released { action }
 }
 
+/// Like [`classify_drag_release`], but a drop over open space (beyond every
+/// region, so it would float the tab) counts as nothing: the result is a
+/// `NoOp`, and no ghost is asked for while the pointer is there. Use it when
+/// an app wants drops only on its own tab rows and panes. Drops on a region
+/// classify exactly as before.
+pub fn classify_drag_release_ignoring_open_space<T: TabId>(
+    drag: &TabDrag<T>,
+    released: bool,
+    pointer_down: bool,
+    pointer_pos: Option<egui::Pos2>,
+    regions: &[DropRegion],
+    min_drag_px: f32,
+) -> DragReleaseOutcome<T> {
+    match classify_drag_release(drag, released, pointer_down, pointer_pos, regions, min_drag_px) {
+        DragReleaseOutcome::StillDragging { .. } => {
+            DragReleaseOutcome::StillDragging { ghost_at: None }
+        }
+        DragReleaseOutcome::Released {
+            action: ReleaseAction::MoveTo {
+                target: DragTarget::FloatingAt(_),
+                ..
+            },
+        } => DragReleaseOutcome::Released {
+            action: ReleaseAction::NoOp,
+        },
+        other => other,
+    }
+}
+
 /// Cursor-following outline shown while a tab drag is over open space --
 /// egui_dock's own ghost-tab preview is clipped to the dock panel and gives
 /// no feedback once the pointer leaves it.
@@ -406,7 +435,7 @@ pub fn draw_detach_tab_ghost(
     painter.rect_stroke(
         rect,
         radius,
-        egui::Stroke::new(1.0, colors.drop_target_border),
+        egui::Stroke::new(1.0, crate::connected_tabs::tab_edge_color(colors.drop_target, 0.2)),
         egui::StrokeKind::Inside,
     );
     painter.galley(
@@ -801,6 +830,12 @@ pub fn tab_rect<T: TabId>(ctx: &egui::Context, tab: T) -> Option<egui::Rect> {
 /// Draws the tab's close X, only while the tab is hovered, over the right-hand
 /// padding the title leaves for it (see `TabViewerAdapter::title`). Returns
 /// true on the frame the X itself is clicked.
+/// Context-data key for the close X's left shift, set by a styled connected
+/// dock before its tabs are drawn. Absent means no shift.
+pub fn close_x_shift_id() -> egui::Id {
+    egui::Id::NULL.with("spatial_ui_kit.dock.close_x_shift")
+}
+
 fn hover_close_x(response: &egui::Response) -> bool {
     const CLOSE_SLOT: f32 = 18.0;
     const X_SIZE: f32 = 8.0;
@@ -808,8 +843,16 @@ fn hover_close_x(response: &egui::Response) -> bool {
         return false;
     }
     let side = CLOSE_SLOT.min(response.rect.height());
+    // A styled dock with reserved close room draws the X further left.
+    let shift = response
+        .ctx
+        .data(|d| d.get_temp::<f32>(close_x_shift_id()))
+        .unwrap_or(0.0);
     let slot = egui::Rect::from_center_size(
-        egui::pos2(response.rect.right() - side / 2.0, response.rect.center().y),
+        egui::pos2(
+            response.rect.right() - side / 2.0 - shift,
+            response.rect.center().y,
+        ),
         egui::Vec2::splat(side),
     );
     let over_x = response
@@ -1247,5 +1290,32 @@ mod tab_ghost_tests {
         assert!((i32::from(r) - 40).abs() <= 2, "red {r}");
         assert!((i32::from(g) - 60).abs() <= 2, "green {g}");
         assert!((i32::from(b) - 90).abs() <= 2, "blue {b}");
+    }
+}
+
+#[cfg(test)]
+mod ignore_open_space_tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+    }
+
+    #[test]
+    fn a_drop_over_open_space_is_nothing_and_a_region_drop_is_unchanged() {
+        let main = egui::ViewportId::ROOT;
+        let region = DropRegion {
+            id: DockRegionId { window: main, role: DockRegion::Left },
+            rect: rect(0.0, 0.0, 100.0, 100.0),
+        };
+        let drag = TabDrag { tab: 7u32, source: None, dist: 80.0 };
+        let open = egui::pos2(500.0, 500.0);
+        let out = classify_drag_release_ignoring_open_space(&drag, true, false, Some(open), &[region], 30.0);
+        assert!(matches!(out, DragReleaseOutcome::Released { action: ReleaseAction::NoOp }));
+        let out = classify_drag_release_ignoring_open_space(&drag, false, true, Some(open), &[region], 30.0);
+        assert!(matches!(out, DragReleaseOutcome::StillDragging { ghost_at: None }));
+        let inside = egui::pos2(50.0, 50.0);
+        let out = classify_drag_release_ignoring_open_space(&drag, true, false, Some(inside), &[region], 30.0);
+        assert!(matches!(out, DragReleaseOutcome::Released { action: ReleaseAction::MoveTo { .. } }));
     }
 }
