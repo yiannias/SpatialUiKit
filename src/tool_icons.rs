@@ -50,6 +50,7 @@ pub const KEYS: &[&str] = &[
     "zoom_extents",
     "zoom_window",
     "sheet.model",
+    "select",
     "text.done",
     "text.cancel",
     "sketch",

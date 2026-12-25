@@ -54,6 +54,13 @@ fn every_key_is_listed_once() {
 }
 
 #[test]
+fn the_select_key_draws_a_crossing_window() {
+    let (known, shapes, _) = paint("select", 24.0);
+    assert!(known, "select should be a known key");
+    assert!(!shapes.is_empty(), "select draws nothing at 24 pt");
+}
+
+#[test]
 fn the_five_arc_modes_are_listed() {
     // The Arc flyout's five entry modes (the hatch kit's ARC_MODE_ITEMS keys).
     for key in [

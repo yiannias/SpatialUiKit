@@ -148,6 +148,23 @@ pub(super) fn draw(p: &Pen<'_>, key: &str) -> bool {
             );
             p.line((48.0, 50.0), (70.0, 50.0));
         }
+        // A crossing window: dashes, because selection is provisional until
+        // committed, and the gaps are what make a dashed box read at 16 px.
+        "select" => {
+            for (x0, y0, x1, y1) in [
+                (18.0, 18.0, 42.0, 18.0),
+                (58.0, 18.0, 82.0, 18.0),
+                (18.0, 82.0, 42.0, 82.0),
+                (58.0, 82.0, 82.0, 82.0),
+                (18.0, 30.0, 18.0, 52.0),
+                (18.0, 68.0, 18.0, 70.0),
+                (82.0, 30.0, 82.0, 52.0),
+                (82.0, 68.0, 82.0, 70.0),
+            ] {
+                p.line((x0, y0), (x1, y1));
+            }
+            p.dot((50.0, 50.0), 6.0);
+        }
         _ => return false,
     }
     true
