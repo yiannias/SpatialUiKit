@@ -125,9 +125,9 @@ pub fn show_sliding<A: Clone>(
     options: &SlidingOptions<'_>,
 ) -> MiniRibbonOutput<A> {
     // Same scope as `show`: the capsules take the host's surface fill and ink.
-    let mut theme = *theme;
+    let theme = *theme;
     ui.scope(|ui| {
-        apply_surface(ui, &mut theme);
+        apply_surface(ui, &theme);
         show_sliding_inner(ui, id, groups, style, &theme, glyphs, options)
     })
     .inner

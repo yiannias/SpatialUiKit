@@ -287,10 +287,11 @@ fn more_group<A: Clone>(folded: &[MiniRibbonItem<A>], more: &A) -> MiniRibbonGro
 
 /// Fills the ribbon scope with `theme.surface`, and when that surface is
 /// opaque and light under visuals whose strong ink is also light, replaces the
-/// scope's text ink (and the group labels) with dark ink so the tools stay
-/// readable. A dark or transparent surface, or a light theme, is left exactly
+/// scope's text ink with dark ink so the tools stay
+/// readable. The group names keep their color: they sit on their own dark
+/// strip. A dark or transparent surface, or a light theme, is left exactly
 /// as it was.
-fn apply_surface(ui: &mut egui::Ui, theme: &mut MiniRibbonTheme) {
+fn apply_surface(ui: &mut egui::Ui, theme: &MiniRibbonTheme) {
     let surface = theme.surface;
     let visuals = ui.visuals_mut();
     visuals.window_fill = surface;
@@ -318,7 +319,7 @@ fn apply_surface(ui: &mut egui::Ui, theme: &mut MiniRibbonTheme) {
     if visuals.override_text_color.is_some() {
         visuals.override_text_color = Some(strong);
     }
-    theme.label_foreground = strong;
+
 }
 
 /// Draws `groups` in `ui`'s normal layout flow and returns clicked actions.
@@ -332,9 +333,9 @@ pub fn show<A: Clone>(
     // The kit fills each capsule with `window_fill`. The host's surface color
     // is what every other floating capsule uses, so the mini-ribbon matches
     // them in both themes. Scoped so the caller's own visuals are untouched.
-    let mut theme = *theme;
+    let theme = *theme;
     ui.scope(|ui| {
-        apply_surface(ui, &mut theme);
+        apply_surface(ui, &theme);
         show_inner(ui, groups, style, &theme, glyphs)
     })
     .inner
@@ -902,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn light_surface_under_dark_visuals_paints_no_text_in_a_light_colour() {
+    fn light_surface_under_dark_visuals_darkens_tools_but_not_group_names() {
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
         let out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -920,11 +921,15 @@ mod tests {
         let colors = text_colors(&out);
         out.drop_without_applying_deltas();
         assert!(!colors.is_empty());
+        // Group names sit on their own dark strip, so they keep the theme's
+        // label ink. Everything else sits on the light surface.
+        let strip_ink = light_surface_theme().label_foreground;
         for (word, color) in &colors {
-            assert!(
-                brightness(*color) < 128,
-                "{word:?} painted in a light colour {color:?}"
-            );
+            if word.len() > 2 && word.chars().all(|c| !c.is_lowercase()) {
+                assert_eq!(*color, strip_ink, "{word:?} left its strip ink");
+            } else {
+                assert!(brightness(*color) < 128, "{word:?} is light: {color:?}");
+            }
         }
     }
 
