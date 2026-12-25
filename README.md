@@ -111,3 +111,8 @@ Look here before building a control, a list behavior, or a window part. If what 
 ## License
 
 MIT. Bundled Inter font: SIL Open Font License 1.1 (assets/Inter-OFL.txt).
+
+
+| `settings_nav` | `NavNode`, `ChoiceRow`, search, tree, and zoom helpers | The searchable Settings topic list, shared collapse state, and region zoom behavior. |
+| `settings_topics` | `TopicOptions`, `draw_topics` | Topic rows with caller supplied icons and topic grouping. |
+| `settings_draft` | `Held`, `StagedChanges` | Values and actions held until Settings Apply. |

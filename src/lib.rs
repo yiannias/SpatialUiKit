@@ -87,6 +87,9 @@ pub mod search;
 pub mod selection;
 pub mod setting_rows;
 pub mod settings;
+pub mod settings_draft;
+pub mod settings_nav;
+pub mod settings_topics;
 pub mod sketch;
 pub mod slide_choice;
 pub mod slider;
@@ -119,3 +122,4 @@ pub fn layout_output(mut output: egui::FullOutput) -> egui::FullOutput {
     output.textures_delta.clear();
     output
 }
+
