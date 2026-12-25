@@ -39,10 +39,16 @@ pub struct IconButtonState {
 
 /// The content colour at rest: a step below the text colour in dark mode, so
 /// a row of tools stays quiet until hovered; the inactive widget text colour
-/// in light mode.
+/// in light mode. Dark visuals that have been given dark ink (a light surface
+/// under a dark theme) take the normal text colour instead of the fixed light
+/// label.
 pub fn rest_color(visuals: &egui::Visuals) -> Color32 {
     if visuals.dark_mode {
-        InterfaceColors::DARK.text_label
+        if crate::theme::is_dark(visuals.strong_text_color()) {
+            visuals.text_color()
+        } else {
+            InterfaceColors::DARK.text_label
+        }
     } else {
         visuals.widgets.inactive.fg_stroke.color
     }

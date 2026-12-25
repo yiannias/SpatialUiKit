@@ -7,8 +7,8 @@
 //! where [`super::show`] draws it.
 
 use super::{
-    kit_button, Entry, GlyphPainter, MiniHost, MiniRibbonGroup, MiniRibbonOutput, MiniRibbonStyle,
-    MiniRibbonTheme,
+    apply_surface, kit_button, Entry, GlyphPainter, MiniHost, MiniRibbonGroup, MiniRibbonOutput,
+    MiniRibbonStyle, MiniRibbonTheme,
 };
 use crate::motion::{MotionFamily, Spring};
 use crate::pod_handle::{HandleResponse, PodHandle};
@@ -124,10 +124,11 @@ pub fn show_sliding<A: Clone>(
     glyphs: GlyphPainter<'_>,
     options: &SlidingOptions<'_>,
 ) -> MiniRibbonOutput<A> {
-    // Same scope as `show`: the capsules take the host's surface fill.
+    // Same scope as `show`: the capsules take the host's surface fill and ink.
+    let mut theme = *theme;
     ui.scope(|ui| {
-        ui.visuals_mut().window_fill = theme.surface;
-        show_sliding_inner(ui, id, groups, style, theme, glyphs, options)
+        apply_surface(ui, &mut theme);
+        show_sliding_inner(ui, id, groups, style, &theme, glyphs, options)
     })
     .inner
 }

@@ -1643,6 +1643,15 @@ fn draw_flyout_column<A>(
     presence: crate::motion::PresenceFrame,
 ) -> Option<usize> {
     let ctx = ui.ctx().clone();
+    // A host that painted dark ink on a light surface (mini_ribbon) holds that
+    // ink in its own scoped visuals; the flyout's foreground Area starts from
+    // the context's visuals instead, so carry the scoped visuals over only
+    // when they have dark ink under dark visuals. Every other case is untouched.
+    let inherited_visuals = {
+        let visuals = ui.visuals();
+        (visuals.dark_mode && crate::theme::is_dark(visuals.strong_text_color()))
+            .then(|| visuals.clone())
+    };
     let pod_label = ctx.data(|d| d.get_temp::<String>(current_pod_label_id()));
     mark_pull_down_shown(&ctx, pod_label);
     let style = host.module_frame_style();
@@ -1767,6 +1776,9 @@ fn draw_flyout_column<A>(
         .order(egui::Order::Foreground)
         .interactable(presence.interactive)
         .show(&ctx, |ui| {
+            if let Some(visuals) = &inherited_visuals {
+                *ui.visuals_mut() = visuals.clone();
+            }
             // Expand the clip past the widest the shape can get this frame
             // (`full_rect`, plus the flare past it on `Flare` sides) --
             // *and* past the whole pod, which this Area now repaints in

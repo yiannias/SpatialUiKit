@@ -285,6 +285,42 @@ fn more_group<A: Clone>(folded: &[MiniRibbonItem<A>], more: &A) -> MiniRibbonGro
     }
 }
 
+/// Fills the ribbon scope with `theme.surface`, and when that surface is
+/// opaque and light under visuals whose strong ink is also light, replaces the
+/// scope's text ink (and the group labels) with dark ink so the tools stay
+/// readable. A dark or transparent surface, or a light theme, is left exactly
+/// as it was.
+fn apply_surface(ui: &mut egui::Ui, theme: &mut MiniRibbonTheme) {
+    let surface = theme.surface;
+    let visuals = ui.visuals_mut();
+    visuals.window_fill = surface;
+    let brightness = |c: egui::Color32| {
+        (299 * u32::from(c.r()) + 587 * u32::from(c.g()) + 114 * u32::from(c.b())) / 1000
+    };
+    let theme_strong = visuals.strong_text_color();
+    if surface.a() != 255 || brightness(surface) < 128 || brightness(theme_strong) < 128 {
+        return;
+    }
+    // `TRANSPARENT` has zero channels, so making it opaque is black without
+    // adding a colour literal to this file.
+    let black = egui::Color32::TRANSPARENT.to_opaque();
+    let strong = black;
+    let normal = black.lerp_to_gamma(surface, 0.2);
+    let weak = black.lerp_to_gamma(surface, 0.4);
+    {
+        let widgets = &mut visuals.widgets;
+        widgets.noninteractive.fg_stroke.color = normal;
+        widgets.inactive.fg_stroke.color = weak;
+        widgets.hovered.fg_stroke.color = strong;
+        widgets.active.fg_stroke.color = strong;
+        widgets.open.fg_stroke.color = strong;
+    }
+    if visuals.override_text_color.is_some() {
+        visuals.override_text_color = Some(strong);
+    }
+    theme.label_foreground = strong;
+}
+
 /// Draws `groups` in `ui`'s normal layout flow and returns clicked actions.
 pub fn show<A: Clone>(
     ui: &mut egui::Ui,
@@ -296,9 +332,10 @@ pub fn show<A: Clone>(
     // The kit fills each capsule with `window_fill`. The host's surface color
     // is what every other floating capsule uses, so the mini-ribbon matches
     // them in both themes. Scoped so the caller's own visuals are untouched.
+    let mut theme = *theme;
     ui.scope(|ui| {
-        ui.visuals_mut().window_fill = theme.surface;
-        show_inner(ui, groups, style, theme, glyphs)
+        apply_surface(ui, &mut theme);
+        show_inner(ui, groups, style, &theme, glyphs)
     })
     .inner
 }
@@ -834,6 +871,93 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    fn light_surface_theme() -> MiniRibbonTheme {
+        MiniRibbonTheme {
+            surface: egui::Color32::from_rgb(0xF0, 0xF0, 0xF2),
+            ..theme()
+        }
+    }
+
+    fn text_colors(output: &egui::FullOutput) -> Vec<(String, egui::Color32)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Color32)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push((t.galley.text().to_owned(), t.fallback_color));
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn brightness(c: egui::Color32) -> u32 {
+        (299 * u32::from(c.r()) + 587 * u32::from(c.g()) + 114 * u32::from(c.b())) / 1000
+    }
+
+    #[test]
+    fn light_surface_under_dark_visuals_paints_no_text_in_a_light_colour() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show_floating(
+                ui,
+                "test_mini_ribbon_light_surface",
+                ui.max_rect().min,
+                600.0,
+                &groups("t.line"),
+                &MiniRibbonStyle::default(),
+                &light_surface_theme(),
+                &no_glyphs,
+            );
+        });
+        let colors = text_colors(&out);
+        out.drop_without_applying_deltas();
+        assert!(!colors.is_empty());
+        for (word, color) in &colors {
+            assert!(
+                brightness(*color) < 128,
+                "{word:?} painted in a light colour {color:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dark_surface_under_dark_visuals_keeps_its_recorded_colours() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show_floating(
+                ui,
+                "test_mini_ribbon_dark_surface",
+                ui.max_rect().min,
+                600.0,
+                &groups("t.line"),
+                &MiniRibbonStyle::default(),
+                &theme(),
+                &no_glyphs,
+            );
+        });
+        let colors = text_colors(&out);
+        out.drop_without_applying_deltas();
+        let colour_of = |word: &str| {
+            colors
+                .iter()
+                .find(|(text, _)| text == word)
+                .map(|(_, color)| *color)
+        };
+        let rest = crate::interface_tokens::InterfaceColors::DARK.text_label;
+        assert_eq!(colour_of("CREATE"), Some(theme().label_foreground));
+        assert_eq!(colour_of("MODIFY"), Some(theme().label_foreground));
+        assert_eq!(colour_of("line"), Some(theme().tool_accent));
+        assert_eq!(colour_of("arc"), Some(rest));
+        assert_eq!(colour_of("move"), Some(rest));
     }
 }
 
