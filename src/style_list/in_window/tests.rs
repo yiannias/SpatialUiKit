@@ -120,6 +120,56 @@ fn wide_inline_cards_wrap_left_aligned_text_and_fill_the_pick() {
 }
 
 #[test]
+fn wide_inline_cards_drop_to_two_columns_in_a_narrow_list() {
+    let ctx = egui::Context::default();
+    let pictures = RefCell::new(Vec::new());
+    let out = crate::layout_output(ctx.run_ui(RawInput::default(), |ui| {
+        ui.set_width(164.0);
+        let rows = [
+            "Running bond brick",
+            "Stacked bond brick",
+            "Flemish bond brick",
+        ]
+        .into_iter()
+        .map(|name| ListRow::style(name).with_thumbnail(|_, rect| pictures.borrow_mut().push(rect)))
+        .collect();
+        StyleList::new(KEY, &|_, _| Ok(())).show_inline(
+            ui,
+            1.0,
+            rows,
+            None,
+            &mut StyleListMode::Thumbnails,
+            Some(52.0),
+        );
+    }));
+    let pictures = pictures.into_inner();
+    assert_eq!(pictures.len(), 3);
+    assert_eq!(pictures[0].width(), 74.0);
+    assert_eq!(pictures[0].top(), pictures[1].top());
+    assert!(pictures[2].top() > pictures[0].bottom());
+    let shapes: Vec<_> = out
+        .shapes
+        .into_iter()
+        .map(|clipped| clipped.shape)
+        .collect();
+    let captions = text_shapes(&shapes);
+    assert_eq!(captions.len(), 3);
+    assert!(captions.iter().any(|text| text.galley.rows.len() > 1));
+    for text in captions {
+        let line: String = text.galley.rows[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.chr)
+            .collect();
+        assert!(text
+            .galley
+            .text()
+            .strip_prefix(line.trim_end())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')));
+    }
+}
+
+#[test]
 fn inline_keys_reveal_rows_in_the_callers_scroll_area() {
     let ctx = egui::Context::default();
     let mut time = 0.0;

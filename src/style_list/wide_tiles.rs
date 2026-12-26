@@ -5,6 +5,7 @@ const TOP: f32 = 4.0;
 const CAPTION_GAP: f32 = 3.0;
 const BOTTOM: f32 = 4.0;
 const ROW_GAP: f32 = 2.0;
+const MIN_CELL: f32 = 72.0;
 const CAPTION_LINES: usize = 3;
 pub(super) const CAPTION_SIZE: f32 = 12.0;
 
@@ -20,18 +21,19 @@ pub struct WideTiles {
 }
 
 impl WideTiles {
-    /// Fits three cards across the available width, each at least one point wide.
-    /// The picture height is in points before scaling.
+    /// Fits up to three cards across. A narrow list uses fewer columns so
+    /// there is room for whole words. The picture height is unscaled.
     pub fn new(ui: &Ui, scale: f32, picture_height: f32) -> Self {
         let width = ui.available_width();
+        let columns = ((width / (MIN_CELL * scale).max(1.0)).floor() as usize).clamp(1, 3);
         let font = FontId::proportional(CAPTION_SIZE * scale);
         let line = ui.ctx().fonts_mut(|fonts| fonts.row_height(&font));
         let picture_height = picture_height * scale;
         let height =
             (TOP + CAPTION_GAP + BOTTOM) * scale + picture_height + CAPTION_LINES as f32 * line;
         Self {
-            cell: vec2((width / 3.0).max(1.0), height),
-            columns: (width.floor() as usize).clamp(1, 3),
+            cell: vec2((width / columns as f32).max(1.0), height),
+            columns,
             picture_height,
             line,
             scale,

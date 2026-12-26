@@ -578,12 +578,25 @@ fn rename_menu_id(key: &str) -> egui::Id {
 /// window's own Escape handler must leave Escape to the menu then: it closes
 /// the menu and nothing else.
 pub fn menu_is_open(ctx: &egui::Context, key: &str) -> bool {
-    ctx.memory(|m| {
-        m.data
-            .get_temp::<Option<(String, Pos2)>>(rename_menu_id(key))
-    })
-    .flatten()
-    .is_some()
+    host_menu_is_open(ctx, key)
+        || ctx
+            .memory(|m| {
+                m.data
+                    .get_temp::<Option<(String, Pos2)>>(rename_menu_id(key))
+            })
+            .flatten()
+            .is_some()
+}
+
+/// Clears the pending confirmation when a host has already saved this rename.
+pub fn confirm_rename(ctx: &egui::Context, key: &str, old: &str, new: &str) {
+    let id = rename_edit_id(key).with("committed");
+    ctx.data_mut(|data| {
+        let pending = data.get_temp::<Option<(String, String, f64)>>(id).flatten();
+        if pending.is_some_and(|(a, b, _)| a == old && b == new) {
+            data.remove::<Option<(String, String, f64)>>(id);
+        }
+    });
 }
 
 /// Opens the in-place editor on the row for `name` in the list identified by
@@ -678,6 +691,9 @@ impl Place<'_> {
 /// Extra items a host adds to the right-click menu: gets the entry name and
 /// returns true to close the menu.
 pub type MenuExtra<'a> = &'a mut dyn FnMut(&mut egui::Ui, &str) -> bool;
+type MenuOffer<'a> = &'a mut dyn FnMut(&MenuRequest) -> bool;
+type MenuItems<'a> = &'a dyn Fn(&str) -> Vec<MenuItem>;
+type MenuChoice<'a> = &'a mut dyn FnMut(u32, &str);
 
 /// The row the keys asked the list to scroll to, for the frame it is drawn in.
 fn reveal_id() -> egui::Id {
@@ -708,13 +724,7 @@ fn move_pick(
     let mine = ui
         .memory(|m| m.data.get_temp::<String>(last_pressed_id()))
         .is_some_and(|k| k == key);
-    let menu_open = ui
-        .memory(|m| {
-            m.data
-                .get_temp::<Option<(String, Pos2)>>(rename_menu_id(key))
-        })
-        .flatten()
-        .is_some();
+    let menu_open = menu_is_open(ui.ctx(), key);
     if !mine || menu_open || nav.is_empty() || ui.ctx().egui_wants_keyboard_input() {
         return None;
     }
@@ -790,6 +800,8 @@ pub struct StyleList<'a> {
     can_duplicate: Option<&'a dyn Fn(&str) -> bool>,
     can_delete: Option<&'a dyn Fn(&str) -> bool>,
     extra_menu: Option<MenuExtra<'a>>,
+    host_menu: Option<MenuOffer<'a>>,
+    host_menu_items: Option<(MenuItems<'a>, MenuChoice<'a>)>,
     switch: bool,
     wide_samples: bool,
     current: Option<Option<&'a str>>,
@@ -807,6 +819,8 @@ impl<'a> StyleList<'a> {
             can_duplicate: None,
             can_delete: None,
             extra_menu: None,
+            host_menu: None,
+            host_menu_items: None,
             switch: true,
             wide_samples: false,
             current: None,
@@ -835,6 +849,26 @@ impl<'a> StyleList<'a> {
     /// Add host items to the right-click menu.
     pub fn extra_menu(mut self, extra: MenuExtra<'a>) -> Self {
         self.extra_menu = Some(extra);
+        self
+    }
+
+    /// Offers the context menu to a host. Return true promptly to take over,
+    /// then call [`reply_to_host_menu`] with the choice or dismissal. Returning
+    /// false shows the list's usual menu.
+    pub fn host_menu(mut self, offer: &'a mut dyn FnMut(&MenuRequest) -> bool) -> Self {
+        self.host_menu = Some(offer);
+        self
+    }
+
+    /// Supplies the host-drawn counterparts of [`Self::extra_menu`] items.
+    /// Give each extra command its own ID. The reply calls `choose` on a later
+    /// list frame with that ID and the original row name.
+    pub fn host_menu_items(
+        mut self,
+        items: &'a dyn Fn(&str) -> Vec<MenuItem>,
+        choose: &'a mut dyn FnMut(u32, &str),
+    ) -> Self {
+        self.host_menu_items = Some((items, choose));
         self
     }
 
@@ -933,6 +967,8 @@ impl<'a> StyleList<'a> {
             can_duplicate,
             can_delete,
             extra_menu: mut extra,
+            host_menu: mut offer,
+            host_menu_items: mut host_items,
             switch,
             wide_samples,
             current,
@@ -1205,6 +1241,7 @@ impl<'a> StyleList<'a> {
                 .memory(|m| m.data.get_temp::<String>(last_pressed_id))
                 .is_some_and(|k| k == key);
         if !editor_open && start.is_none() && focused_list && !ui.ctx().egui_wants_keyboard_input()
+            && !host_menu_is_open(ui.ctx(), key)
         {
             if let Some(name) = selected.and_then(|i| names.get(i).copied().flatten()) {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2)) {
@@ -1218,6 +1255,31 @@ impl<'a> StyleList<'a> {
         let mut menu: Option<(String, Pos2)> = ui
             .memory(|m| m.data.get_temp::<Option<(String, Pos2)>>(menu_id))
             .flatten();
+        let menu_items = |name: &str, extras: Option<MenuItems<'_>>| {
+            use MenuAction::*;
+            let mut items = vec![MenuItem::action(Rename, "Rename", true)];
+            if let Some(allowed) = can_duplicate {
+                items.push(MenuItem::action(Duplicate, "Duplicate", allowed(name)));
+            }
+            if let Some(allowed) = can_delete {
+                items.push(MenuItem::action(Delete, "Delete", allowed(name)));
+            }
+            if marks.is_some() {
+                items.push(MenuItem::action(
+                    SetCurrent,
+                    "Set Current",
+                    current_name != Some(name),
+                ));
+            }
+            if let Some(extras) = extras {
+                items.extend(extras(name));
+            }
+            items
+        };
+        // Read the old request before offering a new one, including hosts
+        // that queue their reply during the offer callback.
+        let reply = host_menu::take_reply(ui.ctx(), key);
+        let mut context: Option<ListEvent> = None;
         if let Some(name) = raw
             .secondary_clicked
             .and_then(|i| names.get(i).copied().flatten())
@@ -1225,9 +1287,30 @@ impl<'a> StyleList<'a> {
             let at = ui
                 .input(|i| i.pointer.interact_pos())
                 .unwrap_or(area.center());
-            menu = Some((name.to_owned(), at));
+            let taken = offer.as_mut().is_some_and(|offer| {
+                let items = menu_items(name, host_items.as_ref().map(|(items, _)| *items));
+                host_menu::offer(ui.ctx(), key, name.to_owned(), at, items, *offer)
+            });
+            menu = (!taken).then(|| (name.to_owned(), at));
+        } else if let Some((name, action)) = reply {
+            let items = host_items.as_ref().map(|(items, _)| *items);
+            if listed(&name) && MenuItem::allows(&menu_items(&name, items), action) {
+                match action {
+                    MenuAction::Rename => start = Some(name),
+                    MenuAction::Duplicate => context = Some(ListEvent::Duplicate(name)),
+                    MenuAction::Delete => context = Some(ListEvent::Delete(name)),
+                    MenuAction::SetCurrent => context = Some(ListEvent::SetCurrent(name)),
+                    MenuAction::Extra(id) => {
+                        if let Some((_, choose)) = &mut host_items {
+                            choose(id, &name);
+                        }
+                    }
+                }
+            }
         }
-        let mut context: Option<ListEvent> = None;
+        if host_menu_is_open(ui.ctx(), key) {
+            claim_escape(ui.ctx());
+        }
         if let Some((name, at)) = menu.clone() {
             // An open menu owns Escape for a global handler asking before the
             // panels paint, exactly like an open rename editor.
@@ -1925,6 +2008,12 @@ pub fn close_button(ui: &mut egui::Ui) -> egui::Response {
 pub const COPY_BUTTON_LABEL: &str = "Copy";
 
 pub(crate) mod in_window;
+
+mod host_menu;
+pub use host_menu::{
+    cancel_host_menu, host_menu_is_open, reply_to_host_menu, MenuAction, MenuItem, MenuRequest,
+    MenuRequestId,
+};
 
 /// Shared drawing and layout for wide picture cards in an inline list.
 pub mod wide_tiles;
