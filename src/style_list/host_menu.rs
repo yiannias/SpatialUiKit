@@ -126,8 +126,12 @@ fn dismiss_on_press(ctx: &Context, slot: Id) {
     let viewport = ctx.viewport_id();
     let frame = ctx.cumulative_frame_nr();
     ctx.data_mut(|data| {
+        // A request that already has its reply is closing on its own; a
+        // later press must not discard the reply before the list takes it.
         let dismiss = data.get_temp::<Pending>(slot).is_some_and(|pending| {
-            pending.request.viewport() == viewport && pending.offered_frame != frame
+            pending.request.viewport() == viewport
+                && pending.offered_frame != frame
+                && pending.reply.is_none()
         });
         if dismiss {
             data.remove::<Pending>(slot);
@@ -193,7 +197,6 @@ pub(super) fn take_reply(ctx: &Context, key: &str) -> Option<(String, MenuAction
 /// Queues one reply for the next list frame. Use `None` for dismissal.
 /// Returns false for a stale token, a duplicate reply, or an unavailable item.
 pub fn reply_to_host_menu(ctx: &Context, id: MenuRequestId, choice: Option<MenuAction>) -> bool {
-    dismiss_on_press(ctx, id.slot);
     let accepted = ctx.data_mut(|data| {
         let Some(mut pending) = data.get_temp::<Pending>(id.slot) else {
             return false;
@@ -333,6 +336,97 @@ mod tests {
                 assert_eq!(take_reply(&ctx, key), None);
             },
         );
+    }
+
+    #[test]
+    fn a_reply_after_a_press_and_release_in_one_frame_is_kept() {
+        let ctx = Context::default();
+        let key = "one-frame-click-menu";
+        let click = |pressed| Event::PointerButton {
+            pos: Pos2::new(20.0, 30.0),
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut issued = None;
+        ctx.run_ui(
+            RawInput {
+                events: vec![click(true), click(false)],
+                ..Default::default()
+            },
+            |_| {
+                assert!(offer(
+                    &ctx,
+                    key,
+                    "Brick".into(),
+                    Pos2::new(20.0, 30.0),
+                    vec![MenuItem::action(MenuAction::Rename, "Rename", true)],
+                    &mut |request| {
+                        issued = Some(request.id());
+                        true
+                    },
+                ));
+            },
+        )
+        .drop_without_applying_deltas();
+        // The host replies between frames, after the opening click.
+        assert!(reply_to_host_menu(
+            &ctx,
+            issued.unwrap(),
+            Some(MenuAction::Rename)
+        ));
+        ctx.run_ui(RawInput::default(), |_| {
+            assert_eq!(
+                take_reply(&ctx, key),
+                Some(("Brick".into(), MenuAction::Rename))
+            );
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn an_accepted_reply_survives_a_press_in_the_next_frame() {
+        let ctx = Context::default();
+        let key = "replied-then-pressed-menu";
+        let mut issued = None;
+        ctx.run_ui(RawInput::default(), |_| {
+            assert!(offer(
+                &ctx,
+                key,
+                "Brick".into(),
+                Pos2::ZERO,
+                vec![MenuItem::action(MenuAction::Rename, "Rename", true)],
+                &mut |request| {
+                    issued = Some(request.id());
+                    true
+                },
+            ));
+        })
+        .drop_without_applying_deltas();
+        assert!(reply_to_host_menu(
+            &ctx,
+            issued.unwrap(),
+            Some(MenuAction::Rename)
+        ));
+        let press = Event::PointerButton {
+            pos: Pos2::new(20.0, 30.0),
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        ctx.run_ui(
+            RawInput {
+                events: vec![press],
+                ..Default::default()
+            },
+            |_| {
+                assert_eq!(
+                    take_reply(&ctx, key),
+                    Some(("Brick".into(), MenuAction::Rename))
+                );
+            },
+        )
+        .drop_without_applying_deltas();
     }
 
     #[test]
