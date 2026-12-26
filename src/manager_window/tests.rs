@@ -12,6 +12,7 @@ struct Window {
     footer: Footer<'static>,
     hints: FooterHints<'static>,
     list_width: f32,
+    even_margins: bool,
     lines: usize,
     /// How much wider than its room each side row is.
     too_wide: f32,
@@ -31,6 +32,7 @@ impl Window {
             footer: Footer::default(),
             hints: FooterHints::default(),
             list_width: LIST_WIDTH,
+            even_margins: false,
             lines: 3,
             too_wide: 0.0,
             side_rows: Vec::new(),
@@ -54,7 +56,7 @@ impl Window {
         let ctx = self.ctx.clone();
         let mut output = ManagerOutput::default();
         self.side_rows.clear();
-        let out = crate::layout_output(ctx.run_ui(
+        let out = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
                 time: Some(self.time),
@@ -64,7 +66,8 @@ impl Window {
             |ui| {
                 let window = ManagerWindow::new(Id::unique("test"), self.saved_zoom)
                     .footer_hints(self.hints)
-                    .list_width(self.list_width);
+                    .list_width(self.list_width)
+                    .even_margins(self.even_margins);
                 output = window.footer(self.footer).show(ui, |ui, body| {
                     let column = ListColumn {
                         heading: "Dimension Styles",
@@ -102,8 +105,10 @@ impl Window {
                     self.state.clone()
                 });
             },
-        ));
-        (output, out.shapes.into_iter().map(|s| s.shape).collect())
+        );
+        let shapes = out.shapes.iter().map(|s| s.shape.clone()).collect();
+        out.drop_without_applying_deltas();
+        (output, shapes)
     }
 
     fn click(&mut self, at: Pos2) -> ManagerOutput {
@@ -767,6 +772,121 @@ fn the_drawn_frames_and_footer_buttons_match_the_layout() {
 }
 
 #[test]
+fn with_even_margins_off_the_frames_and_footer_keep_the_original_positions() {
+    for zoom in [1.0_f32, 1.25] {
+        let mut w = Window::new();
+        w.saved_zoom = zoom;
+        w.frame(Vec::new());
+        let (_, shapes) = w.frame(Vec::new());
+        let l = layout(Rect::from_min_size(Pos2::ZERO, SIZE), zoom);
+        let frames = outlines(&shapes, 1.0);
+        assert!(
+            frames
+                .iter()
+                .any(|r| near(r.left(), l.list.left()) && near(r.right(), l.list.right())),
+            "{zoom}: {frames:?}"
+        );
+        assert!(
+            frames
+                .iter()
+                .any(|r| near(r.left(), l.side.left()) && near(r.right(), l.side.right())),
+            "{zoom}: {frames:?}"
+        );
+        assert!(near(l.footer.height(), FOOTER_HEIGHT * zoom), "{zoom}");
+        let label = text(&shapes, &zoom_text(zoom)).expect("zoom text");
+        assert!(near(label.left(), MARGIN * zoom), "{zoom}: {label:?}");
+        let buttons = outlines(&shapes, 2.0 * zoom);
+        assert_eq!(buttons.len(), 2, "{zoom}: {buttons:?}");
+        for b in &buttons {
+            assert!(
+                near(b.bottom(), SIZE.y - FOOTER_BUTTON_BOTTOM * zoom),
+                "{zoom}: {b:?}"
+            );
+        }
+        assert!(
+            near(buttons[0].right(), SIZE.x - MARGIN * zoom),
+            "{zoom}: {buttons:?}"
+        );
+    }
+}
+
+#[test]
+fn even_margins_sets_every_edge_gap_to_14_at_any_scale() {
+    for scale in [1.0_f32, 1.25] {
+        let mut w = Window::new();
+        w.saved_zoom = scale;
+        w.even_margins = true;
+        w.frame(Vec::new());
+        let (_, shapes) = w.frame(Vec::new());
+        let edge = GAP * scale;
+        let window = Rect::from_min_size(Pos2::ZERO, SIZE);
+        let l =
+            layout_with_list_width_and_margin(window, scale, LIST_WIDTH, GAP, EVEN_FOOTER_HEIGHT);
+        let footer_top = SIZE.y - EVEN_FOOTER_HEIGHT * scale;
+        assert!(near(l.footer.top(), footer_top), "{scale}: {:?}", l.footer);
+        assert!(
+            near(l.footer.height(), EVEN_FOOTER_HEIGHT * scale),
+            "{scale}"
+        );
+        assert!(near(l.list.left(), edge), "{scale}: {:?}", l.list);
+        assert!(near(l.side.right(), SIZE.x - edge), "{scale}: {:?}", l.side);
+        assert!(
+            near(l.side.bottom(), footer_top - edge),
+            "{scale}: {:?}",
+            l.side
+        );
+        let default = layout(window, scale);
+        assert!(l.side.width() > default.side.width(), "{scale}");
+        assert!(
+            near(
+                l.side.width() - default.side.width(),
+                2.0 * (MARGIN - GAP) * scale
+            ),
+            "{scale}: {} vs {}",
+            l.side.width(),
+            default.side.width()
+        );
+        let frames = outlines(&shapes, 1.0);
+        assert!(
+            frames
+                .iter()
+                .any(|r| near(r.left(), edge) && near(r.right(), l.list.right())),
+            "{scale}: list frame {frames:?}"
+        );
+        let side = frames
+            .iter()
+            .find(|r| near(r.right(), SIZE.x - edge))
+            .expect("side frame");
+        assert!(near(side.left(), l.side.left()), "{scale}: {side:?}");
+        assert!(
+            near(side.bottom(), footer_top - edge),
+            "{scale}: frames end 14 above the footer's line: {side:?}"
+        );
+        let label = text(&shapes, &zoom_text(scale)).expect("zoom text");
+        assert!(near(label.left(), edge), "{scale}: footer text {label:?}");
+        let buttons = outlines(&shapes, 2.0 * scale);
+        assert_eq!(buttons.len(), 2, "{scale}: {buttons:?}");
+        let last = buttons[0];
+        assert!(
+            near(last.right(), SIZE.x - edge),
+            "{scale}: last button right {buttons:?}"
+        );
+        assert!(
+            near(last.bottom(), SIZE.y - edge),
+            "{scale}: last button above the bottom {buttons:?}"
+        );
+        assert!(
+            near(last.top(), footer_top + edge),
+            "{scale}: last button below the footer's line {buttons:?}"
+        );
+        assert!(
+            near(last.bottom() - last.top(), FOOTER_BUTTON.y * scale),
+            "{scale}: {last:?}"
+        );
+    }
+}
+
+#[test]
 fn the_windows_own_list_width_is_the_one_it_draws() {
     let mut w = Window::new();
     w.list_width = 260.0;
@@ -823,6 +943,452 @@ fn contents_that_are_too_wide_never_push_the_bar_out_of_the_frame() {
     for bar in bars {
         assert!(near(side.right() - bar.right(), SCROLL_TO_FRAME), "{bar:?}");
     }
+}
+
+/// What an `EvenSide`'s contents draw.
+#[derive(Clone, Copy)]
+enum EvenSideContents {
+    /// One row filling the width, `height` points tall at 100% (times the zoom).
+    Row,
+    /// A fixed block `block` points tall at 100%, then a filler that takes what
+    /// is left of the room.
+    FillAndBlock(f32),
+    /// One row whose height is `available_width * slope`, taller when wider.
+    WidthDependent(f32),
+    /// One row that takes all of `ui.available_height()`.
+    AvailableHeight,
+}
+
+/// One side in a fixed context, drawn through the window's `even_margins`
+/// switch, with one content rect `height` points tall at 100% (times the
+/// scale). Keeps the rect the contents took, to read its margins.
+struct EvenSide {
+    ctx: egui::Context,
+    time: f64,
+    zoom: f32,
+    even: bool,
+    size: Vec2,
+    contents: EvenSideContents,
+    height: f32,
+    row: Rect,
+}
+
+impl EvenSide {
+    fn new(zoom: f32, even: bool) -> Self {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        Self {
+            ctx,
+            time: 0.0,
+            zoom,
+            even,
+            size: SIZE,
+            contents: EvenSideContents::Row,
+            height: 30.0,
+            row: Rect::NOTHING,
+        }
+    }
+
+    fn frame(&mut self) {
+        self.time += 0.05;
+        let (even, zoom, height, size, contents) =
+            (self.even, self.zoom, self.height, self.size, self.contents);
+        let mut row = Rect::NOTHING;
+        let out = self.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(self.time),
+                ..Default::default()
+            },
+            |ui| {
+                ManagerWindow::new(Id::unique("side_even_test"), zoom)
+                    .footer(Footer::default())
+                    .even_margins(even)
+                    .show(ui, |ui, b| {
+                        let add = |ui: &mut Ui| match contents {
+                            EvenSideContents::Row => {
+                                let size = Vec2::new(ui.available_width(), height * zoom);
+                                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                                row = rect;
+                            }
+                            EvenSideContents::FillAndBlock(block) => {
+                                // No gap between the block and the filler, so
+                                // together they fill the room exactly.
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let width = ui.available_width();
+                                let fixed = Vec2::new(width, block * zoom);
+                                let (block_rect, _) = ui.allocate_exact_size(fixed, Sense::hover());
+                                let rest = ui.available_height().max(0.0);
+                                let mut bottom = block_rect.bottom();
+                                if rest > 0.0 {
+                                    let filler = Vec2::new(width, rest);
+                                    let (filler_rect, _) =
+                                        ui.allocate_exact_size(filler, Sense::hover());
+                                    bottom = filler_rect.bottom();
+                                }
+                                row = Rect::from_min_max(
+                                    block_rect.min,
+                                    Pos2::new(block_rect.right(), bottom),
+                                );
+                            }
+                            EvenSideContents::WidthDependent(slope) => {
+                                let width = ui.available_width();
+                                let size = Vec2::new(width, width * slope);
+                                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                                row = rect;
+                            }
+                            EvenSideContents::AvailableHeight => {
+                                let size = Vec2::new(ui.available_width(), ui.available_height());
+                                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                                row = rect;
+                            }
+                        };
+                        b.side(ui, add);
+                        BodyState::default()
+                    });
+            },
+        );
+        out.drop_without_applying_deltas();
+        self.row = row;
+    }
+
+    fn settle(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.frame();
+        }
+    }
+}
+
+fn side_of(zoom: f32) -> Rect {
+    layout(Rect::from_min_size(Pos2::ZERO, SIZE), zoom).side
+}
+
+fn even_side_of(zoom: f32) -> Rect {
+    even_side_of_size(SIZE, zoom)
+}
+
+fn even_side_of_size(size: Vec2, zoom: f32) -> Rect {
+    layout_with_list_width_and_margin(
+        Rect::from_min_size(Pos2::ZERO, size),
+        zoom,
+        LIST_WIDTH,
+        GAP,
+        EVEN_FOOTER_HEIGHT,
+    )
+    .side
+}
+
+#[test]
+fn even_margins_gives_short_side_contents_equal_14_point_margins_at_any_scale() {
+    for zoom in [1.0_f32, 1.25] {
+        let mut rig = EvenSide::new(zoom, true);
+        rig.height = 100.0;
+        rig.settle(4);
+        let frame = even_side_of(zoom);
+        let row = rig.row;
+        assert!(
+            near(row.left() - frame.left(), SIDE_INSET * zoom),
+            "{zoom}: left {row:?} in {frame:?}"
+        );
+        assert!(
+            near(frame.right() - row.right(), SIDE_INSET * zoom),
+            "{zoom}: right {row:?} in {frame:?}"
+        );
+        assert!(
+            near(row.top() - frame.top(), SIDE_INSET * zoom),
+            "{zoom}: top {row:?} in {frame:?}"
+        );
+    }
+}
+
+#[test]
+fn even_margins_gives_tall_side_contents_the_bar_room_as_before() {
+    let zoom = 1.0;
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    let mut even = EvenSide::new(zoom, true);
+    even.height = 2000.0;
+    even.settle(5);
+    let frame = even_side_of(zoom);
+    assert!(
+        near(even.row.left() - frame.left(), SIDE_INSET * zoom),
+        "left: {:?} in {frame:?}",
+        even.row
+    );
+    assert!(
+        near(frame.right() - even.row.right(), bar_room),
+        "the bar's room at the right: {:?} in {frame:?}",
+        even.row
+    );
+    // With the switch off, the side keeps the same insets in its own frame.
+    let mut plain = EvenSide::new(zoom, false);
+    plain.height = 2000.0;
+    plain.settle(5);
+    let plain_frame = side_of(zoom);
+    assert!(
+        near(plain.row.left() - plain_frame.left(), SIDE_INSET * zoom),
+        "off left: {:?} in {plain_frame:?}",
+        plain.row
+    );
+    assert!(
+        near(plain_frame.right() - plain.row.right(), bar_room),
+        "off right: {:?} in {plain_frame:?}",
+        plain.row
+    );
+}
+
+#[test]
+fn even_margins_side_goes_back_to_equal_margins_when_tall_contents_become_short() {
+    let zoom = 1.0;
+    let frame = even_side_of(zoom);
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    let mut rig = EvenSide::new(zoom, true);
+    rig.height = 2000.0;
+    rig.settle(5);
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "tall first: {:?}",
+        rig.row
+    );
+    rig.height = 100.0;
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+    assert!(
+        near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+}
+
+#[test]
+fn even_margins_side_takes_the_bar_away_when_contents_fit_the_room() {
+    let zoom = 1.0;
+    let frame = even_side_of(zoom);
+    let room = frame.height() - 2.0 * SIDE_INSET * zoom;
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    // 8 points shorter than the room: it fits, with no 16 points of slack.
+    let between = (room - 8.0 * zoom) / zoom;
+    let mut rig = EvenSide::new(zoom, true);
+    rig.height = 2000.0;
+    rig.settle(5);
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "tall first: {:?}",
+        rig.row
+    );
+    rig.height = between;
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+    assert!(
+        near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+    // Starting with no bar, the same height never brings one in.
+    let mut short = EvenSide::new(zoom, true);
+    short.height = 100.0;
+    short.settle(3);
+    short.height = between;
+    for _ in 0..8 {
+        short.frame();
+        assert!(
+            near(short.row.left() - frame.left(), SIDE_INSET * zoom)
+                && near(frame.right() - short.row.right(), SIDE_INSET * zoom),
+            "no bar stays for a height that fits: {:?}",
+            short.row
+        );
+    }
+    // Taller than the room: the bar comes in and keeps its room.
+    rig.height = (room + 8.0 * zoom) / zoom;
+    rig.settle(4);
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "too tall: {:?}",
+        rig.row
+    );
+}
+
+#[test]
+fn even_margins_side_returns_to_equal_margins_when_a_small_window_is_enlarged() {
+    let zoom = 1.0;
+    let frame = even_side_of(zoom);
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    let mut rig = EvenSide::new(zoom, true);
+    rig.contents = EvenSideContents::FillAndBlock(200.0);
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+        "large left: {:?} in {frame:?}",
+        rig.row
+    );
+    assert!(
+        near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+        "large right: {:?} in {frame:?}",
+        rig.row
+    );
+    // Shrink the screen: the fixed block no longer fits, so the bar comes in.
+    let small = Vec2::new(640.0, 300.0);
+    rig.size = small;
+    rig.settle(4);
+    let small_frame = even_side_of_size(small, zoom);
+    assert!(
+        near(rig.row.left() - small_frame.left(), SIDE_INSET * zoom),
+        "small left: {:?} in {small_frame:?}",
+        rig.row
+    );
+    assert!(
+        near(small_frame.right() - rig.row.right(), bar_room),
+        "small right: {:?} in {small_frame:?}",
+        rig.row
+    );
+    // Enlarge it again: the contents fit exactly, and the bar goes away.
+    rig.size = SIZE;
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+        "enlarged left: {:?} in {frame:?}",
+        rig.row
+    );
+    assert!(
+        near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+        "enlarged right: {:?} in {frame:?}",
+        rig.row
+    );
+}
+
+#[test]
+fn even_margins_side_width_dependent_contents_flip_at_most_twice_and_stay() {
+    let zoom = 1.0;
+    let frame = even_side_of(zoom);
+    let room_height = frame.height() - 2.0 * SIDE_INSET * zoom;
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    let no_bar_width = frame.width() - 2.0 * SIDE_INSET * zoom;
+    let bar_width = frame.width() - SIDE_INSET * zoom - bar_room;
+    // Halfway between: it fits in the bar's narrower room and overflows in the
+    // wider room with no bar.
+    let slope = room_height / ((bar_width + no_bar_width) * 0.5);
+    assert!(bar_width * slope <= room_height, "premise");
+    assert!(no_bar_width * slope > room_height, "premise");
+    let mut rig = EvenSide::new(zoom, true);
+    // Prime the bar with contents too tall to fit.
+    rig.height = 2000.0;
+    rig.settle(3);
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "the bar is up first: {:?}",
+        rig.row
+    );
+    rig.contents = EvenSideContents::WidthDependent(slope);
+    let mut shown = true;
+    let mut flips = 0;
+    let mut states = Vec::new();
+    for _ in 0..10 {
+        rig.frame();
+        let now = near(frame.right() - rig.row.right(), bar_room);
+        if now != shown {
+            flips += 1;
+            shown = now;
+        }
+        states.push(now);
+    }
+    assert!(flips <= 2, "the bar flips {flips} times: {states:?}");
+    assert_eq!(flips, 2, "it tries once and locks: {states:?}");
+    assert!(
+        states[5..].windows(2).all(|pair| pair[0] == pair[1]),
+        "the bar stays after locking: {states:?}"
+    );
+    assert!(
+        states.last().copied().unwrap_or(false),
+        "the bar ends up shown"
+    );
+}
+
+#[test]
+fn even_margins_side_fits_available_height_contents_in_a_fractional_room() {
+    let zoom = 1.0;
+    let size = Vec2::new(1280.0, 747.8333);
+    let frame = even_side_of_size(size, zoom);
+    let room = frame.height() - 2.0 * SIDE_INSET * zoom;
+    assert!(
+        (room - room.round()).abs() > 0.1,
+        "premise: fractional room height {room}"
+    );
+    let mut rig = EvenSide::new(zoom, true);
+    rig.size = size;
+    rig.contents = EvenSideContents::AvailableHeight;
+    for i in 0..6 {
+        rig.frame();
+        assert!(
+            near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+            "frame {i}: no bar, right inset: {:?} in {frame:?}",
+            rig.row
+        );
+    }
+}
+
+#[test]
+fn even_margins_side_fits_contents_that_measure_point_two_over_the_room() {
+    let zoom = 1.0;
+    let frame = even_side_of(zoom);
+    let room = frame.height() - 2.0 * SIDE_INSET * zoom;
+    let height = (room + 0.2 * zoom) / zoom;
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    // A fresh window keeps the bar away for contents 0.2 over the room.
+    let mut fresh = EvenSide::new(zoom, true);
+    fresh.height = height;
+    for i in 0..6 {
+        fresh.frame();
+        assert!(
+            near(fresh.row.left() - frame.left(), SIDE_INSET * zoom)
+                && near(frame.right() - fresh.row.right(), SIDE_INSET * zoom),
+            "fresh frame {i}: no bar: {:?} in {frame:?}",
+            fresh.row
+        );
+    }
+    // With the bar up, 0.2 over the room still takes it away.
+    let mut rig = EvenSide::new(zoom, true);
+    rig.height = 2000.0;
+    rig.settle(4);
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "bar first: {:?}",
+        rig.row
+    );
+    rig.height = height;
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom)
+            && near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+        "the bar goes away: {:?} in {frame:?}",
+        rig.row
+    );
+}
+
+#[test]
+fn with_even_margins_off_side_still_keeps_the_bars_room_for_short_contents() {
+    let zoom = 1.0;
+    let frame = side_of(zoom);
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    let mut rig = EvenSide::new(zoom, false);
+    rig.height = 100.0;
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "{:?}",
+        rig.row
+    );
 }
 
 #[test]
@@ -1340,9 +1906,11 @@ fn the_side_with_search_puts_the_field_first_and_the_contents_under_it() {
     });
     let side = layout(Rect::from_min_size(Pos2::ZERO, SIZE), 1.0).side;
     assert!(near(top, side.top() + 8.0 + 22.0 + 8.0), "{top}");
-    assert!(outlines(&shapes, 1.0)
-        .iter()
-        .any(|r| near(r.top(), side.top())));
+    assert!(
+        outlines(&shapes, 1.0)
+            .iter()
+            .any(|r| near(r.top(), side.top()))
+    );
 }
 
 #[test]

@@ -26,7 +26,7 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 
-use crate::sketch::{colors, StyleListMode};
+use crate::sketch::{StyleListMode, colors};
 use crate::style_list::in_window::Space;
 use crate::style_list::{ListEvent, ListOutput, ListRow, StyleList};
 use crate::tooltips::ResponseTooltipExt as _;
@@ -59,10 +59,13 @@ pub const SUBHEADING_SIZE: f32 = 12.0;
 pub const SUBHEADING_SHIFT: f32 = 8.0;
 /// The footer, from its line to the window's bottom.
 pub const FOOTER_HEIGHT: f32 = 56.0;
+/// The footer's height and the space under its buttons when even margins are on.
+const EVEN_FOOTER_HEIGHT: f32 = 62.0;
 /// A footer button, the gap between two, and the space under them.
 pub const FOOTER_BUTTON: Vec2 = Vec2::new(120.0, 34.0);
 pub const FOOTER_BUTTON_GAP: f32 = 8.0;
 pub const FOOTER_BUTTON_BOTTOM: f32 = 12.0;
+const EVEN_FOOTER_BUTTON_BOTTOM: f32 = 14.0;
 /// The scroll bar: its width, its space to the frame, and to the contents.
 pub const SCROLL_BAR: f32 = 7.5;
 pub const SCROLL_TO_FRAME: f32 = 6.5;
@@ -118,11 +121,24 @@ pub fn layout(window: Rect, scale: f32) -> ManagerLayout {
 /// still takes its 30% share of the window and never goes under its least
 /// width; only the cap moves.
 pub fn layout_with_list_width(window: Rect, scale: f32, list_width: f32) -> ManagerLayout {
-    let footer_top = (window.bottom() - FOOTER_HEIGHT * scale).max(window.top());
+    layout_with_list_width_and_margin(window, scale, list_width, MARGIN, FOOTER_HEIGHT)
+}
+
+/// [`layout_with_list_width`] with the window's left and right edge margin set
+/// to `edge_margin` points at 100% (times `scale`) instead of [`MARGIN`], and a
+/// footer `footer_height` points tall at 100%. The top measure does not change.
+fn layout_with_list_width_and_margin(
+    window: Rect,
+    scale: f32,
+    list_width: f32,
+    edge_margin: f32,
+    footer_height: f32,
+) -> ManagerLayout {
+    let footer_top = (window.bottom() - footer_height * scale).max(window.top());
     let footer = Rect::from_min_max(Pos2::new(window.left(), footer_top), window.max);
     let (left, right) = (
-        window.left() + MARGIN * scale,
-        window.right() - MARGIN * scale,
+        window.left() + edge_margin * scale,
+        window.right() - edge_margin * scale,
     );
     let top = window.top() + FRAME_TOP * scale;
     let bottom = (footer_top - GAP * scale).max(top);
@@ -238,6 +254,8 @@ pub struct ManagerWindow<'a> {
     footer: Footer<'a>,
     hints: FooterHints<'a>,
     list_width: f32,
+    edge_margin: f32,
+    even_margins: bool,
     extra: Option<&'a mut dyn FnMut(&mut Ui)>,
 }
 
@@ -250,6 +268,8 @@ impl<'a> ManagerWindow<'a> {
             footer: Footer::default(),
             hints: FooterHints::default(),
             list_width: LIST_WIDTH,
+            edge_margin: MARGIN,
+            even_margins: false,
             extra: None,
         }
     }
@@ -278,6 +298,30 @@ impl<'a> ManagerWindow<'a> {
         self
     }
 
+    /// Turns on equal edge gaps, off by default. Every edge gap matches the
+    /// [`GAP`] between a frame and the footer's line (14 at 100%, scaled): the
+    /// left and right margin is [`GAP`], the footer's words and buttons sit
+    /// [`GAP`] in from the window's sides, the side keeps [`GAP`] at its right
+    /// while nothing scrolls, and the footer is 62 tall with its buttons 14
+    /// above the window's bottom, so 14 sits above and below them. Off, every
+    /// measure is the original one. Of the side methods, only
+    /// [`ManagerBody::side`] follows the switch: [`ManagerBody::side_list`],
+    /// [`ManagerBody::side_with_search`], and [`ManagerBody::side_with_row`]
+    /// keep their own layout.
+    pub fn even_margins(mut self, on: bool) -> Self {
+        self.even_margins = on;
+        self.edge_margin(if on { GAP } else { MARGIN })
+    }
+
+    /// Sets the window's left and right edge margin in points at 100%,
+    /// [`MARGIN`] by default, scaled like [`MARGIN`]. It replaces [`MARGIN`]
+    /// for the list and side frames and the footer's text and buttons; the top
+    /// and bottom measures do not change.
+    fn edge_margin(mut self, points: f32) -> Self {
+        self.edge_margin = points;
+        self
+    }
+
     /// Draws small controls in the footer, after the zoom text.
     pub fn footer_extra(mut self, extra: &'a mut dyn FnMut(&mut Ui)) -> Self {
         self.extra = Some(extra);
@@ -296,6 +340,8 @@ impl<'a> ManagerWindow<'a> {
             footer,
             hints,
             list_width,
+            edge_margin,
+            even_margins,
             extra,
         } = self;
         let window = ui.available_rect_before_wrap();
@@ -311,13 +357,30 @@ impl<'a> ManagerWindow<'a> {
             let scale = crate::theme::current_text_scale(ui);
             ui.painter()
                 .rect_filled(window, 0.0, ui.visuals().panel_fill);
-            let parts = layout_with_list_width(window, scale, list_width);
+            let footer_height = if even_margins {
+                EVEN_FOOTER_HEIGHT
+            } else {
+                FOOTER_HEIGHT
+            };
+            let button_bottom = if even_margins {
+                EVEN_FOOTER_BUTTON_BOTTOM
+            } else {
+                FOOTER_BUTTON_BOTTOM
+            };
+            let parts = layout_with_list_width_and_margin(
+                window,
+                scale,
+                list_width,
+                edge_margin,
+                footer_height,
+            );
             let mut contents = ManagerBody {
                 id,
                 zoom,
                 scale,
                 parts,
                 side_top: parts.side.top(),
+                even_margins,
             };
             let above = Rect::from_min_max(window.min, parts.footer.right_top());
             let state = ui
@@ -327,7 +390,18 @@ impl<'a> ManagerWindow<'a> {
                 .inner;
             let viewport = viewport_id(ui.ctx());
             ui.data_mut(|d| d.insert_temp(viewport, (id, state.unsaved)));
-            let pressed = draw_footer(ui, parts.footer, zoom, scale, &footer, hints, &state, extra);
+            let pressed = draw_footer(
+                ui,
+                parts.footer,
+                zoom,
+                scale,
+                edge_margin,
+                button_bottom,
+                &footer,
+                hints,
+                &state,
+                extra,
+            );
             out.primary = pressed.primary;
             out.leading = pressed.leading;
             if pressed.close {
@@ -523,6 +597,8 @@ fn draw_footer(
     rect: Rect,
     zoom: f32,
     scale: f32,
+    edge_margin: f32,
+    button_bottom: f32,
     footer: &Footer<'_>,
     hints: FooterHints<'_>,
     state: &BodyState,
@@ -533,8 +609,8 @@ fn draw_footer(
 
     let mut pressed = Pressed::default();
     let size = FOOTER_BUTTON * scale;
-    let bottom = rect.bottom() - FOOTER_BUTTON_BOTTOM * scale;
-    let mut right = rect.right() - MARGIN * scale;
+    let bottom = rect.bottom() - button_bottom * scale;
+    let mut right = rect.right() - edge_margin * scale;
     let mut next = || {
         let slot = Rect::from_min_max(Pos2::new(right, bottom) - size, Pos2::new(right, bottom));
         right = slot.left() - FOOTER_BUTTON_GAP * scale;
@@ -570,7 +646,7 @@ fn draw_footer(
     // The zoom text, the small controls and the message share what is left.
     let middle = bottom - size.y / 2.0;
     let room = Rect::from_min_max(
-        Pos2::new(rect.left() + MARGIN * scale, middle - size.y / 2.0),
+        Pos2::new(rect.left() + edge_margin * scale, middle - size.y / 2.0),
         Pos2::new(right - GAP * scale, middle + size.y / 2.0),
     );
     if room.is_positive() {
@@ -667,6 +743,31 @@ pub struct ManagerBody {
     scale: f32,
     parts: ManagerLayout,
     side_top: f32,
+    even_margins: bool,
+}
+
+/// The even-margin side's scroll bar memory, kept in egui's temporary data.
+#[derive(Clone, Copy, Debug, Default)]
+struct EvenSideBar {
+    /// Whether the bar was drawn on the last frame.
+    shown: bool,
+    /// The contents' height measured in bar mode when the bar was last taken
+    /// away, waiting to see whether the wider room still holds them.
+    taken_height: Option<f32>,
+    /// The room size and bar-mode contents height at which taking the bar
+    /// away failed, so that pair is not tried again.
+    lock: Option<(Vec2, f32)>,
+}
+
+impl EvenSideBar {
+    /// Whether `lock` matches `room_size` and `height` (within 0.5).
+    fn locked(&self, room_size: Vec2, height: f32) -> bool {
+        self.lock.is_some_and(|(locked_room, locked_height)| {
+            (locked_room.x - room_size.x).abs() <= 0.5
+                && (locked_room.y - room_size.y).abs() <= 0.5
+                && (locked_height - height).abs() <= 0.5
+        })
+    }
 }
 
 impl ManagerBody {
@@ -1043,8 +1144,14 @@ impl ManagerBody {
 
     /// The framed side, filling what the previews left. Its contents scroll up
     /// and down, with the bar inside the frame, and must fit its width; put a
-    /// part that cannot in [`sideways`].
+    /// part that cannot in [`sideways`]. With [`ManagerWindow::even_margins`]
+    /// on, this behaves as the even-margin side: they sit [`SIDE_INSET`] from
+    /// the frame at the right too while nothing scrolls, and exactly as before
+    /// while the bar shows.
     pub fn side<R>(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
+        if self.even_margins {
+            return self.side_even(ui, contents);
+        }
         let s = self.scale;
         let mut frame = self.parts.side;
         frame.min.y = self.side_top.min(frame.bottom());
@@ -1059,6 +1166,83 @@ impl ManagerBody {
             self.scroll(ui, id, room, contents)
         })
         .inner
+    }
+
+    /// [`Self::side`] that gives back the bar's room while the contents fit:
+    /// they sit [`SIDE_INSET`] from the frame at left, right, top, and bottom,
+    /// and no bar is drawn, so the right margin matches the left. When they are
+    /// taller than the room the bar appears exactly as in [`Self::side`].
+    ///
+    /// Whether the bar is needed is known only after drawing, so the choice is
+    /// remembered in egui's temporary data under the side's id and a repaint is
+    /// requested when it flips. Contents that fit in the bar's narrower room
+    /// but grow taller when the bar is taken away try once; the room size and
+    /// bar-mode height that failed are locked so they do not flicker, and a
+    /// resize or a change of contents tries again. Contents within one point
+    /// of the room count as fitting, with the bar and without it, because
+    /// egui rounds their height up. The scroll area keeps the same id salt as
+    /// [`Self::side`], so a side keeps its scroll position.
+    fn side_even<R>(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
+        let s = self.scale;
+        let mut frame = self.parts.side;
+        frame.min.y = self.side_top.min(frame.bottom());
+        outline(ui, frame, FRAME_RADIUS * s, 1.0);
+        let inset = SIDE_INSET * s;
+        let id = self.id.with("side");
+        let bar_key = id.with("scroll_bar");
+        let mut bar = ui
+            .data(|d| d.get_temp::<EvenSideBar>(bar_key))
+            .unwrap_or_default();
+        let had_bar = bar.shown;
+        let room_height = (frame.height() - 2.0 * inset).max(0.0);
+        let fitted_room = Vec2::new((frame.width() - 2.0 * inset).max(0.0), room_height);
+        let (value, want_bar) = if had_bar {
+            let room = Rect::from_min_max(
+                frame.min + Vec2::splat(inset),
+                frame.max - Vec2::new(SCROLL_TO_FRAME * s, inset),
+            );
+            let (value, height) = ui
+                .scope_builder(UiBuilder::new().max_rect(room), |ui| {
+                    scroll_in_measured(ui, id, room, s, contents)
+                })
+                .inner;
+            if height <= room_height + 1.0 {
+                if bar.locked(fitted_room, height) {
+                    (value, true)
+                } else {
+                    bar.taken_height = Some(height);
+                    (value, false)
+                }
+            } else {
+                (value, true)
+            }
+        } else {
+            let room = Rect::from_min_max(
+                frame.min + Vec2::splat(inset),
+                frame.max - Vec2::splat(inset),
+            );
+            let (value, height) = ui
+                .scope_builder(UiBuilder::new().max_rect(room), |ui| {
+                    fitted_in(ui, room, contents)
+                })
+                .inner;
+            if height > room_height + 1.0 {
+                if let Some(taken) = bar.taken_height.take() {
+                    bar.lock = Some((fitted_room, taken));
+                }
+                (value, true)
+            } else {
+                bar.taken_height = None;
+                bar.lock = None;
+                (value, false)
+            }
+        };
+        bar.shown = want_bar;
+        if want_bar != had_bar {
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|d| d.insert_temp(bar_key, bar));
+        value
     }
 
     /// [`Self::side`] with a search field in its first row: 8 in from the
@@ -1270,6 +1454,18 @@ pub(crate) fn scroll_in<R>(
     scale: f32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    scroll_in_measured(ui, id, room, scale, add).0
+}
+
+/// [`scroll_in`], also reporting the contents' height so a caller can decide
+/// whether the bar is needed next frame.
+fn scroll_in_measured<R>(
+    ui: &mut Ui,
+    id: Id,
+    room: Rect,
+    scale: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, f32) {
     let s = scale;
     let plain = ui.style().clone();
     scroll_style(ui, s);
@@ -1291,9 +1487,23 @@ pub(crate) fn scroll_in<R>(
             let value = add(&mut inside);
             let height = inside.min_rect().height();
             ui.allocate_space(Vec2::new(area.width(), height));
-            value
+            (value, height)
         })
         .inner
+}
+
+/// Draws `add` in `room` at its full width, with no scroll bar and none of the
+/// bar's room kept, and reports the contents' height.
+fn fitted_in<R>(ui: &mut Ui, room: Rect, add: impl FnOnce(&mut Ui) -> R) -> (R, f32) {
+    let mut inside = ui.new_child(UiBuilder::new().max_rect(room));
+    let mut clip = ui.clip_rect();
+    clip.max.x = clip.max.x.min(room.right() + 1.0);
+    clip.max.y = clip.max.y.min(room.bottom());
+    inside.set_clip_rect(clip);
+    let value = add(&mut inside);
+    let height = inside.min_rect().height();
+    ui.allocate_space(Vec2::new(room.width(), height));
+    (value, height)
 }
 
 /// The fill of a framed well: the theme's well, or the built-in one.
