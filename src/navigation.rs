@@ -327,11 +327,23 @@ pub struct TreeRowResponse {
 }
 
 const TREE_ROW_HEIGHT: f32 = 28.0;
-const TREE_ARROW_SLOT: f32 = 18.0;
+/// The width of a tree row's disclosure slot before scaling.
+pub const TREE_ARROW_SLOT: f32 = 18.0;
 
 /// Draws a full-width row with a plain gray hover and selection fill.
 /// The disclosure slot stays the same width for branches and leaves.
 pub fn tree_row(ui: &mut egui::Ui, row: TreeRow<'_>, scale: f32) -> TreeRowResponse {
+    tree_row_indented(ui, row, scale, 0.0)
+}
+
+/// Draws a tree row with its arrow and label inset in unscaled points.
+/// The fill, click target, and right-aligned count still use the full width.
+pub fn tree_row_indented(
+    ui: &mut egui::Ui,
+    row: TreeRow<'_>,
+    scale: f32,
+    indent: f32,
+) -> TreeRowResponse {
     use egui::{pos2, vec2, Align2, Key, Modifiers, Role, Sense, WidgetInfo};
 
     let sense = if row.open.is_some() || row.selectable {
@@ -348,15 +360,24 @@ pub fn tree_row(ui: &mut egui::Ui, row: TreeRow<'_>, scale: f32) -> TreeRowRespo
         (false, None) => WidgetInfo::labeled(Role::Label, enabled, row.label),
     });
 
-    let arrow_slot = (TREE_ARROW_SLOT * scale).min(rect.width());
+    let arrow_left = (rect.left() + (indent * scale).max(0.0)).min(rect.right());
+    let arrow_slot = (TREE_ARROW_SLOT * scale).min(rect.right() - arrow_left);
     let pointer_click = response.clicked_by(egui::PointerButton::Primary);
-    if pointer_click {
+    if row.selectable && pointer_click {
         response.request_focus();
+    } else if !row.selectable
+        && response.gained_focus()
+        && (pointer_click || response.is_pointer_button_down_on())
+    {
+        response.surrender_focus();
+    }
+    if response.gained_focus() {
+        response.scroll_to_me(None);
     }
     let on_arrow = pointer_click
         && response
             .interact_pointer_pos()
-            .is_some_and(|at| at.x < rect.left() + arrow_slot);
+            .is_some_and(|at| (arrow_left..arrow_left + arrow_slot).contains(&at.x));
     let mut activate = response.clicked();
     let mut keyed_fold = false;
     if enabled && response.has_focus() {
@@ -404,7 +425,7 @@ pub fn tree_row(ui: &mut egui::Ui, row: TreeRow<'_>, scale: f32) -> TreeRowRespo
         let weak = visuals.weak_text_color();
         if let Some(open) = row.open {
             let arrow = egui::Rect::from_center_size(
-                pos2(rect.left() + arrow_slot / 2.0, rect.center().y),
+                pos2(arrow_left + arrow_slot / 2.0, rect.center().y),
                 egui::Vec2::splat(11.0 * scale),
             );
             let dir = if open {
@@ -428,7 +449,7 @@ pub fn tree_row(ui: &mut egui::Ui, row: TreeRow<'_>, scale: f32) -> TreeRowRespo
         } else {
             right
         };
-        let left = rect.left() + arrow_slot + 4.0 * scale;
+        let left = arrow_left + arrow_slot + 4.0 * scale;
         let ink = if row.strong {
             visuals.strong_text_color()
         } else {
@@ -713,10 +734,14 @@ mod tests {
         assert!(arrow.toggled && !arrow.clicked);
         let name = click(rect.center(), true);
         assert!(name.clicked && !name.toggled);
+        name.response.surrender_focus();
         let heading = click(rect.center(), false);
         assert!(heading.toggled && !heading.clicked);
+        assert!(!heading.response.has_focus());
+        assert!(!ctx.egui_wants_keyboard_input());
 
-        // Let the focused row claim Left and Right before sending the keys.
+        // Tab can still focus the heading and give it the disclosure keys.
+        frame(key(egui::Key::Tab), false, false);
         frame(vec![], false, false);
         assert!(frame(key(egui::Key::ArrowRight), false, false).toggled);
         assert!(frame(key(egui::Key::ArrowLeft), true, false).toggled);
@@ -724,6 +749,105 @@ mod tests {
         assert!(frame(key(egui::Key::Space), true, false).toggled);
         let enter = frame(key(egui::Key::Enter), false, true);
         assert!(enter.clicked && !enter.toggled);
+    }
+
+    #[test]
+    fn gaining_keyboard_focus_reveals_a_tree_row_in_its_scroll_area() {
+        let ctx = egui::Context::default();
+        let mut target = None;
+        let mut time = 0.0;
+        let mut frame = |focus| {
+            time += 0.1;
+            let mut visible = false;
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    if focus {
+                        ui.memory_mut(|m| m.request_focus(target.unwrap()));
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(90.0)
+                        .show(ui, |ui| {
+                            for index in 0..12 {
+                                let row = tree_row(
+                                    ui,
+                                    TreeRow {
+                                        label: "Folder",
+                                        count: None,
+                                        open: Some(false),
+                                        strong: false,
+                                        selectable: true,
+                                        selected: false,
+                                    },
+                                    1.0,
+                                );
+                                if index == 9 {
+                                    target = Some(row.response.id);
+                                    visible = ui.is_rect_visible(row.rect);
+                                }
+                            }
+                        });
+                },
+            )
+            .drop_without_applying_deltas();
+            visible
+        };
+        assert!(!frame(false));
+        frame(true);
+        assert!((0..20).any(|_| frame(false)));
+    }
+
+    #[test]
+    fn indented_tree_row_fills_its_unindented_width_when_selected_or_hovered() {
+        let ctx = egui::Context::default();
+        let frame = |events, selected| {
+            let mut bounds = egui::Rect::NOTHING;
+            let mut fill = egui::Color32::TRANSPARENT;
+            let out = crate::layout_output(ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    fill = crate::list_rows::picked_fill(ui);
+                    bounds = tree_row_indented(
+                        ui,
+                        TreeRow {
+                            label: "Nested",
+                            count: None,
+                            open: Some(false),
+                            strong: false,
+                            selectable: true,
+                            selected,
+                        },
+                        1.0,
+                        32.0,
+                    )
+                    .rect;
+                },
+            ));
+            (out, bounds, fill)
+        };
+        let (selected, expected, fill) = frame(vec![], true);
+        let at = egui::pos2(expected.left() + 2.0, expected.center().y);
+        let (hovered, _, _) = frame(vec![egui::Event::PointerMoved(at)], false);
+        for out in [selected, hovered] {
+            assert!(out.shapes.iter().any(|clipped| matches!(
+                &clipped.shape, egui::Shape::Rect(rect) if rect.rect == expected && rect.fill == fill
+            )));
+            let label = out
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Nested" => Some(text),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(label.pos.x, expected.left() + 32.0 + TREE_ARROW_SLOT + 4.0);
+        }
     }
 
     #[test]

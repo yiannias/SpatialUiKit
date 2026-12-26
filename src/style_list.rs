@@ -1926,5 +1926,8 @@ pub const COPY_BUTTON_LABEL: &str = "Copy";
 
 pub(crate) mod in_window;
 
+/// Shared drawing and layout for wide picture cards in an inline list.
+pub mod wide_tiles;
+
 #[cfg(test)]
 mod tests;

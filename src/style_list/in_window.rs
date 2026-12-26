@@ -8,7 +8,7 @@ use egui::{
     UiBuilder, Vec2,
 };
 
-use super::{rename_field, FieldLook, ListEditor};
+use super::{rename_field, wide_tiles::WideTiles, FieldLook, ListEditor};
 use crate::manager_window::{self, NameStyle, LIST_ROW, LIST_TEXT};
 use crate::property_rows::text_width;
 use crate::sketch::{
@@ -79,7 +79,7 @@ const TILE_CELL: f32 = 104.0;
 const TILE_TOP: f32 = 8.0;
 const TILE_TO_NAME: f32 = 6.0;
 const TILE_BOTTOM: f32 = 8.0;
-const TILE_TEXT: f32 = 12.0;
+const TILE_TEXT: f32 = super::wide_tiles::CAPTION_SIZE;
 /// A tile square's corner radius, and the picked tile's outline.
 const TILE_RADIUS: f32 = 6.0;
 const TILE_PICKED: f32 = 3.0;
@@ -387,35 +387,38 @@ pub(super) fn tiles_inline(
     let name_font = FontId::proportional(TILE_TEXT * s);
     let mut editor = editor;
     let mut found = false;
-    ui.spacing_mut().item_spacing.y = TILE_GAP * s;
-    let width = ui.available_width();
-    let (cell_w, picture, per_row) = if let Some(height) = tile_height {
-        let cell_w = (width / 3.0).max(1.0);
-        let side_margin = (TILE_CELL - TILE_SQUARE) / 2.0 * s;
-        let picture = Vec2::new((cell_w - 2.0 * side_margin).max(1.0), height * s);
-        (cell_w, picture, (width.floor() as usize).clamp(1, 3))
+    ui.spacing_mut().item_spacing.y = if tile_height.is_some() {
+        0.0
     } else {
-        let cell_w = (TILE_CELL * s).min(width).max(1.0);
-        let side = (TILE_SQUARE * s).min(cell_w);
-        (
-            cell_w,
-            Vec2::splat(side),
-            ((width / cell_w).floor() as usize).max(1),
-        )
+        TILE_GAP * s
     };
-    let line = ui.ctx().fonts_mut(|f| f.row_height(&name_font));
-    let cell_h = TILE_TOP * s + picture.y + TILE_TO_NAME * s + line + TILE_BOTTOM * s;
+    let width = ui.available_width();
+    let wide = tile_height.map(|height| WideTiles::new(ui, s, height));
+    let cell_w = (TILE_CELL * s).min(width).max(1.0);
+    let side = (TILE_SQUARE * s).min(cell_w);
+    let line = wide.as_ref().map_or_else(
+        || ui.ctx().fonts_mut(|f| f.row_height(&name_font)),
+        WideTiles::line_height,
+    );
+    let cell_h = TILE_TOP * s + side + TILE_TO_NAME * s + line + TILE_BOTTOM * s;
+    let per_row = wide.as_ref().map_or(
+        ((width / cell_w).floor() as usize).max(1),
+        WideTiles::columns,
+    );
     for chunk_start in (0..rows.len()).step_by(per_row) {
         let count = (rows.len() - chunk_start).min(per_row);
-        let (band, _) = ui.allocate_exact_size(Vec2::new(width, cell_h), Sense::hover());
+        let band = if let Some(wide) = &wide {
+            wide.allocate_row(ui)
+        } else {
+            ui.allocate_exact_size(Vec2::new(width, cell_h), Sense::hover())
+                .0
+        };
         for (offset, row) in rows[chunk_start..].iter().take(count).enumerate() {
             let index = chunk_start + offset;
-            let cell_size = Vec2::new(cell_w, cell_h);
-            let cell = if tile_height.is_some() {
-                Rect::from_min_size(band.min + Vec2::new(offset as f32 * cell_w, 0.0), cell_size)
-            } else {
-                style_list_thumbnail_cell(band, cell_size, offset, count)
-            };
+            let cell = wide.as_ref().map_or_else(
+                || style_list_thumbnail_cell(band, Vec2::new(cell_w, cell_h), offset, count),
+                |wide| wide.cell_rect(band, offset),
+            );
             crate::style_list::reveal(ui, index, cell);
             let editing = !found
                 && editor
@@ -428,31 +431,48 @@ pub(super) fn tiles_inline(
             if !visible && !editing {
                 continue;
             }
-            let sample = Rect::from_center_size(
-                Pos2::new(cell.center().x, cell.top() + TILE_TOP * s + picture.y / 2.0),
-                picture,
+            let sample = wide.as_ref().map_or_else(
+                || {
+                    Rect::from_center_size(
+                        Pos2::new(cell.center().x, cell.top() + TILE_TOP * s + side / 2.0),
+                        Vec2::splat(side),
+                    )
+                },
+                |wide| wide.picture_rect(cell),
             );
             let response = ui.interact(
                 cell,
                 ui.scope_id().with(("style_thumb", index)),
                 Sense::click(),
             );
-            if let Some(paint) = &row.thumbnail {
-                ui.painter()
-                    .rect_filled(sample, TILE_RADIUS * s, manager_window::well_fill(ui));
-                paint(&clipped(ui, sample), sample);
-            }
             let picked = selected == Some(index) || editing;
-            let outline = if picked {
-                Stroke::new(TILE_PICKED * s, colors(ui).primary)
-            } else if response.hovered() {
-                Stroke::new(1.0, strong_ink(ui))
+            let name_top = if let Some(wide) = &wide {
+                wide.paint_picture(ui, cell, picked || response.hovered(), |ui, rect| {
+                    if let Some(paint) = &row.thumbnail {
+                        paint(ui, rect);
+                    }
+                });
+                wide.caption_start(cell).y
             } else {
-                Stroke::new(1.0, control_line(ui))
+                if let Some(paint) = &row.thumbnail {
+                    ui.painter().rect_filled(
+                        sample,
+                        TILE_RADIUS * s,
+                        manager_window::well_fill(ui),
+                    );
+                    paint(&clipped(ui, sample), sample);
+                }
+                let outline = if picked {
+                    Stroke::new(TILE_PICKED * s, colors(ui).primary)
+                } else if response.hovered() {
+                    Stroke::new(1.0, strong_ink(ui))
+                } else {
+                    Stroke::new(1.0, control_line(ui))
+                };
+                ui.painter()
+                    .rect_stroke(sample, TILE_RADIUS * s, outline, StrokeKind::Inside);
+                sample.bottom() + TILE_TO_NAME * s
             };
-            ui.painter()
-                .rect_stroke(sample, TILE_RADIUS * s, outline, StrokeKind::Inside);
-            let name_top = sample.bottom() + TILE_TO_NAME * s;
             if editing {
                 found = true;
                 let e = editor.as_mut().expect("this tile is being edited");
@@ -464,8 +484,11 @@ pub(super) fn tiles_inline(
                         FIELD_HEIGHT * s,
                     ),
                 );
-                let look = field_look(ui, s, TILE_TEXT);
-                *e.result = rename_field(ui, &look, field, e.key, e.edit, true);
+                let mut look = field_look(ui, s, TILE_TEXT);
+                if let Some(wide) = &wide {
+                    look.inset = (wide.caption_start(cell).x - field.left()).max(0.0);
+                }
+                *e.result = rename_field(ui, &look, field, e.key, e.edit, wide.is_none());
                 if let Some(error) = &e.edit.error {
                     *e.message = Some((field, error.clone()));
                 }
@@ -490,24 +513,28 @@ pub(super) fn tiles_inline(
             } else {
                 0.0
             };
-            let shown = truncate_middle(ui, row.name, &name_font, cell_w - 4.0 * s - dot_room);
-            let name_w = text_width(ui, &shown, &name_font, ui.visuals().text_color());
-            let painted = ui.painter().text(
-                Pos2::new(cell.center().x, name_top),
-                Align2::CENTER_TOP,
-                shown,
-                name_font.clone(),
-                manager_window::muted_ink(ui),
-            );
-            let mut over_dot = false;
-            if row.unsaved {
-                let center = Pos2::new(
-                    cell.center().x + name_w / 2.0 + super::DOT_GAP * s,
-                    painted.center().y,
+            let caption_end = if let Some(wide) = &wide {
+                wide.paint_caption(ui, cell, row.name, dot_room)
+            } else {
+                let shown = truncate_middle(ui, row.name, &name_font, cell_w - 4.0 * s - dot_room);
+                let name_w = text_width(ui, &shown, &name_font, ui.visuals().text_color());
+                let painted = ui.painter().text(
+                    Pos2::new(cell.center().x, name_top),
+                    Align2::CENTER_TOP,
+                    shown,
+                    name_font.clone(),
+                    manager_window::muted_ink(ui),
                 );
-                over_dot =
-                    super::paint_unsaved_dot(ui, index, center, super::DOT_SLOT * s).hovered();
-            }
+                Some(Pos2::new(
+                    cell.center().x + name_w / 2.0,
+                    painted.center().y,
+                ))
+            };
+            let over_dot = row.unsaved
+                && caption_end.is_some_and(|end| {
+                    let center = end + Vec2::new(super::DOT_GAP * s, 0.0);
+                    super::paint_unsaved_dot(ui, index, center, super::DOT_SLOT * s).hovered()
+                });
             let response = if over_dot {
                 response
             } else {

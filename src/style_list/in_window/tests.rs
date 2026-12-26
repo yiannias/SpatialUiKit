@@ -19,8 +19,8 @@ const WINDOW: Vec2 = Vec2::new(900.0, 600.0);
 fn inline_tiles_use_three_columns_and_take_only_their_content_height() {
     let ctx = egui::Context::default();
     for (tile_height, scale, expected_width, expected_height, columns) in [
-        (Some(52.0), 1.0, 76.0, 52.0, 3),
-        (Some(52.0), 1.25, 70.0, 65.0, 3),
+        (Some(52.0), 1.0, 92.0, 52.0, 3),
+        (Some(52.0), 1.25, 90.0, 65.0, 3),
         (None, 1.0, 80.0, 80.0, 2),
     ] {
         let mut pictures = Vec::new();
@@ -50,7 +50,7 @@ fn inline_tiles_use_three_columns_and_take_only_their_content_height() {
                     );
                     assert_eq!(result.shown, Some((0, 3)));
                     let bottom = ui.next_widget_position().y;
-                    assert!(bottom > top + 2.0 * expected_height && bottom < top + 250.0);
+                    assert!(bottom > top + 2.0 * expected_height && bottom < top + 300.0);
                 },
             );
             pictures = painted.into_inner();
@@ -64,6 +64,59 @@ fn inline_tiles_use_three_columns_and_take_only_their_content_height() {
         assert_eq!(pictures[columns - 1].center().y, pictures[0].center().y);
         assert!(pictures[columns].top() > pictures[0].bottom());
     }
+}
+
+#[test]
+fn wide_inline_cards_wrap_left_aligned_text_and_fill_the_pick() {
+    let ctx = egui::Context::default();
+    let name = "Alpha beta gamma delta echo foxtrot golf hotel india juliet kilo lima";
+    let picture = Cell::new(Rect::NOTHING);
+    let mut left = 0.0;
+    let mut fill = Color32::TRANSPARENT;
+    let mut ink = Color32::TRANSPARENT;
+    let out = crate::layout_output(ctx.run_ui(RawInput::default(), |ui| {
+        ui.set_width(234.0);
+        left = ui.next_widget_position().x;
+        fill = crate::list_rows::picked_fill(ui);
+        ink = ui.visuals().text_color();
+        let rows = vec![ListRow::style(name).with_thumbnail(|_, rect| picture.set(rect))];
+        StyleList::new(KEY, &|_, _| Ok(())).show_inline(
+            ui,
+            1.0,
+            rows,
+            Some(0),
+            &mut StyleListMode::Thumbnails,
+            Some(52.0),
+        );
+    }));
+    let picture = picture.get();
+    let shapes: Vec<_> = out
+        .shapes
+        .into_iter()
+        .map(|clipped| clipped.shape)
+        .collect();
+    let caption = text_shapes(&shapes)
+        .into_iter()
+        .find(|text| text.galley.text() == name)
+        .unwrap();
+    assert_eq!(caption.pos.x, picture.left());
+    assert!(caption.pos.y > picture.bottom());
+    assert_eq!(caption.galley.rows.len(), 3);
+    assert!(caption.galley.elided);
+    assert_eq!(caption.galley.job.sections[0].format.color, ink);
+    let first: String = caption.galley.rows[0]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.chr)
+        .collect();
+    assert_eq!(first.trim_end(), "Alpha beta");
+    assert!(shapes.iter().any(|shape| matches!(
+        shape, Shape::Rect(rect) if rect.fill == fill && rect.rect.left() == left
+            && rect.rect.contains_rect(picture) && rect.rect.contains(caption.pos)
+    )));
+    assert!(!shapes.iter().any(|shape| matches!(
+        shape, Shape::Rect(rect) if rect.rect == picture && rect.stroke.width > 1.0
+    )));
 }
 
 #[test]
