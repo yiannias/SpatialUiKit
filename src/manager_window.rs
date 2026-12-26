@@ -1178,8 +1178,10 @@ impl ManagerBody {
     /// requested when it flips. Contents that fit in the bar's narrower room
     /// but grow taller when the bar is taken away try once; the room size and
     /// bar-mode height that failed are locked so they do not flicker, and a
-    /// resize or a change of contents tries again. The scroll area keeps the
-    /// same id salt as [`Self::side`], so a side keeps its scroll position.
+    /// resize or a change of contents tries again. Contents within one point
+    /// of the room count as fitting, with the bar and without it, because
+    /// egui rounds their height up. The scroll area keeps the same id salt as
+    /// [`Self::side`], so a side keeps its scroll position.
     fn side_even<R>(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
         let s = self.scale;
         let mut frame = self.parts.side;
@@ -1204,7 +1206,7 @@ impl ManagerBody {
                     scroll_in_measured(ui, id, room, s, contents)
                 })
                 .inner;
-            if height <= room_height + 0.5 {
+            if height <= room_height + 1.0 {
                 if bar.locked(fitted_room, height) {
                     (value, true)
                 } else {
@@ -1224,7 +1226,7 @@ impl ManagerBody {
                     fitted_in(ui, room, contents)
                 })
                 .inner;
-            if height > room_height {
+            if height > room_height + 1.0 {
                 if let Some(taken) = bar.taken_height.take() {
                     bar.lock = Some((fitted_room, taken));
                 }

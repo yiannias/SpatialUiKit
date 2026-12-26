@@ -955,6 +955,8 @@ enum EvenSideContents {
     FillAndBlock(f32),
     /// One row whose height is `available_width * slope`, taller when wider.
     WidthDependent(f32),
+    /// One row that takes all of `ui.available_height()`.
+    AvailableHeight,
 }
 
 /// One side in a fixed context, drawn through the window's `even_margins`
@@ -1032,6 +1034,11 @@ impl EvenSide {
                             EvenSideContents::WidthDependent(slope) => {
                                 let width = ui.available_width();
                                 let size = Vec2::new(width, width * slope);
+                                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                                row = rect;
+                            }
+                            EvenSideContents::AvailableHeight => {
+                                let size = Vec2::new(ui.available_width(), ui.available_height());
                                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                                 row = rect;
                             }
@@ -1300,6 +1307,67 @@ fn even_margins_side_width_dependent_contents_flip_at_most_twice_and_stay() {
     assert!(
         states.last().copied().unwrap_or(false),
         "the bar ends up shown"
+    );
+}
+
+#[test]
+fn even_margins_side_fits_available_height_contents_in_a_fractional_room() {
+    let zoom = 1.0;
+    let size = Vec2::new(1280.0, 747.8333);
+    let frame = even_side_of_size(size, zoom);
+    let room = frame.height() - 2.0 * SIDE_INSET * zoom;
+    assert!(
+        (room - room.round()).abs() > 0.1,
+        "premise: fractional room height {room}"
+    );
+    let mut rig = EvenSide::new(zoom, true);
+    rig.size = size;
+    rig.contents = EvenSideContents::AvailableHeight;
+    for i in 0..6 {
+        rig.frame();
+        assert!(
+            near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+            "frame {i}: no bar, right inset: {:?} in {frame:?}",
+            rig.row
+        );
+    }
+}
+
+#[test]
+fn even_margins_side_fits_contents_that_measure_point_two_over_the_room() {
+    let zoom = 1.0;
+    let frame = even_side_of(zoom);
+    let room = frame.height() - 2.0 * SIDE_INSET * zoom;
+    let height = (room + 0.2 * zoom) / zoom;
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    // A fresh window keeps the bar away for contents 0.2 over the room.
+    let mut fresh = EvenSide::new(zoom, true);
+    fresh.height = height;
+    for i in 0..6 {
+        fresh.frame();
+        assert!(
+            near(fresh.row.left() - frame.left(), SIDE_INSET * zoom)
+                && near(frame.right() - fresh.row.right(), SIDE_INSET * zoom),
+            "fresh frame {i}: no bar: {:?} in {frame:?}",
+            fresh.row
+        );
+    }
+    // With the bar up, 0.2 over the room still takes it away.
+    let mut rig = EvenSide::new(zoom, true);
+    rig.height = 2000.0;
+    rig.settle(4);
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "bar first: {:?}",
+        rig.row
+    );
+    rig.height = height;
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom)
+            && near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+        "the bar goes away: {:?} in {frame:?}",
+        rig.row
     );
 }
 
