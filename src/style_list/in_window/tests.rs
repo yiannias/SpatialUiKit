@@ -15,6 +15,234 @@ const KEY: &str = "in-window-test";
 const ROW_INSET: f32 = 7.0;
 const WINDOW: Vec2 = Vec2::new(900.0, 600.0);
 
+#[test]
+fn inline_tiles_use_three_columns_and_take_only_their_content_height() {
+    let ctx = egui::Context::default();
+    for (tile_height, scale, expected_width, expected_height, columns) in [
+        (Some(52.0), 1.0, 76.0, 52.0, 3),
+        (Some(52.0), 1.25, 70.0, 65.0, 3),
+        (None, 1.0, 80.0, 80.0, 2),
+    ] {
+        let mut pictures = Vec::new();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painted = RefCell::new(Vec::new());
+            ui.allocate_ui_with_layout(
+                Vec2::new(300.0, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(300.0);
+                    let top = ui.next_widget_position().y;
+                    let rows = ["A", "B", "C", "D"]
+                        .into_iter()
+                        .map(|name| {
+                            let painted = &painted;
+                            ListRow::style(name)
+                                .with_thumbnail(move |_, rect| painted.borrow_mut().push(rect))
+                        })
+                        .collect();
+                    let result = StyleList::new(KEY, &|_, _| Ok(())).show_inline(
+                        ui,
+                        scale,
+                        rows,
+                        None,
+                        &mut StyleListMode::Thumbnails,
+                        tile_height,
+                    );
+                    assert_eq!(result.shown, Some((0, 3)));
+                    let bottom = ui.next_widget_position().y;
+                    assert!(bottom > top + 2.0 * expected_height && bottom < top + 250.0);
+                },
+            );
+            pictures = painted.into_inner();
+        });
+        out.drop_without_applying_deltas();
+        assert_eq!(pictures.len(), 4);
+        for picture in &pictures {
+            assert!((picture.width() - expected_width).abs() < 0.01);
+            assert!((picture.height() - expected_height).abs() < 0.01);
+        }
+        assert_eq!(pictures[columns - 1].center().y, pictures[0].center().y);
+        assert!(pictures[columns].top() > pictures[0].bottom());
+    }
+}
+
+#[test]
+fn inline_keys_reveal_rows_in_the_callers_scroll_area() {
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut selected = None;
+    let mut frame = |events| {
+        time += 0.1;
+        let mut list = ListOutput::default();
+        let mut first = Pos2::ZERO;
+        let out = ctx.run_ui(
+            RawInput {
+                events,
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        ui.label("Before the list");
+                        first = ui.next_widget_position() + Vec2::new(10.0, 10.0);
+                        let rows = (0..60)
+                            .map(|index| {
+                                ListRow::style(if index == 59 { "Zebra" } else { "A row" })
+                            })
+                            .collect();
+                        list = StyleList::new(KEY, &|_, _| Ok(())).show_inline(
+                            ui,
+                            1.0,
+                            rows,
+                            selected,
+                            &mut StyleListMode::List,
+                            None,
+                        );
+                        ui.label("After the list");
+                    });
+            },
+        );
+        out.drop_without_applying_deltas();
+        selected = list.selected().or(selected);
+        (list, first)
+    };
+    let (list, at) = frame(vec![]);
+    assert!(list.shown.unwrap().1 < 59);
+    frame(pointer(at));
+    for pressed in [true, false] {
+        frame(vec![Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    let key = |key| {
+        vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    };
+    assert_eq!(frame(key(Key::ArrowDown)).0.selected(), Some(1));
+    assert_eq!(frame(vec![Event::Text("z".into())]).0.selected(), Some(59));
+    for _ in 0..20 {
+        frame(vec![]);
+    }
+    assert_eq!(frame(vec![]).0.shown.unwrap().1, 59);
+    assert_eq!(frame(key(Key::Home)).0.selected(), Some(0));
+    for _ in 0..20 {
+        frame(vec![]);
+    }
+    assert_eq!(frame(vec![]).0.shown.unwrap().0, 0);
+}
+
+#[test]
+fn inline_list_keeps_rename_validation_and_the_row_menu() {
+    let mut rig = Rig::new(100);
+    let ctx = rig.ctx.clone();
+    let mut frame = |input| {
+        rig.frame_with(1.0, input, |ui, body| {
+            let scale = body.scale();
+            let mut output = None;
+            body.list(
+                ui,
+                ListColumn {
+                    heading: "",
+                    search: None,
+                    view: None,
+                    button_rows: 0,
+                },
+                |ui| {
+                    let rows = vec![ListRow::style("Editable").unsaved(true)];
+                    output = Some(
+                        StyleList::new(KEY, &|_, name| {
+                            if name == "Taken" {
+                                Err("Name already used".into())
+                            } else {
+                                Ok(())
+                            }
+                        })
+                        .duplicate()
+                        .show_inline(
+                            ui,
+                            scale,
+                            rows,
+                            Some(0),
+                            &mut StyleListMode::List,
+                            None,
+                        ),
+                    );
+                },
+                |_| {},
+            );
+            output
+        })
+    };
+    let first = frame(vec![]);
+    let at = text_shapes(&first.shapes)
+        .into_iter()
+        .find(|text| text.galley.text() == "Editable")
+        .unwrap()
+        .visual_bounding_rect()
+        .center();
+    frame(pointer(at));
+    let key = |key| {
+        vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    };
+    frame(key(Key::F2));
+    assert!(crate::style_list::rename_is_open(&ctx, KEY));
+    frame(vec![]);
+    frame(vec![Event::Text("Taken".into())]);
+    frame(key(Key::Enter));
+    let refused = frame(vec![]);
+    assert!(text_shapes(&refused.shapes)
+        .into_iter()
+        .any(|text| text.galley.text() == "Name already used"));
+    frame(key(Key::Escape));
+    frame(vec![]);
+    for pressed in [true, false] {
+        frame(vec![Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    assert!(crate::style_list::menu_is_open(&ctx, KEY));
+    let menu = frame(vec![]);
+    let duplicate = text_shapes(&menu.shapes)
+        .into_iter()
+        .find(|text| text.galley.text() == "Duplicate")
+        .unwrap()
+        .visual_bounding_rect()
+        .center();
+    frame(pointer(duplicate));
+    let mut events = Vec::new();
+    for pressed in [true, false] {
+        events.extend(
+            frame(vec![Event::PointerButton {
+                pos: duplicate,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }])
+            .events(),
+        );
+    }
+    assert!(events.contains(&ListEvent::Duplicate("Editable".into())));
+}
+
 /// A headless manager window. Each call runs one frame.
 struct Rig {
     ctx: egui::Context,

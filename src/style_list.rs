@@ -651,20 +651,26 @@ fn always(_: &str) -> bool {
 // The widget
 // ---------------------------------------------------------------------------
 
-/// Where a list is drawn: its sketch frame, or a manager window's room.
+/// Where a list is drawn.
 enum Place<'p> {
     /// The sketch's list in `frame`, its switch in the header band.
     Sketch { sk: &'p SketchFrame, frame: Rect },
     /// A manager window's list: the room the rows fill, and its scroll area.
     Window { space: in_window::Space },
+    /// Rows that take their height in the caller's scroll area.
+    Inline {
+        scale: f32,
+        tile_height: Option<f32>,
+    },
 }
 
 impl Place<'_> {
     /// The area the pointer and F2 belong to.
-    fn area(&self) -> Rect {
+    fn area(&self, ui: &egui::Ui) -> Rect {
         match self {
             Place::Sketch { frame, .. } => *frame,
             Place::Window { space } => space.room,
+            Place::Inline { .. } => ui.min_rect().intersect(ui.clip_rect()),
         }
     }
 }
@@ -697,6 +703,7 @@ fn move_pick(
     nav: &[usize],
     picked: Option<usize>,
     tiles: bool,
+    find_names: Option<&[Option<&str>]>,
 ) -> Option<usize> {
     let mine = ui
         .memory(|m| m.data.get_temp::<String>(last_pressed_id()))
@@ -729,10 +736,43 @@ fn move_pick(
             ..Default::default()
         }
     });
-    if !keys.any() {
+    let next = if keys.any() {
+        crate::list_nav::apply(nav, picked, keys, 1)
+    } else {
+        find_names.and_then(|names| type_pick(ui, key, names, picked))
+    };
+    next.filter(|next| Some(*next) != picked)
+}
+
+fn type_pick(
+    ui: &egui::Ui,
+    key: &str,
+    names: &[Option<&str>],
+    picked: Option<usize>,
+) -> Option<usize> {
+    let (now, typed) = ui.input(|i| {
+        let typed: String = i
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                egui::Event::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        (i.time, typed)
+    });
+    if typed.is_empty() {
         return None;
     }
-    crate::list_nav::apply(nav, picked, keys, 1).filter(|next| Some(*next) != picked)
+    let id = rename_edit_id(key).with("type_find");
+    let mut find: crate::type_find::TypeFind = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    if !find.feed(&typed, now) {
+        return None;
+    }
+    let texts: Vec<_> = names.iter().map(|name| name.unwrap_or("")).collect();
+    let next = find.find(&texts, picked);
+    ui.data_mut(|d| d.insert_temp(id, find));
+    next
 }
 
 fn last_pressed_id() -> egui::Id {
@@ -854,6 +894,31 @@ impl<'a> StyleList<'a> {
         self.show_in(ui, Place::Window { space }, rows, selected, mode)
     }
 
+    /// Draws rows or tiles directly in the caller's scroll area, using only
+    /// their content height. The caller owns the view switch. Pass a tile
+    /// height in unscaled points for three columns of wide pictures, or
+    /// leave it unset for the manager's square tiles.
+    pub fn show_inline(
+        self,
+        ui: &mut egui::Ui,
+        scale: f32,
+        rows: Vec<ListRow<'_>>,
+        selected: Option<usize>,
+        mode: &mut StyleListMode,
+        tile_height: Option<f32>,
+    ) -> ListOutput {
+        ui.scope(|ui| {
+            self.show_in(
+                ui,
+                Place::Inline { scale, tile_height },
+                rows,
+                selected,
+                mode,
+            )
+        })
+        .inner
+    }
+
     fn show_in(
         self,
         ui: &mut egui::Ui,
@@ -862,7 +927,6 @@ impl<'a> StyleList<'a> {
         selected: Option<usize>,
         mode: &mut StyleListMode,
     ) -> ListOutput {
-        let area = place.area();
         let StyleList {
             key,
             validate,
@@ -894,16 +958,17 @@ impl<'a> StyleList<'a> {
                 .map(|i| row_kinds[i])
         };
 
-        // The "Set Current" option: in a window's list only, and not with wide
-        // samples, which fill the row's right end.
+        // Wide samples fill the row's right end, where "Set Current" goes.
         let mut marks = match (&place, current) {
-            (Place::Window { .. }, Some(name)) if !wide_samples => Some(in_window::Marks {
-                current: name.and_then(|n| {
-                    (0..row_names.len()).find(|&i| names[i].is_some() && row_names[i] == n)
-                }),
-                pressed: None,
-                named: names.iter().map(Option::is_some).collect(),
-            }),
+            (Place::Window { .. } | Place::Inline { .. }, Some(name)) if !wide_samples => {
+                Some(in_window::Marks {
+                    current: name.and_then(|n| {
+                        (0..row_names.len()).find(|&i| names[i].is_some() && row_names[i] == n)
+                    }),
+                    pressed: None,
+                    named: names.iter().map(Option::is_some).collect(),
+                })
+            }
             _ => None,
         };
         let current_name = current.flatten();
@@ -965,7 +1030,15 @@ impl<'a> StyleList<'a> {
             None
         } else {
             let nav: Vec<usize> = (0..names.len()).filter(|&i| names[i].is_some()).collect();
-            move_pick(ui, key, &nav, selected, *mode == StyleListMode::Thumbnails)
+            let find_names = matches!(&place, Place::Inline { .. }).then_some(names.as_slice());
+            move_pick(
+                ui,
+                key,
+                &nav,
+                selected,
+                *mode == StyleListMode::Thumbnails,
+                find_names,
+            )
         };
         if let Some(index) = keyed {
             selected = Some(index);
@@ -993,6 +1066,61 @@ impl<'a> StyleList<'a> {
             })
             .collect();
 
+        let draw = |ui: &mut egui::Ui,
+                    editor: Option<ListEditor<'_>>,
+                    raw: &mut StyleListResponse,
+                    marks: Option<&mut in_window::Marks>| {
+            match (&place, *mode) {
+                (Place::Sketch { sk, frame }, StyleListMode::List)
+                    if wide_samples || editor.is_some() =>
+                {
+                    draw_list_rows(ui, sk, *frame, &plain, selected, wide_samples, editor, raw)
+                }
+                (Place::Sketch { sk, frame }, mode) => {
+                    if let Some(editor) = editor {
+                        draw_thumbnails_with_editor(ui, sk, *frame, &plain, selected, editor, raw);
+                    } else {
+                        *raw = crate::sketch::style_list(ui, sk, *frame, &plain, selected, mode);
+                    }
+                }
+                (Place::Window { space }, StyleListMode::List) => in_window::rows(
+                    ui,
+                    space,
+                    &plain,
+                    selected,
+                    wide_samples,
+                    editor,
+                    raw,
+                    marks,
+                ),
+                (Place::Window { space }, StyleListMode::Thumbnails) => {
+                    in_window::tiles(ui, space, &plain, selected, editor, raw, marks)
+                }
+                (Place::Inline { scale, .. }, StyleListMode::List) => in_window::rows_inline(
+                    ui,
+                    *scale,
+                    &plain,
+                    selected,
+                    wide_samples,
+                    editor,
+                    raw,
+                    marks,
+                ),
+                (Place::Inline { scale, tile_height }, StyleListMode::Thumbnails) => {
+                    in_window::tiles_inline(
+                        ui,
+                        *scale,
+                        &plain,
+                        selected,
+                        editor,
+                        raw,
+                        marks,
+                        *tile_height,
+                    );
+                }
+            }
+        };
+
         if editor_open {
             let mut result = EditResult::Open;
             let mut message: Option<(Rect, String)> = None;
@@ -1007,40 +1135,7 @@ impl<'a> StyleList<'a> {
                 result: &mut result,
                 message: &mut message,
             };
-            match (&place, *mode) {
-                (Place::Sketch { sk, frame }, StyleListMode::List) => draw_list_rows(
-                    ui,
-                    sk,
-                    *frame,
-                    &plain,
-                    selected,
-                    wide_samples,
-                    Some(editor),
-                    &mut raw,
-                ),
-                (Place::Sketch { sk, frame }, StyleListMode::Thumbnails) => {
-                    draw_thumbnails_with_editor(ui, sk, *frame, &plain, selected, editor, &mut raw)
-                }
-                (Place::Window { space }, StyleListMode::List) => in_window::rows(
-                    ui,
-                    space,
-                    &plain,
-                    selected,
-                    wide_samples,
-                    Some(editor),
-                    &mut raw,
-                    marks.as_mut(),
-                ),
-                (Place::Window { space }, StyleListMode::Thumbnails) => in_window::tiles(
-                    ui,
-                    space,
-                    &plain,
-                    selected,
-                    Some(editor),
-                    &mut raw,
-                    marks.as_mut(),
-                ),
-            }
+            draw(ui, Some(editor), &mut raw, marks.as_mut());
             match result {
                 EditResult::Cancel => edit = None,
                 EditResult::Commit => {
@@ -1070,31 +1165,12 @@ impl<'a> StyleList<'a> {
             if let (Some(e), Some((field, text))) = (&edit, message) {
                 if e.error.is_some() {
                     let look = BubbleLook::for_place(ui, &place);
-                    paint_error_bubble(ui, look, edit_id, field, &text);
+                    let clip = matches!(&place, Place::Inline { .. }).then(|| ui.clip_rect());
+                    paint_error_bubble(ui, look, edit_id, field, &text, clip);
                 }
             }
         } else {
-            match (&place, *mode) {
-                (Place::Sketch { sk, frame }, StyleListMode::List) if wide_samples => {
-                    draw_list_rows(ui, sk, *frame, &plain, selected, true, None, &mut raw)
-                }
-                (Place::Sketch { sk, frame }, _) => {
-                    raw = crate::sketch::style_list(ui, sk, *frame, &plain, selected, *mode)
-                }
-                (Place::Window { space }, StyleListMode::List) => in_window::rows(
-                    ui,
-                    space,
-                    &plain,
-                    selected,
-                    wide_samples,
-                    None,
-                    &mut raw,
-                    marks.as_mut(),
-                ),
-                (Place::Window { space }, StyleListMode::Thumbnails) => {
-                    in_window::tiles(ui, space, &plain, selected, None, &mut raw, marks.as_mut())
-                }
-            }
+            draw(ui, None, &mut raw, marks.as_mut());
         }
         out.shown = raw.shown;
         ui.memory_mut(|m| m.data.remove::<usize>(reveal_id()));
@@ -1111,6 +1187,7 @@ impl<'a> StyleList<'a> {
         // pointer is over, or the one they last pressed in. It is consumed, so
         // neither a second open list nor a global F2 (rename the active sheet)
         // also reacts to the same keystroke.
+        let area = place.area(ui);
         let pointer_over = ui.rect_contains_pointer(area);
         let last_pressed_id = last_pressed_id();
         if ui.input(|i| i.pointer.any_pressed()) {
@@ -1299,19 +1376,33 @@ impl BubbleLook {
         match place {
             Place::Sketch { sk, .. } => Self::sketch(ui, sk),
             Place::Window { space } => Self::window(ui, space.scale),
+            Place::Inline { scale, .. } => Self::window(ui, *scale),
         }
     }
 }
 
-fn paint_error_bubble(ui: &egui::Ui, look: BubbleLook, edit_id: egui::Id, field: Rect, text: &str) {
-    let painter = ui
+fn paint_error_bubble(
+    ui: &egui::Ui,
+    look: BubbleLook,
+    edit_id: egui::Id,
+    field: Rect,
+    text: &str,
+    clip: Option<Rect>,
+) {
+    let mut painter = ui
         .ctx()
         .layer_painter(egui::LayerId::new(egui::Order::Tooltip, edit_id));
     let galley = painter.layout_no_wrap(text.to_owned(), look.font, look.error);
-    let bubble = Rect::from_min_size(
-        field.left_bottom() + Vec2::new(0.0, look.gap),
-        galley.size() + look.pad * 2.0,
-    );
+    let size = galley.size() + look.pad * 2.0;
+    let mut at = field.left_bottom() + Vec2::new(0.0, look.gap);
+    if let Some(clip) = clip {
+        painter = painter.with_clip_rect(clip);
+        at.x = at.x.min(clip.right() - size.x).max(clip.left());
+        if at.y + size.y > clip.bottom() && field.top() - look.gap - size.y >= clip.top() {
+            at.y = field.top() - look.gap - size.y;
+        }
+    }
+    let bubble = Rect::from_min_size(at, size);
     painter.rect_filled(bubble, look.radius, look.fill);
     painter.rect_stroke(
         bubble,

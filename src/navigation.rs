@@ -298,6 +298,191 @@ fn guide_color(ui: &egui::Ui) -> egui::Color32 {
         })
 }
 
+/// The label, disclosure, and selection state of one row in a caller's tree.
+pub struct TreeRow<'a> {
+    /// The name shown after the disclosure slot.
+    pub label: &'a str,
+    /// An optional count at the right edge.
+    pub count: Option<usize>,
+    /// The fold state, or no disclosure for a leaf.
+    pub open: Option<bool>,
+    /// Use the theme's strong text for a heading.
+    pub strong: bool,
+    /// Let the name and count select the row.
+    pub selectable: bool,
+    /// Fill the row for the current selection.
+    pub selected: bool,
+}
+
+/// The gestures and bounds of a tree row. The caller keeps its tree state.
+pub struct TreeRowResponse {
+    /// The row asked to change its fold state.
+    pub toggled: bool,
+    /// The row asked to be selected.
+    pub clicked: bool,
+    /// The whole row, including its disclosure slot.
+    pub rect: egui::Rect,
+    /// The row's interaction for focus, hints, and other gestures.
+    pub response: egui::Response,
+}
+
+const TREE_ROW_HEIGHT: f32 = 28.0;
+const TREE_ARROW_SLOT: f32 = 18.0;
+
+/// Draws a full-width row with a plain gray hover and selection fill.
+/// The disclosure slot stays the same width for branches and leaves.
+pub fn tree_row(ui: &mut egui::Ui, row: TreeRow<'_>, scale: f32) -> TreeRowResponse {
+    use egui::{pos2, vec2, Align2, Key, Modifiers, Role, Sense, WidgetInfo};
+
+    let sense = if row.open.is_some() || row.selectable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), TREE_ROW_HEIGHT * scale), sense);
+    let enabled = ui.is_enabled();
+    response.widget_info(|| match (row.selectable, row.open) {
+        (true, _) => WidgetInfo::selected(Role::ListBoxOption, enabled, row.selected, row.label),
+        (false, Some(open)) => WidgetInfo::selected(Role::Button, enabled, open, row.label),
+        (false, None) => WidgetInfo::labeled(Role::Label, enabled, row.label),
+    });
+
+    let arrow_slot = (TREE_ARROW_SLOT * scale).min(rect.width());
+    let pointer_click = response.clicked_by(egui::PointerButton::Primary);
+    if pointer_click {
+        response.request_focus();
+    }
+    let on_arrow = pointer_click
+        && response
+            .interact_pointer_pos()
+            .is_some_and(|at| at.x < rect.left() + arrow_slot);
+    let mut activate = response.clicked();
+    let mut keyed_fold = false;
+    if enabled && response.has_focus() {
+        if let Some(open) = row.open {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
+            keyed_fold = ui.input_mut(|i| {
+                let left = i.consume_key(Modifiers::NONE, Key::ArrowLeft);
+                let right = i.consume_key(Modifiers::NONE, Key::ArrowRight);
+                if open {
+                    left
+                } else {
+                    right
+                }
+            });
+        }
+        activate |= ui.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Enter) | i.consume_key(Modifiers::NONE, Key::Space)
+        });
+    }
+    let toggled = row.open.is_some() && (keyed_fold || activate && (!row.selectable || on_arrow));
+    let clicked = row.selectable && activate && !(on_arrow && row.open.is_some());
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let visuals = ui.visuals();
+        if row.selected || response.hovered() {
+            painter.rect_filled(rect, 5.0 * scale, crate::list_rows::picked_fill(ui));
+        }
+        if enabled && response.has_focus() {
+            painter.rect_stroke(
+                rect,
+                5.0 * scale,
+                visuals.widgets.noninteractive.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let weak = visuals.weak_text_color();
+        if let Some(open) = row.open {
+            let arrow = egui::Rect::from_center_size(
+                pos2(rect.left() + arrow_slot / 2.0, rect.center().y),
+                egui::Vec2::splat(11.0 * scale),
+            );
+            let dir = if open {
+                crate::glyphs::Dir::Down
+            } else {
+                crate::glyphs::Dir::Right
+            };
+            crate::glyphs::chevron(&painter, arrow, dir, weak);
+        }
+
+        let right = rect.right() - 8.0 * scale;
+        let label_right = if let Some(count) = row.count {
+            let count_rect = painter.text(
+                pos2(right, rect.center().y),
+                Align2::RIGHT_CENTER,
+                count.to_string(),
+                egui::FontId::proportional(12.0 * scale),
+                weak,
+            );
+            count_rect.left() - 6.0 * scale
+        } else {
+            right
+        };
+        let left = rect.left() + arrow_slot + 4.0 * scale;
+        let ink = if row.strong {
+            visuals.strong_text_color()
+        } else {
+            visuals.text_color()
+        };
+        let font = egui::FontId::proportional(crate::manager_window::LIST_TEXT * scale);
+        let mut job = egui::text::LayoutJob::simple_singleline(row.label.to_owned(), font, ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((label_right - left).max(0.0));
+        let galley = painter.layout_job(job);
+        painter.galley(
+            pos2(left, rect.center().y - galley.size().y / 2.0),
+            galley,
+            ink,
+        );
+    }
+
+    TreeRowResponse {
+        toggled,
+        clicked,
+        rect,
+        response,
+    }
+}
+
+/// Draws one continuous trunk from a parent row to its last direct child,
+/// with a rounded turn into each child. Pass child bounds in drawing order.
+pub fn paint_tree_guides(ui: &egui::Ui, parent_rect: egui::Rect, child_rects: &[egui::Rect]) {
+    let Some(last) = child_rects.last() else {
+        return;
+    };
+    let scale = parent_rect.height() / TREE_ROW_HEIGHT;
+    let x = parent_rect.left() + (TREE_ARROW_SLOT * scale).min(parent_rect.width()) / 2.0;
+    let radius = |child: egui::Rect| (4.0 * scale).min((child.left() - x).max(0.0));
+    let stroke = egui::Stroke::new(1.0, guide_color(ui));
+    let painter = ui.painter();
+    painter.line_segment(
+        [
+            egui::pos2(x, parent_rect.bottom()),
+            egui::pos2(x, last.center().y - radius(*last)),
+        ],
+        stroke,
+    );
+    for child in child_rects.iter().filter(|rect| ui.is_rect_visible(**rect)) {
+        crate::tree_branches::paint_elbow(
+            painter,
+            x,
+            child.center().y,
+            child.left(),
+            radius(*child),
+            stroke,
+        );
+    }
+}
+
 /// The accent the open item is drawn in: the theme's highlight (the host
 /// publishes the user's own interface highlight into it), or the platform
 /// link colour for the built-in Light look.
@@ -465,6 +650,148 @@ fn render_nodes<K: Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_row_keeps_folding_and_selection_separate() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |events, open, selectable| {
+            time += 0.1;
+            let mut response = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let width = ui.available_width();
+                    let row = tree_row(
+                        ui,
+                        TreeRow {
+                            label: "Folder",
+                            count: Some(10),
+                            open: Some(open),
+                            strong: false,
+                            selectable,
+                            selected: true,
+                        },
+                        1.0,
+                    );
+                    assert_eq!(row.rect.width(), width);
+                    response = Some(row);
+                },
+            )
+            .drop_without_applying_deltas();
+            response.unwrap()
+        };
+        let rect = frame(vec![], false, true).rect;
+        let mut click = |at, selectable| {
+            frame(vec![egui::Event::PointerMoved(at)], false, selectable);
+            frame(
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                false,
+                selectable,
+            );
+            frame(
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                false,
+                selectable,
+            )
+        };
+        let arrow = click(egui::pos2(rect.left() + 8.0, rect.center().y), true);
+        assert!(arrow.toggled && !arrow.clicked);
+        let name = click(rect.center(), true);
+        assert!(name.clicked && !name.toggled);
+        let heading = click(rect.center(), false);
+        assert!(heading.toggled && !heading.clicked);
+
+        // Let the focused row claim Left and Right before sending the keys.
+        frame(vec![], false, false);
+        assert!(frame(key(egui::Key::ArrowRight), false, false).toggled);
+        assert!(frame(key(egui::Key::ArrowLeft), true, false).toggled);
+        assert!(frame(key(egui::Key::Enter), false, false).toggled);
+        assert!(frame(key(egui::Key::Space), true, false).toggled);
+        let enter = frame(key(egui::Key::Enter), false, true);
+        assert!(enter.clicked && !enter.toggled);
+    }
+
+    #[test]
+    fn tree_row_lines_up_labels_and_counts_and_fills_the_pick() {
+        let ctx = egui::Context::default();
+        let mut bounds = egui::Rect::NOTHING;
+        let mut fill = egui::Color32::TRANSPARENT;
+        let out = crate::layout_output(ctx.run_ui(Default::default(), |ui| {
+            fill = crate::list_rows::picked_fill(ui);
+            for (label, count, open) in [("Branch", 14, Some(true)), ("Leaf", 2, None)] {
+                let row = tree_row(
+                    ui,
+                    TreeRow {
+                        label,
+                        count: Some(count),
+                        open,
+                        strong: true,
+                        selectable: true,
+                        selected: open.is_none(),
+                    },
+                    1.0,
+                );
+                if open.is_none() {
+                    bounds = row.rect;
+                }
+            }
+        }));
+        let text = |label| {
+            out.shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!((text("Branch").left() - text("Leaf").left()).abs() < 2.0);
+        assert!((text("14").right() - text("2").right()).abs() < 2.0);
+        assert!(out.shapes.iter().any(|clipped| matches!(
+            &clipped.shape, egui::Shape::Rect(rect) if rect.rect == bounds && rect.fill == fill
+        )));
+    }
+
+    #[test]
+    fn guide_trunk_spans_the_gap_and_turns_into_each_child() {
+        let ctx = egui::Context::default();
+        let parent = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(150.0, 28.0));
+        let child = |y| egui::Rect::from_min_size(egui::pos2(26.0, y), egui::vec2(134.0, 28.0));
+        let children = [child(40.0), child(185.0)];
+        let mut color = egui::Color32::TRANSPARENT;
+        let out = crate::layout_output(ctx.run_ui(Default::default(), |ui| {
+            color = guide_color(ui);
+            paint_tree_guides(ui, parent, &children);
+        }));
+        let x = 19.0;
+        assert!(out.shapes.iter().any(|clipped| matches!(
+            &clipped.shape, egui::Shape::LineSegment { points, stroke }
+                if *points == [egui::pos2(x, 38.0), egui::pos2(x, 195.0)] && stroke.color == color
+        )));
+        for child in children {
+            assert!(out.shapes.iter().any(|clipped| matches!(
+                &clipped.shape, egui::Shape::Path(path)
+                    if path.points.len() > 3 && path.points.last() == Some(&child.left_center())
+            )));
+        }
+    }
 
     #[test]
     fn renders_nested_generic_rows_without_actions() {

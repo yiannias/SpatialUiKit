@@ -156,157 +156,167 @@ pub(super) fn rows(
     samples: bool,
     editor: Option<ListEditor<'_>>,
     out: &mut StyleListResponse,
-    mut marks: Option<&mut Marks>,
+    marks: Option<&mut Marks>,
 ) {
     let s = space.scale;
+    ui.scope_builder(UiBuilder::new().max_rect(space.room), |ui| {
+        manager_window::scroll_in(ui, space.scroll, space.room, s, |ui| {
+            rows_inline(ui, s, rows, selected, samples, editor, out, marks);
+        });
+    });
+}
+
+pub(super) fn rows_inline(
+    ui: &mut Ui,
+    s: f32,
+    rows: &[StyleListRow<'_>],
+    selected: Option<usize>,
+    samples: bool,
+    editor: Option<ListEditor<'_>>,
+    out: &mut StyleListResponse,
+    mut marks: Option<&mut Marks>,
+) {
     let font = FontId::proportional(LIST_TEXT * s);
     let pill_w = manager_window::pill_width(ui, s);
     let ink = ui.visuals().text_color();
     let current_w = text_width(ui, "Current", &FontId::proportional(12.0 * s), ink);
     let mut editor = editor;
     let mut found = false;
-    ui.scope_builder(UiBuilder::new().max_rect(space.room), |ui| {
-        manager_window::scroll_in(ui, space.scroll, space.room, s, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let row_h = (if samples { SAMPLE_ROW } else { LIST_ROW }) * s;
-            for (index, row) in rows.iter().enumerate() {
-                let editing = !found
-                    && editor
-                        .as_ref()
-                        .is_some_and(|e| (e.is_edited)(index, &e.edit.original));
-                let picked = selected == Some(index) || editing;
-                let (rect, response) = manager_window::allocate_row(ui, row_h, row.name, picked);
-                crate::style_list::reveal(ui, index, rect);
-                let visible = ui.is_rect_visible(rect);
-                if visible {
-                    note_visible(out, index);
-                }
-                // A row scrolled out of view costs nothing, unless its editor is open.
-                if !visible && !editing {
-                    continue;
-                }
-                let right = name_right(rect, samples, s);
-                let marked = marks.as_deref().filter(|m| m.has(index));
-                let is_current = marked.is_some_and(|m| m.current == Some(index));
-                // Only the current row (room for its word) and the row that shows
-                // the pill keep room on the right; every other name has the row.
-                let pill_id = response.id.with("set_current");
-                let show_pill = !editing
-                    && marked.is_some()
-                    && !is_current
-                    && pill_wanted(ui, rect, &response, pill_id);
-                let name_limit = if is_current {
-                    right - current_w - PAD * s
-                } else {
-                    right
-                };
-                if editing {
-                    found = true;
-                    let e = editor.as_mut().expect("this row is being edited");
-                    manager_window::paint_row(
-                        ui,
-                        rect,
-                        &response,
-                        "",
-                        "",
-                        true,
-                        0.0,
-                        0.0,
-                        &[],
-                        NameStyle::default(),
-                        |_, _| {},
-                    );
-                    let field = Rect::from_min_max(
-                        Pos2::new(rect.left(), rect.center().y - FIELD_HEIGHT * s / 2.0),
-                        Pos2::new(right, rect.center().y + FIELD_HEIGHT * s / 2.0),
-                    );
-                    let look = field_look(ui, s, LIST_TEXT);
-                    *e.result = rename_field(ui, &look, field, e.key, e.edit, false);
-                    if let Some(error) = &e.edit.error {
-                        *e.message = Some((field, error.clone()));
-                    }
-                    continue;
-                }
-                let sample = samples.then(|| sample_area(rect, s));
-                let text_left = rect.left() + PAD * s;
-                // An unsaved row's dot sits after its name, so the name leaves
-                // it room: short of the pill and of the "Current" word alike.
-                let dot_room = if row.unsaved {
-                    super::DOT_ROOM * s
-                } else {
-                    0.0
-                };
-                let shown = truncate_middle(ui, row.name, &font, name_limit - dot_room - text_left);
-                // The pill takes the right end of the name, which is cut
-                // shorter there; the rest of it stays where it was.
-                let pill_left = manager_window::pill_rect(rect, s, pill_w).left() - PAD * s;
-                let name_w = text_width(ui, &shown, &font, ink);
-                let trimmed = show_pill && text_left + name_w > pill_left - dot_room;
-                let cut = shown != row.name || trimmed;
-                // The pill cuts the name paint_row shows, so the dot follows
-                // the name as painted, not the longer string above.
-                let painted_w = if show_pill {
-                    name_w.min((pill_left - dot_room - text_left).max(0.0))
-                } else {
-                    name_w
-                };
-                let dot_center = row.unsaved.then(|| {
-                    Pos2::new(text_left + painted_w + super::DOT_GAP * s, rect.center().y)
-                });
-                let over_dot = dot_center.is_some_and(|c| {
-                    ui.rect_contains_pointer(Rect::from_center_size(
-                        c,
-                        Vec2::splat(super::DOT_SLOT * s),
-                    ))
-                });
-                let response = if cut && !over_dot {
-                    response.hover_hint(row.name)
-                } else {
-                    response
-                };
-                let name = NameStyle {
-                    italic: row.italic,
-                    right_limit: Some(if show_pill { pill_left } else { right } - dot_room),
-                };
-                manager_window::paint_row(
-                    ui,
-                    rect,
-                    &response,
-                    &shown,
-                    if is_current { "Current" } else { "" },
-                    selected == Some(index),
-                    0.0,
-                    0.0,
-                    &[],
-                    name,
-                    |_, _| {},
-                );
-                if let Some(center) = dot_center {
-                    super::paint_unsaved_dot(ui, index, center, super::DOT_SLOT * s);
-                }
-                if let (Some(area), Some(paint)) = (sample, &row.thumbnail) {
-                    paint(&clipped(ui, area), area);
-                }
-                if show_pill {
-                    let pill = manager_window::pill_rect(rect, s, pill_w);
-                    if manager_window::set_current_pill(ui, pill, pill_id, s) {
-                        if let Some(m) = marks.as_deref_mut() {
-                            m.pressed = Some(index);
-                        }
-                    }
-                }
-                if response.clicked() {
-                    out.clicked = Some(index);
-                }
-                if response.double_clicked() {
-                    out.double_clicked = Some(index);
-                }
-                if response.secondary_clicked() {
-                    out.secondary_clicked = Some(index);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let row_h = (if samples { SAMPLE_ROW } else { LIST_ROW }) * s;
+    for (index, row) in rows.iter().enumerate() {
+        let editing = !found
+            && editor
+                .as_ref()
+                .is_some_and(|e| (e.is_edited)(index, &e.edit.original));
+        let picked = selected == Some(index) || editing;
+        let (rect, response) = manager_window::allocate_row(ui, row_h, row.name, picked);
+        crate::style_list::reveal(ui, index, rect);
+        let visible = ui.is_rect_visible(rect);
+        if visible {
+            note_visible(out, index);
+        }
+        // A row scrolled out of view costs nothing, unless its editor is open.
+        if !visible && !editing {
+            continue;
+        }
+        let right = name_right(rect, samples, s);
+        let marked = marks.as_deref().filter(|m| m.has(index));
+        let is_current = marked.is_some_and(|m| m.current == Some(index));
+        // Only the current row (room for its word) and the row that shows
+        // the pill keep room on the right; every other name has the row.
+        let pill_id = response.id.with("set_current");
+        let show_pill = !editing
+            && marked.is_some()
+            && !is_current
+            && pill_wanted(ui, rect, &response, pill_id);
+        let name_limit = if is_current {
+            right - current_w - PAD * s
+        } else {
+            right
+        };
+        if editing {
+            found = true;
+            let e = editor.as_mut().expect("this row is being edited");
+            manager_window::paint_row(
+                ui,
+                rect,
+                &response,
+                "",
+                "",
+                true,
+                0.0,
+                0.0,
+                &[],
+                NameStyle::default(),
+                |_, _| {},
+            );
+            let field = Rect::from_min_max(
+                Pos2::new(rect.left(), rect.center().y - FIELD_HEIGHT * s / 2.0),
+                Pos2::new(right, rect.center().y + FIELD_HEIGHT * s / 2.0),
+            );
+            let look = field_look(ui, s, LIST_TEXT);
+            *e.result = rename_field(ui, &look, field, e.key, e.edit, false);
+            if let Some(error) = &e.edit.error {
+                *e.message = Some((field, error.clone()));
+            }
+            continue;
+        }
+        let sample = samples.then(|| sample_area(rect, s));
+        let text_left = rect.left() + PAD * s;
+        // An unsaved row's dot sits after its name, so the name leaves
+        // it room: short of the pill and of the "Current" word alike.
+        let dot_room = if row.unsaved {
+            super::DOT_ROOM * s
+        } else {
+            0.0
+        };
+        let shown = truncate_middle(ui, row.name, &font, name_limit - dot_room - text_left);
+        // The pill takes the right end of the name, which is cut
+        // shorter there; the rest of it stays where it was.
+        let pill_left = manager_window::pill_rect(rect, s, pill_w).left() - PAD * s;
+        let name_w = text_width(ui, &shown, &font, ink);
+        let trimmed = show_pill && text_left + name_w > pill_left - dot_room;
+        let cut = shown != row.name || trimmed;
+        // The pill cuts the name paint_row shows, so the dot follows
+        // the name as painted, not the longer string above.
+        let painted_w = if show_pill {
+            name_w.min((pill_left - dot_room - text_left).max(0.0))
+        } else {
+            name_w
+        };
+        let dot_center = row
+            .unsaved
+            .then(|| Pos2::new(text_left + painted_w + super::DOT_GAP * s, rect.center().y));
+        let over_dot = dot_center.is_some_and(|c| {
+            ui.rect_contains_pointer(Rect::from_center_size(c, Vec2::splat(super::DOT_SLOT * s)))
+        });
+        let response = if cut && !over_dot {
+            response.hover_hint(row.name)
+        } else {
+            response
+        };
+        let name = NameStyle {
+            italic: row.italic,
+            right_limit: Some(if show_pill { pill_left } else { right } - dot_room),
+        };
+        manager_window::paint_row(
+            ui,
+            rect,
+            &response,
+            &shown,
+            if is_current { "Current" } else { "" },
+            selected == Some(index),
+            0.0,
+            0.0,
+            &[],
+            name,
+            |_, _| {},
+        );
+        if let Some(center) = dot_center {
+            super::paint_unsaved_dot(ui, index, center, super::DOT_SLOT * s);
+        }
+        if let (Some(area), Some(paint)) = (sample, &row.thumbnail) {
+            paint(&clipped(ui, area), area);
+        }
+        if show_pill {
+            let pill = manager_window::pill_rect(rect, s, pill_w);
+            if manager_window::set_current_pill(ui, pill, pill_id, s) {
+                if let Some(m) = marks.as_deref_mut() {
+                    m.pressed = Some(index);
                 }
             }
-        });
-    });
+        }
+        if response.clicked() {
+            out.clicked = Some(index);
+        }
+        if response.double_clicked() {
+            out.double_clicked = Some(index);
+        }
+        if response.secondary_clicked() {
+            out.secondary_clicked = Some(index);
+        }
+    }
 }
 
 /// The "Set Current" pill of a tile, centred over the bottom of its `square`
@@ -354,142 +364,166 @@ pub(super) fn tiles(
     selected: Option<usize>,
     editor: Option<ListEditor<'_>>,
     out: &mut StyleListResponse,
-    mut marks: Option<&mut Marks>,
+    marks: Option<&mut Marks>,
 ) {
     let s = space.scale;
+    ui.scope_builder(UiBuilder::new().max_rect(space.room), |ui| {
+        manager_window::scroll_in(ui, space.scroll, space.room, s, |ui| {
+            tiles_inline(ui, s, rows, selected, editor, out, marks, None);
+        });
+    });
+}
+
+pub(super) fn tiles_inline(
+    ui: &mut Ui,
+    s: f32,
+    rows: &[StyleListRow<'_>],
+    selected: Option<usize>,
+    editor: Option<ListEditor<'_>>,
+    out: &mut StyleListResponse,
+    mut marks: Option<&mut Marks>,
+    tile_height: Option<f32>,
+) {
     let name_font = FontId::proportional(TILE_TEXT * s);
     let mut editor = editor;
     let mut found = false;
-    ui.scope_builder(UiBuilder::new().max_rect(space.room), |ui| {
-        manager_window::scroll_in(ui, space.scroll, space.room, s, |ui| {
-            ui.spacing_mut().item_spacing.y = TILE_GAP * s;
-            let width = ui.available_width();
-            let cell_w = (TILE_CELL * s).min(width).max(1.0);
-            let side = (TILE_SQUARE * s).min(cell_w);
-            let line = ui.ctx().fonts_mut(|f| f.row_height(&name_font));
-            let cell_h = TILE_TOP * s + side + TILE_TO_NAME * s + line + TILE_BOTTOM * s;
-            let per_row = ((width / cell_w).floor() as usize).max(1);
-            for chunk_start in (0..rows.len()).step_by(per_row) {
-                let count = (rows.len() - chunk_start).min(per_row);
-                let (band, _) = ui.allocate_exact_size(Vec2::new(width, cell_h), Sense::hover());
-                for (offset, row) in rows[chunk_start..].iter().take(count).enumerate() {
-                    let index = chunk_start + offset;
-                    let cell =
-                        style_list_thumbnail_cell(band, Vec2::new(cell_w, cell_h), offset, count);
-                    crate::style_list::reveal(ui, index, cell);
-                    let editing = !found
-                        && editor
-                            .as_ref()
-                            .is_some_and(|e| (e.is_edited)(index, &e.edit.original));
-                    let visible = ui.is_rect_visible(cell);
-                    if visible {
-                        note_visible(out, index);
-                    }
-                    if !visible && !editing {
-                        continue;
-                    }
-                    let square = Rect::from_center_size(
-                        Pos2::new(cell.center().x, cell.top() + TILE_TOP * s + side / 2.0),
-                        Vec2::splat(side),
-                    );
-                    let response = ui.interact(
-                        cell,
-                        ui.scope_id().with(("style_thumb", index)),
-                        Sense::click(),
-                    );
-                    if let Some(paint) = &row.thumbnail {
-                        ui.painter().rect_filled(
-                            square,
-                            TILE_RADIUS * s,
-                            manager_window::well_fill(ui),
-                        );
-                        paint(&clipped(ui, square), square);
-                    }
-                    let picked = selected == Some(index) || editing;
-                    let outline = if picked {
-                        Stroke::new(TILE_PICKED * s, colors(ui).primary)
-                    } else if response.hovered() {
-                        Stroke::new(1.0, strong_ink(ui))
-                    } else {
-                        Stroke::new(1.0, control_line(ui))
-                    };
-                    ui.painter()
-                        .rect_stroke(square, TILE_RADIUS * s, outline, StrokeKind::Inside);
-                    let name_top = square.bottom() + TILE_TO_NAME * s;
-                    if editing {
-                        found = true;
-                        let e = editor.as_mut().expect("this tile is being edited");
-                        let mid = name_top + line / 2.0;
-                        let field = Rect::from_min_size(
-                            Pos2::new(cell.left() + FIELD_EDGE * s, mid - FIELD_HEIGHT * s / 2.0),
-                            Vec2::new(
-                                (cell.width() - 2.0 * FIELD_EDGE * s).max(1.0),
-                                FIELD_HEIGHT * s,
-                            ),
-                        );
-                        let look = field_look(ui, s, TILE_TEXT);
-                        *e.result = rename_field(ui, &look, field, e.key, e.edit, true);
-                        if let Some(error) = &e.edit.error {
-                            *e.message = Some((field, error.clone()));
+    ui.spacing_mut().item_spacing.y = TILE_GAP * s;
+    let width = ui.available_width();
+    let (cell_w, picture, per_row) = if let Some(height) = tile_height {
+        let cell_w = (width / 3.0).max(1.0);
+        let side_margin = (TILE_CELL - TILE_SQUARE) / 2.0 * s;
+        let picture = Vec2::new((cell_w - 2.0 * side_margin).max(1.0), height * s);
+        (cell_w, picture, (width.floor() as usize).clamp(1, 3))
+    } else {
+        let cell_w = (TILE_CELL * s).min(width).max(1.0);
+        let side = (TILE_SQUARE * s).min(cell_w);
+        (
+            cell_w,
+            Vec2::splat(side),
+            ((width / cell_w).floor() as usize).max(1),
+        )
+    };
+    let line = ui.ctx().fonts_mut(|f| f.row_height(&name_font));
+    let cell_h = TILE_TOP * s + picture.y + TILE_TO_NAME * s + line + TILE_BOTTOM * s;
+    for chunk_start in (0..rows.len()).step_by(per_row) {
+        let count = (rows.len() - chunk_start).min(per_row);
+        let (band, _) = ui.allocate_exact_size(Vec2::new(width, cell_h), Sense::hover());
+        for (offset, row) in rows[chunk_start..].iter().take(count).enumerate() {
+            let index = chunk_start + offset;
+            let cell_size = Vec2::new(cell_w, cell_h);
+            let cell = if tile_height.is_some() {
+                Rect::from_min_size(band.min + Vec2::new(offset as f32 * cell_w, 0.0), cell_size)
+            } else {
+                style_list_thumbnail_cell(band, cell_size, offset, count)
+            };
+            crate::style_list::reveal(ui, index, cell);
+            let editing = !found
+                && editor
+                    .as_ref()
+                    .is_some_and(|e| (e.is_edited)(index, &e.edit.original));
+            let visible = ui.is_rect_visible(cell);
+            if visible {
+                note_visible(out, index);
+            }
+            if !visible && !editing {
+                continue;
+            }
+            let sample = Rect::from_center_size(
+                Pos2::new(cell.center().x, cell.top() + TILE_TOP * s + picture.y / 2.0),
+                picture,
+            );
+            let response = ui.interact(
+                cell,
+                ui.scope_id().with(("style_thumb", index)),
+                Sense::click(),
+            );
+            if let Some(paint) = &row.thumbnail {
+                ui.painter()
+                    .rect_filled(sample, TILE_RADIUS * s, manager_window::well_fill(ui));
+                paint(&clipped(ui, sample), sample);
+            }
+            let picked = selected == Some(index) || editing;
+            let outline = if picked {
+                Stroke::new(TILE_PICKED * s, colors(ui).primary)
+            } else if response.hovered() {
+                Stroke::new(1.0, strong_ink(ui))
+            } else {
+                Stroke::new(1.0, control_line(ui))
+            };
+            ui.painter()
+                .rect_stroke(sample, TILE_RADIUS * s, outline, StrokeKind::Inside);
+            let name_top = sample.bottom() + TILE_TO_NAME * s;
+            if editing {
+                found = true;
+                let e = editor.as_mut().expect("this tile is being edited");
+                let mid = name_top + line / 2.0;
+                let field = Rect::from_min_size(
+                    Pos2::new(cell.left() + FIELD_EDGE * s, mid - FIELD_HEIGHT * s / 2.0),
+                    Vec2::new(
+                        (cell.width() - 2.0 * FIELD_EDGE * s).max(1.0),
+                        FIELD_HEIGHT * s,
+                    ),
+                );
+                let look = field_look(ui, s, TILE_TEXT);
+                *e.result = rename_field(ui, &look, field, e.key, e.edit, true);
+                if let Some(error) = &e.edit.error {
+                    *e.message = Some((field, error.clone()));
+                }
+                continue;
+            }
+            if marks.as_deref().is_some_and(|m| m.has(index)) {
+                let is_current = marks.as_deref().is_some_and(|m| m.current == Some(index));
+                let pill_id = response.id.with("set_current");
+                if is_current {
+                    current_tag(ui, sample, s);
+                } else if pill_wanted(ui, cell, &response, pill_id) {
+                    let pill = tile_pill(ui, sample, s);
+                    if manager_window::set_current_pill(ui, pill, pill_id, s) {
+                        if let Some(m) = marks.as_deref_mut() {
+                            m.pressed = Some(index);
                         }
-                        continue;
-                    }
-                    if marks.as_deref().is_some_and(|m| m.has(index)) {
-                        let is_current = marks.as_deref().is_some_and(|m| m.current == Some(index));
-                        let pill_id = response.id.with("set_current");
-                        if is_current {
-                            current_tag(ui, square, s);
-                        } else if pill_wanted(ui, cell, &response, pill_id) {
-                            let pill = tile_pill(ui, square, s);
-                            if manager_window::set_current_pill(ui, pill, pill_id, s) {
-                                if let Some(m) = marks.as_deref_mut() {
-                                    m.pressed = Some(index);
-                                }
-                            }
-                        }
-                    }
-                    let dot_room = if row.unsaved {
-                        super::DOT_ROOM * s
-                    } else {
-                        0.0
-                    };
-                    let shown =
-                        truncate_middle(ui, row.name, &name_font, cell_w - 4.0 * s - dot_room);
-                    let name_w = text_width(ui, &shown, &name_font, ui.visuals().text_color());
-                    let painted = ui.painter().text(
-                        Pos2::new(cell.center().x, name_top),
-                        Align2::CENTER_TOP,
-                        shown,
-                        name_font.clone(),
-                        manager_window::muted_ink(ui),
-                    );
-                    let mut over_dot = false;
-                    if row.unsaved {
-                        let center = Pos2::new(
-                            cell.center().x + name_w / 2.0 + super::DOT_GAP * s,
-                            painted.center().y,
-                        );
-                        over_dot = super::paint_unsaved_dot(ui, index, center, super::DOT_SLOT * s)
-                            .hovered();
-                    }
-                    let response = if over_dot {
-                        response
-                    } else {
-                        response.hover_hint(row.name)
-                    };
-                    if response.clicked() {
-                        out.clicked = Some(index);
-                    }
-                    if response.double_clicked() {
-                        out.double_clicked = Some(index);
-                    }
-                    if response.secondary_clicked() {
-                        out.secondary_clicked = Some(index);
                     }
                 }
             }
-        });
-    });
+            let dot_room = if row.unsaved {
+                super::DOT_ROOM * s
+            } else {
+                0.0
+            };
+            let shown = truncate_middle(ui, row.name, &name_font, cell_w - 4.0 * s - dot_room);
+            let name_w = text_width(ui, &shown, &name_font, ui.visuals().text_color());
+            let painted = ui.painter().text(
+                Pos2::new(cell.center().x, name_top),
+                Align2::CENTER_TOP,
+                shown,
+                name_font.clone(),
+                manager_window::muted_ink(ui),
+            );
+            let mut over_dot = false;
+            if row.unsaved {
+                let center = Pos2::new(
+                    cell.center().x + name_w / 2.0 + super::DOT_GAP * s,
+                    painted.center().y,
+                );
+                over_dot =
+                    super::paint_unsaved_dot(ui, index, center, super::DOT_SLOT * s).hovered();
+            }
+            let response = if over_dot {
+                response
+            } else {
+                response.hover_hint(row.name)
+            };
+            if response.clicked() {
+                out.clicked = Some(index);
+            }
+            if response.double_clicked() {
+                out.double_clicked = Some(index);
+            }
+            if response.secondary_clicked() {
+                out.secondary_clicked = Some(index);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
