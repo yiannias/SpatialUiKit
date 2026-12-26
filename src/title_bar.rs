@@ -1,8 +1,8 @@
 //! The window's top row: an optional app icon, the host's menu titles, a drag
 //! region that holds the document title, an optional secondary line, two
-//! switches (menu auto-hide and a help level), and flat minimize, maximize and
-//! close buttons. Ported from SDB's title bar (Windows and Linux; macOS keeps
-//! its native title bar and menu).
+//! switches (menu auto-hide and a help level), an optional Help button, and
+//! flat minimize, maximize, and close buttons. Ported from SDB's title bar
+//! (Windows and Linux; macOS keeps its native title bar and menu).
 //!
 //! The host turns off its own window decorations and draws this row as the
 //! whole top chrome. The row keeps the menus, the switches and the window
@@ -121,6 +121,15 @@ pub struct TitleBarResponse {
     pub row: Option<egui::Rect>,
 }
 
+/// What the user chose on a row drawn with [`title_bar_with_help`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TitleBarResponseWithHelp {
+    /// The usual row and switch responses.
+    pub title_bar: TitleBarResponse,
+    /// The Help button was activated this frame. The host decides what to open.
+    pub help_clicked: bool,
+}
+
 /// Where the document title sits in the free strip between the menus and the
 /// switches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +153,7 @@ enum ButtonKind {
     Minimize,
     Maximize,
     Close,
+    Help,
 }
 
 const MENU_STOPS: [Stop; 2] = [
@@ -242,10 +252,31 @@ pub fn title_bar_aligned(
     align: TitleAlign,
     menus: impl FnOnce(&mut egui::Ui, egui::Rect) -> f32,
 ) -> TitleBarResponse {
+    draw_title_bar(ui, bar, align, false, menus).title_bar
+}
+
+/// Draws an aligned title bar with a Help button immediately left of Minimize.
+/// The host opens Help on a click and handles the F1 shortcut if it offers one.
+pub fn title_bar_with_help(
+    ui: &mut egui::Ui,
+    bar: TitleBar<'_>,
+    align: TitleAlign,
+    menus: impl FnOnce(&mut egui::Ui, egui::Rect) -> f32,
+) -> TitleBarResponseWithHelp {
+    draw_title_bar(ui, bar, align, true, menus)
+}
+
+fn draw_title_bar(
+    ui: &mut egui::Ui,
+    bar: TitleBar<'_>,
+    align: TitleAlign,
+    show_help: bool,
+    menus: impl FnOnce(&mut egui::Ui, egui::Rect) -> f32,
+) -> TitleBarResponseWithHelp {
     let style = bar.style;
     let height = style.height;
     let base = ui.scope_id().with(("spatial_ui_kit_title_bar", bar.id_salt));
-    let mut out = TitleBarResponse::default();
+    let mut out = TitleBarResponseWithHelp::default();
 
     // The frame's inner margin is SDB's 4 points on each side, none vertical.
     let mut frame =
@@ -291,13 +322,21 @@ pub fn title_bar_aligned(
                 ui.cursor().min,
                 egui::vec2(ui.available_width(), height),
             );
-            out.row = Some(row);
+            out.title_bar.row = Some(row);
             let switch_width = if bar.switches.is_some() {
                 switches_width(ui)
             } else {
                 0.0
             };
-            let button_area = style.button_width * 3.0 + switch_width;
+            // Keep all four hit targets in the row when the title and menus
+            // have run out of space.
+            let (button_width, buttons_width) = if show_help {
+                let width = style.button_width.min(row.width() / 4.0);
+                (width, width * 4.0)
+            } else {
+                (style.button_width, style.button_width * 3.0)
+            };
+            let button_area = buttons_width + switch_width;
             let drag_rect = egui::Rect::from_min_size(
                 row.min,
                 egui::vec2((row.width() - button_area).max(0.0), height),
@@ -317,6 +356,9 @@ pub fn title_bar_aligned(
             let mut titles_right = drag_rect.left();
             let mut menus_left = row.left();
             ui.horizontal_centered(|ui| {
+                if show_help {
+                    ui.set_clip_rect(ui.clip_rect().intersect(drag_rect));
+                }
                 if let Some(icon) = bar.icon {
                     ui.add_space(style.icon_gap_before);
                     let side = egui::vec2(style.icon_size, style.icon_size);
@@ -346,7 +388,13 @@ pub fn title_bar_aligned(
 
             // The document title sits in the free strip: from just after the
             // menus to just before the switches, and never over them.
-            let labels_right = drag_rect.right() - TITLE_GAP;
+            let star_text = || egui::RichText::new("*").text_style(egui::TextStyle::Button);
+            let title_gap = if show_help {
+                TITLE_GAP.max(galley_width(ui, star_text()) + 2.0)
+            } else {
+                TITLE_GAP
+            };
+            let labels_right = drag_rect.right() - title_gap;
             let titles_left = (titles_right + 2.0).min(labels_right);
             let title = bar.title;
             let natural = if title.is_empty() {
@@ -405,10 +453,7 @@ pub fn title_bar_aligned(
                 // never cut.
                 if bar.unsaved {
                     let star_left = left + natural.min(width);
-                    let star_width = galley_width(
-                        ui,
-                        egui::RichText::new("*").text_style(egui::TextStyle::Button),
-                    );
+                    let star_width = galley_width(ui, star_text());
                     let star_rect = egui::Rect::from_min_size(
                         egui::pos2(star_left, drag_rect.top()),
                         egui::vec2(star_width, height),
@@ -416,10 +461,7 @@ pub fn title_bar_aligned(
                     ui.scope_builder(egui::UiBuilder::new().max_rect(star_rect), |ui| {
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new("*").text_style(egui::TextStyle::Button),
-                                )
-                                .wrap_mode(egui::TextWrapMode::Extend),
+                                egui::Label::new(star_text()).wrap_mode(egui::TextWrapMode::Extend),
                             );
                         });
                     });
@@ -450,7 +492,7 @@ pub fn title_bar_aligned(
             }
 
             if let Some(sw) = bar.switches {
-                switches(ui, base, row, style.button_width, sw, &mut out);
+                switches(ui, base, row, buttons_width, sw, &mut out.title_bar);
             }
 
             // Added last, so the window buttons always take their own clicks.
@@ -459,13 +501,16 @@ pub fn title_bar_aligned(
                 ButtonKind::Close,
                 ButtonKind::Maximize,
                 ButtonKind::Minimize,
-            ] {
+            ]
+            .into_iter()
+            .chain(show_help.then_some(ButtonKind::Help))
+            {
                 let rect = egui::Rect::from_min_size(
-                    egui::pos2(next_right - style.button_width, row.top()),
-                    egui::vec2(style.button_width, height),
+                    egui::pos2(next_right - button_width, row.top()),
+                    egui::vec2(button_width, height),
                 );
-                next_right -= style.button_width;
-                window_button(ui, base, rect, kind);
+                next_right -= button_width;
+                out.help_clicked |= window_button(ui, base, rect, kind);
             }
         });
     out
@@ -507,7 +552,7 @@ fn switches(
     ui: &mut egui::Ui,
     base: egui::Id,
     row: egui::Rect,
-    button_width: f32,
+    buttons_width: f32,
     sw: TitleSwitches<'_>,
     out: &mut TitleBarResponse,
 ) {
@@ -518,9 +563,9 @@ fn switches(
     // With the help switch hidden, the menu switch ends where the help switch
     // ended, next to the window buttons.
     let menu_left = if help_hidden {
-        row.right() - button_width * 3.0 - menu_size.x
+        row.right() - buttons_width - menu_size.x
     } else {
-        row.right() - button_width * 3.0 - switches_width(ui) + gap
+        row.right() - buttons_width - switches_width(ui) + gap
     };
     let menu_pill = egui::Rect::from_min_size(
         egui::pos2(menu_left, row.center().y - menu_size.y / 2.0),
@@ -714,14 +759,14 @@ fn toggle_maximized(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
 }
 
-fn window_button(ui: &mut egui::Ui, base: egui::Id, rect: egui::Rect, kind: ButtonKind) {
+fn window_button(ui: &mut egui::Ui, base: egui::Id, rect: egui::Rect, kind: ButtonKind) -> bool {
     let response = ui.interact(
         rect,
         base.with(("window_button", kind as u8)),
         egui::Sense::click(),
     );
-    // Close turns red on hover, as on native Windows 11; the other two use the
-    // theme's own hover fill.
+    // Close turns red on hover, as on native Windows 11. The other buttons
+    // use the theme's own hover fill.
     if response.hovered() {
         let hover_background = if kind == ButtonKind::Close {
             crate::interface_tokens::interface_colors(ui.ctx()).close_hover
@@ -732,6 +777,8 @@ fn window_button(ui: &mut egui::Ui, base: egui::Id, rect: egui::Rect, kind: Butt
     }
     let stroke_color = if response.hovered() && kind == ButtonKind::Close {
         crate::interface_tokens::interface_colors(ui.ctx()).text_strong
+    } else if response.hovered() && kind == ButtonKind::Help {
+        ui.visuals().strong_text_color()
     } else {
         ui.visuals().text_color()
     };
@@ -756,16 +803,39 @@ fn window_button(ui: &mut egui::Ui, base: egui::Id, rect: egui::Rect, kind: Butt
         }
         // The X sits on the middle 60% of the glyph box, as in the app it was ported from.
         ButtonKind::Close => glyphs::close_x(ui.painter(), icon.shrink(GLYPH_SIDE * 0.2), stroke_color),
-    }
-    if response.clicked() {
-        match kind {
-            ButtonKind::Minimize => ui
-                .ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-            ButtonKind::Maximize => toggle_maximized(ui.ctx()),
-            ButtonKind::Close => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+        ButtonKind::Help => {
+            // Match the ring and lowercase i in SpatialHatchKit's Hatch Angles.
+            let scale = rect.width().min(rect.height()).clamp(0.0, 16.0) / 16.0;
+            if scale > 0.0 {
+                let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                painter.circle_stroke(rect.center(), 7.5 * scale, stroke);
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "i",
+                    egui::FontId::proportional(12.0 * scale),
+                    stroke_color,
+                );
+            }
         }
     }
+    let response = if kind == ButtonKind::Help {
+        response.hover_hint("Help (F1)")
+    } else {
+        response
+    };
+    if !response.clicked() {
+        return false;
+    }
+    match kind {
+        ButtonKind::Minimize => ui
+            .ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+        ButtonKind::Maximize => toggle_maximized(ui.ctx()),
+        ButtonKind::Close => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+        ButtonKind::Help => return true,
+    }
+    false
 }
 
 #[cfg(test)]
@@ -1314,6 +1384,205 @@ mod tests {
     ) -> (egui::FullOutput, TitleBarResponse) {
         let _ = frame_aligned(ctx, setup, width, align, Vec::new());
         frame_aligned(ctx, setup, width, align, Vec::new())
+    }
+
+    fn help_frame(
+        ctx: &egui::Context,
+        setup: &Setup,
+        width: f32,
+        align: TitleAlign,
+        events: Vec<Event>,
+    ) -> (egui::FullOutput, TitleBarResponseWithHelp) {
+        let mut response = TitleBarResponseWithHelp::default();
+        let output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 300.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                response = title_bar_with_help(ui, bar_for(setup), align, menu_titles);
+            },
+        );
+        (crate::layout_output(output), response)
+    }
+
+    fn pointer_button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn commands(output: &egui::FullOutput) -> &[egui::ViewportCommand] {
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(&[], |viewport| viewport.commands.as_slice())
+    }
+
+    #[test]
+    fn the_default_bar_has_no_help_button() {
+        let ctx = egui::Context::default();
+        let setup = Setup::new("Drawing 1");
+        let (output, response) = settled(&ctx, &setup, 1200.0);
+        assert!(find(&texts(&output), "i").is_none());
+        assert_eq!(
+            response,
+            TitleBarResponse {
+                menu_hidden_chosen: None,
+                help_chosen: None,
+                row: response.row,
+            }
+        );
+        let _ = help_frame(&ctx, &setup, 1200.0, TitleAlign::Center, Vec::new());
+        let (output, _) = settled(&ctx, &setup, 1200.0);
+        assert!(
+            find(&texts(&output), "i").is_none(),
+            "the opt-in is per draw"
+        );
+    }
+
+    #[test]
+    fn help_ring_is_one_window_button_width_left_of_minimize() {
+        let ctx = egui::Context::default();
+        let mut setup = Setup::new("Drawing 1");
+        setup.switches = false;
+        let align = TitleAlign::Center;
+        let width = 1200.0;
+        let _ = help_frame(&ctx, &setup, width, align, Vec::new());
+        let (output, response) = help_frame(&ctx, &setup, width, align, Vec::new());
+        let row = response.title_bar.row.expect("title row");
+        let ring = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Circle(circle) if (circle.radius - 7.5).abs() < 0.01 => Some(circle.center),
+                _ => None,
+            })
+            .expect("Help ring");
+        let minimize = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::LineSegment { points: [a, b], .. }
+                    if a.y == b.y && (b.x - a.x - GLYPH_SIDE).abs() < 0.01 =>
+                {
+                    Some((a.x + b.x) * 0.5)
+                }
+                _ => None,
+            })
+            .expect("Minimize line");
+        assert!(find(&texts(&output), "i").unwrap().contains(ring));
+        assert!((ring.y - row.center().y).abs() < 0.01);
+        assert!((minimize - ring.x - setup.style.button_width).abs() < 0.01);
+        assert!(!response.help_clicked);
+    }
+
+    #[test]
+    fn clicking_help_reports_only_on_release_and_dragging_from_it_does_not_move_the_window() {
+        let ctx = egui::Context::default();
+        let mut setup = Setup::new("Drawing 1");
+        setup.switches = false;
+        let align = TitleAlign::Center;
+        let width = 1200.0;
+        let _ = help_frame(&ctx, &setup, width, align, Vec::new());
+        let (output, _) = help_frame(&ctx, &setup, width, align, Vec::new());
+        let help = find(&texts(&output), "i").expect("Help glyph").center();
+        let into_title = help - vec2(100.0, 0.0);
+        for (events, clicked) in [
+            (vec![Event::PointerMoved(help)], false),
+            (vec![pointer_button(help, true)], false),
+            (vec![pointer_button(help, false)], true),
+            (Vec::new(), false),
+            (vec![pointer_button(help, true)], false),
+            (vec![Event::PointerMoved(into_title)], false),
+            (vec![pointer_button(into_title, false)], false),
+        ] {
+            let (output, response) = help_frame(&ctx, &setup, width, align, events);
+            assert_eq!(response.help_clicked, clicked);
+            assert!(commands(&output).iter().all(|command| !matches!(
+                command,
+                egui::ViewportCommand::StartDrag | egui::ViewportCommand::Minimized(_)
+            )));
+        }
+
+        let (press, _) = help_frame(
+            &ctx,
+            &setup,
+            width,
+            align,
+            vec![pointer_button(into_title, true)],
+        );
+        let (drag, _) = help_frame(
+            &ctx,
+            &setup,
+            width,
+            align,
+            vec![Event::PointerMoved(into_title - vec2(30.0, 0.0))],
+        );
+        assert!(commands(&press)
+            .iter()
+            .chain(commands(&drag))
+            .any(|command| matches!(command, egui::ViewportCommand::StartDrag)));
+    }
+
+    #[test]
+    fn help_stays_inside_a_narrow_row_and_clear_of_either_title_alignment() {
+        for align in [TitleAlign::Center, TitleAlign::AfterMenus] {
+            let ctx = egui::Context::default();
+            let mut setup = Setup::new("Drawing 1 With A Long Name");
+            setup.unsaved = true;
+            setup.secondary = "Saved 2 minutes ago".to_owned();
+            for width in [1200.0, 560.0, 120.0] {
+                let _ = help_frame(&ctx, &setup, width, align, Vec::new());
+                let (output, response) = help_frame(&ctx, &setup, width, align, Vec::new());
+                let row = response.title_bar.row.expect("title row");
+                let slot = setup.style.button_width.min(row.width() / 4.0);
+                let painted = texts(&output);
+                if width == 1200.0 {
+                    assert!(find(&painted, &setup.title).is_some());
+                    assert!(find(&painted, "*").is_some());
+                }
+                let info = find(&painted, "i").expect("Help remains visible");
+                assert!(row.contains_rect(info));
+                assert!((info.center().x - (row.right() - 3.5 * slot)).abs() < 0.5);
+                for (text, rect) in &painted {
+                    if text.starts_with("Drawing") || text.starts_with("Saved") || text == "*" {
+                        assert!(rect.right() <= row.right() - 4.0 * slot);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn help_names_f1_on_hover_and_leaves_the_key_to_the_host() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let setup = Setup::new("Drawing 1");
+        let width = 1200.0;
+        let align = TitleAlign::Center;
+        let _ = help_frame(&ctx, &setup, width, align, Vec::new());
+        let (output, _) = help_frame(&ctx, &setup, width, align, Vec::new());
+        let help = find(&texts(&output), "i").expect("Help glyph").center();
+        let _ = help_frame(&ctx, &setup, width, align, vec![Event::PointerMoved(help)]);
+        let shown = (0..30).any(|_| {
+            let (output, _) = help_frame(&ctx, &setup, width, align, Vec::new());
+            find(&texts(&output), "Help (F1)").is_some()
+        });
+        assert!(shown, "Help should show the kit hover hint");
+        let f1 = Event::Key {
+            key: egui::Key::F1,
+            physical_key: Some(egui::Key::F1),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (_, response) = help_frame(&ctx, &setup, width, align, vec![f1]);
+        assert!(!response.help_clicked);
     }
 
     #[test]
