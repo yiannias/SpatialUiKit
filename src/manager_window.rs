@@ -118,11 +118,23 @@ pub fn layout(window: Rect, scale: f32) -> ManagerLayout {
 /// still takes its 30% share of the window and never goes under its least
 /// width; only the cap moves.
 pub fn layout_with_list_width(window: Rect, scale: f32, list_width: f32) -> ManagerLayout {
+    layout_with_list_width_and_margin(window, scale, list_width, MARGIN)
+}
+
+/// [`layout_with_list_width`] with the window's left and right edge margin set
+/// to `edge_margin` points at 100% (times `scale`) instead of [`MARGIN`]. The
+/// top and bottom measures do not change.
+pub fn layout_with_list_width_and_margin(
+    window: Rect,
+    scale: f32,
+    list_width: f32,
+    edge_margin: f32,
+) -> ManagerLayout {
     let footer_top = (window.bottom() - FOOTER_HEIGHT * scale).max(window.top());
     let footer = Rect::from_min_max(Pos2::new(window.left(), footer_top), window.max);
     let (left, right) = (
-        window.left() + MARGIN * scale,
-        window.right() - MARGIN * scale,
+        window.left() + edge_margin * scale,
+        window.right() - edge_margin * scale,
     );
     let top = window.top() + FRAME_TOP * scale;
     let bottom = (footer_top - GAP * scale).max(top);
@@ -238,6 +250,7 @@ pub struct ManagerWindow<'a> {
     footer: Footer<'a>,
     hints: FooterHints<'a>,
     list_width: f32,
+    edge_margin: f32,
     extra: Option<&'a mut dyn FnMut(&mut Ui)>,
 }
 
@@ -250,6 +263,7 @@ impl<'a> ManagerWindow<'a> {
             footer: Footer::default(),
             hints: FooterHints::default(),
             list_width: LIST_WIDTH,
+            edge_margin: MARGIN,
             extra: None,
         }
     }
@@ -278,6 +292,15 @@ impl<'a> ManagerWindow<'a> {
         self
     }
 
+    /// Sets the window's left and right edge margin in points at 100%,
+    /// [`MARGIN`] by default, scaled like [`MARGIN`]. It replaces [`MARGIN`]
+    /// for the list and side frames and the footer's text and buttons; the top
+    /// and bottom measures do not change.
+    pub fn edge_margin(mut self, points: f32) -> Self {
+        self.edge_margin = points;
+        self
+    }
+
     /// Draws small controls in the footer, after the zoom text.
     pub fn footer_extra(mut self, extra: &'a mut dyn FnMut(&mut Ui)) -> Self {
         self.extra = Some(extra);
@@ -296,6 +319,7 @@ impl<'a> ManagerWindow<'a> {
             footer,
             hints,
             list_width,
+            edge_margin,
             extra,
         } = self;
         let window = ui.available_rect_before_wrap();
@@ -311,7 +335,7 @@ impl<'a> ManagerWindow<'a> {
             let scale = crate::theme::current_text_scale(ui);
             ui.painter()
                 .rect_filled(window, 0.0, ui.visuals().panel_fill);
-            let parts = layout_with_list_width(window, scale, list_width);
+            let parts = layout_with_list_width_and_margin(window, scale, list_width, edge_margin);
             let mut contents = ManagerBody {
                 id,
                 zoom,
@@ -327,7 +351,17 @@ impl<'a> ManagerWindow<'a> {
                 .inner;
             let viewport = viewport_id(ui.ctx());
             ui.data_mut(|d| d.insert_temp(viewport, (id, state.unsaved)));
-            let pressed = draw_footer(ui, parts.footer, zoom, scale, &footer, hints, &state, extra);
+            let pressed = draw_footer(
+                ui,
+                parts.footer,
+                zoom,
+                scale,
+                edge_margin,
+                &footer,
+                hints,
+                &state,
+                extra,
+            );
             out.primary = pressed.primary;
             out.leading = pressed.leading;
             if pressed.close {
@@ -523,6 +557,7 @@ fn draw_footer(
     rect: Rect,
     zoom: f32,
     scale: f32,
+    edge_margin: f32,
     footer: &Footer<'_>,
     hints: FooterHints<'_>,
     state: &BodyState,
@@ -534,7 +569,7 @@ fn draw_footer(
     let mut pressed = Pressed::default();
     let size = FOOTER_BUTTON * scale;
     let bottom = rect.bottom() - FOOTER_BUTTON_BOTTOM * scale;
-    let mut right = rect.right() - MARGIN * scale;
+    let mut right = rect.right() - edge_margin * scale;
     let mut next = || {
         let slot = Rect::from_min_max(Pos2::new(right, bottom) - size, Pos2::new(right, bottom));
         right = slot.left() - FOOTER_BUTTON_GAP * scale;
@@ -570,7 +605,7 @@ fn draw_footer(
     // The zoom text, the small controls and the message share what is left.
     let middle = bottom - size.y / 2.0;
     let room = Rect::from_min_max(
-        Pos2::new(rect.left() + MARGIN * scale, middle - size.y / 2.0),
+        Pos2::new(rect.left() + edge_margin * scale, middle - size.y / 2.0),
         Pos2::new(right - GAP * scale, middle + size.y / 2.0),
     );
     if room.is_positive() {

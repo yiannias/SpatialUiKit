@@ -12,6 +12,7 @@ struct Window {
     footer: Footer<'static>,
     hints: FooterHints<'static>,
     list_width: f32,
+    edge_margin: Option<f32>,
     lines: usize,
     /// How much wider than its room each side row is.
     too_wide: f32,
@@ -31,6 +32,7 @@ impl Window {
             footer: Footer::default(),
             hints: FooterHints::default(),
             list_width: LIST_WIDTH,
+            edge_margin: None,
             lines: 3,
             too_wide: 0.0,
             side_rows: Vec::new(),
@@ -54,7 +56,7 @@ impl Window {
         let ctx = self.ctx.clone();
         let mut output = ManagerOutput::default();
         self.side_rows.clear();
-        let out = crate::layout_output(ctx.run_ui(
+        let out = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
                 time: Some(self.time),
@@ -62,9 +64,12 @@ impl Window {
                 ..Default::default()
             },
             |ui| {
-                let window = ManagerWindow::new(Id::unique("test"), self.saved_zoom)
+                let mut window = ManagerWindow::new(Id::unique("test"), self.saved_zoom)
                     .footer_hints(self.hints)
                     .list_width(self.list_width);
+                if let Some(margin) = self.edge_margin {
+                    window = window.edge_margin(margin);
+                }
                 output = window.footer(self.footer).show(ui, |ui, body| {
                     let column = ListColumn {
                         heading: "Dimension Styles",
@@ -102,8 +107,10 @@ impl Window {
                     self.state.clone()
                 });
             },
-        ));
-        (output, out.shapes.into_iter().map(|s| s.shape).collect())
+        );
+        let shapes = out.shapes.iter().map(|s| s.shape.clone()).collect();
+        out.drop_without_applying_deltas();
+        (output, shapes)
     }
 
     fn click(&mut self, at: Pos2) -> ManagerOutput {
@@ -763,6 +770,73 @@ fn the_drawn_frames_and_footer_buttons_match_the_layout() {
     for (label, button) in [("Apply", buttons[0]), ("Close", buttons[1])] {
         let caption = text(&shapes, label).expect(label);
         assert!(near(caption.center().x, button.center().x), "{label}");
+    }
+}
+
+#[test]
+fn without_an_edge_margin_the_frames_and_footer_stay_at_24() {
+    let zoom = 1.0;
+    let mut w = Window::new();
+    let (_, shapes) = w.frame(Vec::new());
+    let l = layout(Rect::from_min_size(Pos2::ZERO, SIZE), zoom);
+    let frames = outlines(&shapes, 1.0);
+    assert!(
+        frames
+            .iter()
+            .any(|r| near(r.left(), l.list.left()) && near(r.right(), l.list.right())),
+        "{frames:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|r| near(r.left(), l.side.left()) && near(r.right(), l.side.right())),
+        "{frames:?}"
+    );
+    let label = text(&shapes, &zoom_text(zoom)).expect("zoom text");
+    assert!(near(label.left(), MARGIN * zoom), "{label:?}");
+    let buttons = outlines(&shapes, 2.0);
+    assert_eq!(buttons.len(), 2);
+    assert!(near(buttons[0].right(), SIZE.x - MARGIN * zoom), "{buttons:?}");
+}
+
+#[test]
+fn an_edge_margin_sets_the_frames_and_footer_edges_at_any_scale() {
+    let margin = 14.0;
+    for scale in [1.0_f32, 1.25] {
+        let mut w = Window::new();
+        w.saved_zoom = scale;
+        w.edge_margin = Some(margin);
+        w.frame(Vec::new());
+        let (_, shapes) = w.frame(Vec::new());
+        let edge = margin * scale;
+        let window = Rect::from_min_size(Pos2::ZERO, SIZE);
+        let l = layout_with_list_width_and_margin(window, scale, LIST_WIDTH, margin);
+        assert!(near(l.list.left(), edge), "{scale}: {:?}", l.list);
+        assert!(near(l.side.right(), SIZE.x - edge), "{scale}: {:?}", l.side);
+        let default = layout(window, scale);
+        assert!(l.side.width() > default.side.width(), "{scale}");
+        assert!(
+            near(l.side.width() - default.side.width(), 2.0 * (MARGIN - margin) * scale),
+            "{scale}: {} vs {}",
+            l.side.width(),
+            default.side.width()
+        );
+        let frames = outlines(&shapes, 1.0);
+        assert!(
+            frames
+                .iter()
+                .any(|r| near(r.left(), edge) && near(r.right(), l.list.right())),
+            "{scale}: list frame {frames:?}"
+        );
+        assert!(
+            frames.iter().any(|r| near(r.right(), SIZE.x - edge)),
+            "{scale}: side frame {frames:?}"
+        );
+        let label = text(&shapes, &zoom_text(scale)).expect("zoom text");
+        assert!(near(label.left(), edge), "{scale}: footer text {label:?}");
+        let buttons = outlines(&shapes, 2.0 * scale);
+        assert_eq!(buttons.len(), 2, "{scale}: {buttons:?}");
+        assert!(near(buttons[0].right(), SIZE.x - edge), "{scale}: last button {buttons:?}");
     }
 }
 
