@@ -111,10 +111,28 @@ fn slot(key: &str) -> Id {
     super::rename_menu_id(key).with("host")
 }
 
-/// Whether the host is handling this list's context menu.
+/// Whether the host is handling this list's context menu. A later press in
+/// the menu's window dismisses an unanswered request.
 pub fn host_menu_is_open(ctx: &Context, key: &str) -> bool {
-    ctx.data(|data| data.get_temp::<Pending>(slot(key)))
-        .is_some()
+    let slot = slot(key);
+    dismiss_on_press(ctx, slot);
+    ctx.data(|data| data.get_temp::<Pending>(slot)).is_some()
+}
+
+fn dismiss_on_press(ctx: &Context, slot: Id) {
+    if !ctx.input(|input| input.pointer.any_pressed()) {
+        return;
+    }
+    let viewport = ctx.viewport_id();
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        let dismiss = data.get_temp::<Pending>(slot).is_some_and(|pending| {
+            pending.request.viewport() == viewport && pending.offered_frame != frame
+        });
+        if dismiss {
+            data.remove::<Pending>(slot);
+        }
+    });
 }
 
 pub(super) fn offer(
@@ -158,9 +176,10 @@ pub(super) fn offer(
 }
 
 pub(super) fn take_reply(ctx: &Context, key: &str) -> Option<(String, MenuAction)> {
+    let slot = slot(key);
+    dismiss_on_press(ctx, slot);
     let frame = ctx.cumulative_frame_nr();
     ctx.data_mut(|data| {
-        let slot = slot(key);
         let pending = data.get_temp::<Pending>(slot)?;
         if pending.offered_frame == frame {
             return None;
@@ -174,6 +193,7 @@ pub(super) fn take_reply(ctx: &Context, key: &str) -> Option<(String, MenuAction
 /// Queues one reply for the next list frame. Use `None` for dismissal.
 /// Returns false for a stale token, a duplicate reply, or an unavailable item.
 pub fn reply_to_host_menu(ctx: &Context, id: MenuRequestId, choice: Option<MenuAction>) -> bool {
+    dismiss_on_press(ctx, id.slot);
     let accepted = ctx.data_mut(|data| {
         let Some(mut pending) = data.get_temp::<Pending>(id.slot) else {
             return false;
@@ -238,6 +258,81 @@ mod tests {
             );
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn an_unanswered_menu_expires_on_a_later_press_in_its_window() {
+        let ctx = Context::default();
+        let key = "abandoned-menu";
+        let root = ViewportId::ROOT;
+        let other = ViewportId::from_hash_of("other window");
+        let buttons = |button, pressed| Event::PointerButton {
+            pos: Pos2::new(20.0, 30.0),
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let run = |viewport_id, events, draw: &mut dyn FnMut()| {
+            let mut input = RawInput {
+                viewport_id,
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(other, Default::default());
+            ctx.run_ui(input, |_| draw()).drop_without_applying_deltas();
+        };
+        let mut issued = None;
+        run(
+            root,
+            vec![buttons(PointerButton::Secondary, true)],
+            &mut || {
+                assert!(offer(
+                    &ctx,
+                    key,
+                    "Brick".into(),
+                    Pos2::new(20.0, 30.0),
+                    vec![MenuItem::action(MenuAction::Rename, "Rename", true)],
+                    &mut |request| {
+                        issued = Some(request.id());
+                        true
+                    },
+                ));
+                assert!(
+                    host_menu_is_open(&ctx, key),
+                    "the opening press cannot dismiss it"
+                );
+            },
+        );
+        run(
+            root,
+            vec![buttons(PointerButton::Secondary, false)],
+            &mut || {
+                assert!(host_menu_is_open(&ctx, key), "a release keeps it open");
+            },
+        );
+        run(
+            other,
+            vec![buttons(PointerButton::Primary, true)],
+            &mut || {
+                assert!(
+                    host_menu_is_open(&ctx, key),
+                    "another window cannot dismiss it"
+                );
+            },
+        );
+        run(
+            root,
+            vec![buttons(PointerButton::Primary, true)],
+            &mut || {
+                assert!(!host_menu_is_open(&ctx, key));
+                assert!(!reply_to_host_menu(
+                    &ctx,
+                    issued.unwrap(),
+                    Some(MenuAction::Rename)
+                ));
+                assert_eq!(take_reply(&ctx, key), None);
+            },
+        );
     }
 
     #[test]
