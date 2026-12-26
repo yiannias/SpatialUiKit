@@ -17,7 +17,7 @@ pub enum BareUnit {
 /// `bare`; suffixes `mm`, `cm`, `m`, `in`, and `ft` specify their own units.
 pub fn parse_length_mm(text: &str, bare: BareUnit) -> Option<f64> {
     let text = text.trim();
-    if text.is_empty() {
+    if text.is_empty() || has_doubled_hyphen(text) {
         return None;
     }
     let lower = text.to_ascii_lowercase();
@@ -55,6 +55,17 @@ pub fn parse_length_mm(text: &str, bare: BareUnit) -> Option<f64> {
 
 fn finite(value: f64) -> Option<f64> {
     value.is_finite().then_some(value)
+}
+
+fn has_doubled_hyphen(s: &str) -> bool {
+    let mut previous_was_hyphen = false;
+    for ch in s.chars().filter(|ch| !ch.is_whitespace()) {
+        if ch == '-' && previous_was_hyphen {
+            return true;
+        }
+        previous_was_hyphen = ch == '-';
+    }
+    false
 }
 
 fn strip_valid_thousands_commas(s: &str) -> Option<String> {
@@ -157,12 +168,13 @@ fn parse_architectural_inches(s: &str) -> Option<f64> {
 fn split_feet_inches_words(lower: &str) -> Option<(&str, &str, bool)> {
     let ft = lower.find("ft")?;
     let feet_raw = lower[..ft].trim();
-    let inches = lower[ft + 2..].trim().strip_suffix("in")?.trim();
+    let rest = lower[ft + 2..].trim().strip_suffix("in")?.trim();
     let (negative, feet) = if let Some(rest) = feet_raw.strip_prefix('-') {
         (true, rest.trim())
     } else {
         (false, feet_raw)
     };
+    let inches = rest.strip_prefix('-').unwrap_or(rest).trim();
     (!feet.is_empty()).then_some((feet, inches, negative))
 }
 
@@ -194,6 +206,9 @@ mod tests {
         assert!((mm("1in", b) - 25.4).abs() < 1e-9);
         assert!((mm("1ft", b) - 304.8).abs() < 1e-9);
         assert!((mm("1 ft 6 in", b) - 457.2).abs() < 1e-9);
+        assert!((mm("1ft-6in", b) - 457.2).abs() < 1e-9);
+        assert!((mm("1 ft - 6 in", b) - 457.2).abs() < 1e-9);
+        assert!((mm("1ft-6 1/2in", b) - 469.9).abs() < 1e-9);
     }
 
     #[test]
@@ -203,11 +218,27 @@ mod tests {
         assert_eq!(mm("0", BareUnit::Millimeters), 0.0);
         assert_eq!(mm("-2", BareUnit::Millimeters), -2.0);
         assert!((mm("-1'6\"", BareUnit::Millimeters) + 457.2).abs() < 1e-9);
+        assert!((mm("-1ft-6in", BareUnit::Millimeters) + 457.2).abs() < 1e-9);
+        assert!((mm("-1 ft - 6 in", BareUnit::Millimeters) + 457.2).abs() < 1e-9);
     }
 
     #[test]
     fn rejects_invalid_text_and_non_finite_results() {
-        for s in ["", "abc", "1/", "/2", "1/0", "1,5", "1''", "--1", "1e999"] {
+        for s in [
+            "",
+            "abc",
+            "1/",
+            "/2",
+            "1/0",
+            "1,5",
+            "1''",
+            "--1",
+            "1--1/2",
+            "1--1/2\"",
+            "1 - -1/2",
+            "1ft--6in",
+            "1e999",
+        ] {
             assert!(parse_length_mm(s, BareUnit::Millimeters).is_none(), "{s:?}");
         }
     }
