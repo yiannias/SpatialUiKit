@@ -34,6 +34,7 @@ mod centring {
 }
 pub mod interface_tokens;
 pub mod layers;
+pub mod length_text;
 pub mod link_lists;
 pub mod list_nav;
 pub mod list_rows;
