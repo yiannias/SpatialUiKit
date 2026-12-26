@@ -59,10 +59,13 @@ pub const SUBHEADING_SIZE: f32 = 12.0;
 pub const SUBHEADING_SHIFT: f32 = 8.0;
 /// The footer, from its line to the window's bottom.
 pub const FOOTER_HEIGHT: f32 = 56.0;
+/// The footer's height and the space under its buttons when even margins are on.
+const EVEN_FOOTER_HEIGHT: f32 = 62.0;
 /// A footer button, the gap between two, and the space under them.
 pub const FOOTER_BUTTON: Vec2 = Vec2::new(120.0, 34.0);
 pub const FOOTER_BUTTON_GAP: f32 = 8.0;
 pub const FOOTER_BUTTON_BOTTOM: f32 = 12.0;
+const EVEN_FOOTER_BUTTON_BOTTOM: f32 = 14.0;
 /// The scroll bar: its width, its space to the frame, and to the contents.
 pub const SCROLL_BAR: f32 = 7.5;
 pub const SCROLL_TO_FRAME: f32 = 6.5;
@@ -118,19 +121,20 @@ pub fn layout(window: Rect, scale: f32) -> ManagerLayout {
 /// still takes its 30% share of the window and never goes under its least
 /// width; only the cap moves.
 pub fn layout_with_list_width(window: Rect, scale: f32, list_width: f32) -> ManagerLayout {
-    layout_with_list_width_and_margin(window, scale, list_width, MARGIN)
+    layout_with_list_width_and_margin(window, scale, list_width, MARGIN, FOOTER_HEIGHT)
 }
 
 /// [`layout_with_list_width`] with the window's left and right edge margin set
-/// to `edge_margin` points at 100% (times `scale`) instead of [`MARGIN`]. The
-/// top and bottom measures do not change.
-pub fn layout_with_list_width_and_margin(
+/// to `edge_margin` points at 100% (times `scale`) instead of [`MARGIN`], and a
+/// footer `footer_height` points tall at 100%. The top measure does not change.
+fn layout_with_list_width_and_margin(
     window: Rect,
     scale: f32,
     list_width: f32,
     edge_margin: f32,
+    footer_height: f32,
 ) -> ManagerLayout {
-    let footer_top = (window.bottom() - FOOTER_HEIGHT * scale).max(window.top());
+    let footer_top = (window.bottom() - footer_height * scale).max(window.top());
     let footer = Rect::from_min_max(Pos2::new(window.left(), footer_top), window.max);
     let (left, right) = (
         window.left() + edge_margin * scale,
@@ -251,6 +255,7 @@ pub struct ManagerWindow<'a> {
     hints: FooterHints<'a>,
     list_width: f32,
     edge_margin: f32,
+    even_margins: bool,
     extra: Option<&'a mut dyn FnMut(&mut Ui)>,
 }
 
@@ -264,6 +269,7 @@ impl<'a> ManagerWindow<'a> {
             hints: FooterHints::default(),
             list_width: LIST_WIDTH,
             edge_margin: MARGIN,
+            even_margins: false,
             extra: None,
         }
     }
@@ -292,11 +298,23 @@ impl<'a> ManagerWindow<'a> {
         self
     }
 
+    /// Turns on equal edge gaps, off by default. Every edge gap matches the
+    /// [`GAP`] between a frame and the footer's line (14 at 100%, scaled): the
+    /// left and right margin is [`GAP`], the footer's words and buttons sit
+    /// [`GAP`] in from the window's sides, the side keeps [`GAP`] at its right
+    /// while nothing scrolls, and the footer is 62 tall with its buttons 14
+    /// above the window's bottom, so 14 sits above and below them. Off, every
+    /// measure is the original one.
+    pub fn even_margins(mut self, on: bool) -> Self {
+        self.even_margins = on;
+        self.edge_margin(if on { GAP } else { MARGIN })
+    }
+
     /// Sets the window's left and right edge margin in points at 100%,
     /// [`MARGIN`] by default, scaled like [`MARGIN`]. It replaces [`MARGIN`]
     /// for the list and side frames and the footer's text and buttons; the top
     /// and bottom measures do not change.
-    pub fn edge_margin(mut self, points: f32) -> Self {
+    fn edge_margin(mut self, points: f32) -> Self {
         self.edge_margin = points;
         self
     }
@@ -320,6 +338,7 @@ impl<'a> ManagerWindow<'a> {
             hints,
             list_width,
             edge_margin,
+            even_margins,
             extra,
         } = self;
         let window = ui.available_rect_before_wrap();
@@ -335,13 +354,30 @@ impl<'a> ManagerWindow<'a> {
             let scale = crate::theme::current_text_scale(ui);
             ui.painter()
                 .rect_filled(window, 0.0, ui.visuals().panel_fill);
-            let parts = layout_with_list_width_and_margin(window, scale, list_width, edge_margin);
+            let footer_height = if even_margins {
+                EVEN_FOOTER_HEIGHT
+            } else {
+                FOOTER_HEIGHT
+            };
+            let button_bottom = if even_margins {
+                EVEN_FOOTER_BUTTON_BOTTOM
+            } else {
+                FOOTER_BUTTON_BOTTOM
+            };
+            let parts = layout_with_list_width_and_margin(
+                window,
+                scale,
+                list_width,
+                edge_margin,
+                footer_height,
+            );
             let mut contents = ManagerBody {
                 id,
                 zoom,
                 scale,
                 parts,
                 side_top: parts.side.top(),
+                even_margins,
             };
             let above = Rect::from_min_max(window.min, parts.footer.right_top());
             let state = ui
@@ -357,6 +393,7 @@ impl<'a> ManagerWindow<'a> {
                 zoom,
                 scale,
                 edge_margin,
+                button_bottom,
                 &footer,
                 hints,
                 &state,
@@ -558,6 +595,7 @@ fn draw_footer(
     zoom: f32,
     scale: f32,
     edge_margin: f32,
+    button_bottom: f32,
     footer: &Footer<'_>,
     hints: FooterHints<'_>,
     state: &BodyState,
@@ -568,7 +606,7 @@ fn draw_footer(
 
     let mut pressed = Pressed::default();
     let size = FOOTER_BUTTON * scale;
-    let bottom = rect.bottom() - FOOTER_BUTTON_BOTTOM * scale;
+    let bottom = rect.bottom() - button_bottom * scale;
     let mut right = rect.right() - edge_margin * scale;
     let mut next = || {
         let slot = Rect::from_min_max(Pos2::new(right, bottom) - size, Pos2::new(right, bottom));
@@ -702,6 +740,7 @@ pub struct ManagerBody {
     scale: f32,
     parts: ManagerLayout,
     side_top: f32,
+    even_margins: bool,
 }
 
 impl ManagerBody {
@@ -1078,8 +1117,14 @@ impl ManagerBody {
 
     /// The framed side, filling what the previews left. Its contents scroll up
     /// and down, with the bar inside the frame, and must fit its width; put a
-    /// part that cannot in [`sideways`].
+    /// part that cannot in [`sideways`]. With [`ManagerWindow::even_margins`]
+    /// on, this behaves as the even-margin side: they sit [`SIDE_INSET`] from
+    /// the frame at the right too while nothing scrolls, and exactly as before
+    /// while the bar shows.
     pub fn side<R>(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
+        if self.even_margins {
+            return self.side_even(ui, contents);
+        }
         let s = self.scale;
         let mut frame = self.parts.side;
         frame.min.y = self.side_top.min(frame.bottom());
@@ -1107,7 +1152,7 @@ impl ManagerBody {
     /// the scale) of slack, so contents near the height cannot make the bar
     /// flicker. The scroll area keeps the same id salt as [`Self::side`], so a
     /// side keeps its scroll position.
-    pub fn side_even<R>(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    fn side_even<R>(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
         let s = self.scale;
         let mut frame = self.parts.side;
         frame.min.y = self.side_top.min(frame.bottom());
