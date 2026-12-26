@@ -304,7 +304,10 @@ impl<'a> ManagerWindow<'a> {
     /// [`GAP`] in from the window's sides, the side keeps [`GAP`] at its right
     /// while nothing scrolls, and the footer is 62 tall with its buttons 14
     /// above the window's bottom, so 14 sits above and below them. Off, every
-    /// measure is the original one.
+    /// measure is the original one. Of the side methods, only
+    /// [`ManagerBody::side`] follows the switch: [`ManagerBody::side_list`],
+    /// [`ManagerBody::side_with_search`], and [`ManagerBody::side_with_row`]
+    /// keep their own layout.
     pub fn even_margins(mut self, on: bool) -> Self {
         self.even_margins = on;
         self.edge_margin(if on { GAP } else { MARGIN })
@@ -743,6 +746,30 @@ pub struct ManagerBody {
     even_margins: bool,
 }
 
+/// The even-margin side's scroll bar memory, kept in egui's temporary data.
+#[derive(Clone, Copy, Debug, Default)]
+struct EvenSideBar {
+    /// Whether the bar was drawn on the last frame.
+    shown: bool,
+    /// The contents' height measured in bar mode when the bar was last taken
+    /// away, waiting to see whether the wider room still holds them.
+    taken_height: Option<f32>,
+    /// The room size and bar-mode contents height at which taking the bar
+    /// away failed, so that pair is not tried again.
+    lock: Option<(Vec2, f32)>,
+}
+
+impl EvenSideBar {
+    /// Whether `lock` matches `room_size` and `height` (within 0.5).
+    fn locked(&self, room_size: Vec2, height: f32) -> bool {
+        self.lock.is_some_and(|(locked_room, locked_height)| {
+            (locked_room.x - room_size.x).abs() <= 0.5
+                && (locked_room.y - room_size.y).abs() <= 0.5
+                && (locked_height - height).abs() <= 0.5
+        })
+    }
+}
+
 impl ManagerBody {
     /// The window's own zoom, for contents laid out in fixed measurements.
     pub fn zoom(&self) -> f32 {
@@ -1148,10 +1175,11 @@ impl ManagerBody {
     ///
     /// Whether the bar is needed is known only after drawing, so the choice is
     /// remembered in egui's temporary data under the side's id and a repaint is
-    /// requested when it changes. Coming back to no bar needs 16 points (times
-    /// the scale) of slack, so contents near the height cannot make the bar
-    /// flicker. The scroll area keeps the same id salt as [`Self::side`], so a
-    /// side keeps its scroll position.
+    /// requested when it flips. Contents that fit in the bar's narrower room
+    /// but grow taller when the bar is taken away try once; the room size and
+    /// bar-mode height that failed are locked so they do not flicker, and a
+    /// resize or a change of contents tries again. The scroll area keeps the
+    /// same id salt as [`Self::side`], so a side keeps its scroll position.
     fn side_even<R>(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
         let s = self.scale;
         let mut frame = self.parts.side;
@@ -1160,8 +1188,12 @@ impl ManagerBody {
         let inset = SIDE_INSET * s;
         let id = self.id.with("side");
         let bar_key = id.with("scroll_bar");
-        let had_bar = ui.data(|d| d.get_temp::<bool>(bar_key)).unwrap_or(false);
+        let mut bar = ui
+            .data(|d| d.get_temp::<EvenSideBar>(bar_key))
+            .unwrap_or_default();
+        let had_bar = bar.shown;
         let room_height = (frame.height() - 2.0 * inset).max(0.0);
+        let fitted_room = Vec2::new((frame.width() - 2.0 * inset).max(0.0), room_height);
         let (value, want_bar) = if had_bar {
             let room = Rect::from_min_max(
                 frame.min + Vec2::splat(inset),
@@ -1172,8 +1204,16 @@ impl ManagerBody {
                     scroll_in_measured(ui, id, room, s, contents)
                 })
                 .inner;
-            // At least 16 points shorter than the room: give the bar back.
-            (value, height > room_height - 16.0 * s)
+            if height <= room_height + 0.5 {
+                if bar.locked(fitted_room, height) {
+                    (value, true)
+                } else {
+                    bar.taken_height = Some(height);
+                    (value, false)
+                }
+            } else {
+                (value, true)
+            }
         } else {
             let room = Rect::from_min_max(
                 frame.min + Vec2::splat(inset),
@@ -1184,13 +1224,22 @@ impl ManagerBody {
                     fitted_in(ui, room, contents)
                 })
                 .inner;
-            // Taller than the room: bring the bar in.
-            (value, height > room_height)
+            if height > room_height {
+                if let Some(taken) = bar.taken_height.take() {
+                    bar.lock = Some((fitted_room, taken));
+                }
+                (value, true)
+            } else {
+                bar.taken_height = None;
+                bar.lock = None;
+                (value, false)
+            }
         };
+        bar.shown = want_bar;
         if want_bar != had_bar {
-            ui.data_mut(|d| d.insert_temp(bar_key, want_bar));
             ui.ctx().request_repaint();
         }
+        ui.data_mut(|d| d.insert_temp(bar_key, bar));
         value
     }
 

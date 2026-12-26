@@ -945,6 +945,18 @@ fn contents_that_are_too_wide_never_push_the_bar_out_of_the_frame() {
     }
 }
 
+/// What an `EvenSide`'s contents draw.
+#[derive(Clone, Copy)]
+enum EvenSideContents {
+    /// One row filling the width, `height` points tall at 100% (times the zoom).
+    Row,
+    /// A fixed block `block` points tall at 100%, then a filler that takes what
+    /// is left of the room.
+    FillAndBlock(f32),
+    /// One row whose height is `available_width * slope`, taller when wider.
+    WidthDependent(f32),
+}
+
 /// One side in a fixed context, drawn through the window's `even_margins`
 /// switch, with one content rect `height` points tall at 100% (times the
 /// scale). Keeps the rect the contents took, to read its margins.
@@ -953,6 +965,8 @@ struct EvenSide {
     time: f64,
     zoom: f32,
     even: bool,
+    size: Vec2,
+    contents: EvenSideContents,
     height: f32,
     row: Rect,
 }
@@ -966,6 +980,8 @@ impl EvenSide {
             time: 0.0,
             zoom,
             even,
+            size: SIZE,
+            contents: EvenSideContents::Row,
             height: 30.0,
             row: Rect::NOTHING,
         }
@@ -973,11 +989,12 @@ impl EvenSide {
 
     fn frame(&mut self) {
         self.time += 0.05;
-        let (even, zoom, height) = (self.even, self.zoom, self.height);
+        let (even, zoom, height, size, contents) =
+            (self.even, self.zoom, self.height, self.size, self.contents);
         let mut row = Rect::NOTHING;
         let out = self.ctx.run_ui(
             RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                 time: Some(self.time),
                 ..Default::default()
             },
@@ -986,10 +1003,38 @@ impl EvenSide {
                     .footer(Footer::default())
                     .even_margins(even)
                     .show(ui, |ui, b| {
-                        let add = |ui: &mut Ui| {
-                            let size = Vec2::new(ui.available_width(), height * zoom);
-                            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                            row = rect;
+                        let add = |ui: &mut Ui| match contents {
+                            EvenSideContents::Row => {
+                                let size = Vec2::new(ui.available_width(), height * zoom);
+                                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                                row = rect;
+                            }
+                            EvenSideContents::FillAndBlock(block) => {
+                                // No gap between the block and the filler, so
+                                // together they fill the room exactly.
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let width = ui.available_width();
+                                let fixed = Vec2::new(width, block * zoom);
+                                let (block_rect, _) = ui.allocate_exact_size(fixed, Sense::hover());
+                                let rest = ui.available_height().max(0.0);
+                                let mut bottom = block_rect.bottom();
+                                if rest > 0.0 {
+                                    let filler = Vec2::new(width, rest);
+                                    let (filler_rect, _) =
+                                        ui.allocate_exact_size(filler, Sense::hover());
+                                    bottom = filler_rect.bottom();
+                                }
+                                row = Rect::from_min_max(
+                                    block_rect.min,
+                                    Pos2::new(block_rect.right(), bottom),
+                                );
+                            }
+                            EvenSideContents::WidthDependent(slope) => {
+                                let width = ui.available_width();
+                                let size = Vec2::new(width, width * slope);
+                                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                                row = rect;
+                            }
                         };
                         b.side(ui, add);
                         BodyState::default()
@@ -1012,8 +1057,12 @@ fn side_of(zoom: f32) -> Rect {
 }
 
 fn even_side_of(zoom: f32) -> Rect {
+    even_side_of_size(SIZE, zoom)
+}
+
+fn even_side_of_size(size: Vec2, zoom: f32) -> Rect {
     layout_with_list_width_and_margin(
-        Rect::from_min_size(Pos2::ZERO, SIZE),
+        Rect::from_min_size(Pos2::ZERO, size),
         zoom,
         LIST_WIDTH,
         GAP,
@@ -1108,31 +1157,33 @@ fn even_margins_side_goes_back_to_equal_margins_when_tall_contents_become_short(
 }
 
 #[test]
-fn even_margins_side_does_not_flip_when_contents_are_within_16_of_the_room() {
+fn even_margins_side_takes_the_bar_away_when_contents_fit_the_room() {
     let zoom = 1.0;
     let frame = even_side_of(zoom);
     let room = frame.height() - 2.0 * SIDE_INSET * zoom;
     let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
-    // 8 points shorter than the room: it fits, but not the 16 points of slack
-    // needed to take an existing bar away.
+    // 8 points shorter than the room: it fits, with no 16 points of slack.
     let between = (room - 8.0 * zoom) / zoom;
     let mut rig = EvenSide::new(zoom, true);
     rig.height = 2000.0;
     rig.settle(5);
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "tall first: {:?}",
+        rig.row
+    );
     rig.height = between;
-    for _ in 0..8 {
-        rig.frame();
-        assert!(
-            near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
-            "{:?}",
-            rig.row
-        );
-        assert!(
-            near(frame.right() - rig.row.right(), bar_room),
-            "the bar stays within 16 of the room: {:?}",
-            rig.row
-        );
-    }
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+    assert!(
+        near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
     // Starting with no bar, the same height never brings one in.
     let mut short = EvenSide::new(zoom, true);
     short.height = 100.0;
@@ -1147,19 +1198,108 @@ fn even_margins_side_does_not_flip_when_contents_are_within_16_of_the_room() {
             short.row
         );
     }
-    // 20 shorter than the room: past the 16 points of slack, so the bar goes
-    // and the margins become equal again.
-    rig.height = (room - 20.0 * zoom) / zoom;
+    // Taller than the room: the bar comes in and keeps its room.
+    rig.height = (room + 8.0 * zoom) / zoom;
+    rig.settle(4);
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "too tall: {:?}",
+        rig.row
+    );
+}
+
+#[test]
+fn even_margins_side_returns_to_equal_margins_when_a_small_window_is_enlarged() {
+    let zoom = 1.0;
+    let frame = even_side_of(zoom);
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    let mut rig = EvenSide::new(zoom, true);
+    rig.contents = EvenSideContents::FillAndBlock(200.0);
     rig.settle(4);
     assert!(
         near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
-        "{:?}",
+        "large left: {:?} in {frame:?}",
         rig.row
     );
     assert!(
         near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
-        "{:?}",
+        "large right: {:?} in {frame:?}",
         rig.row
+    );
+    // Shrink the screen: the fixed block no longer fits, so the bar comes in.
+    let small = Vec2::new(640.0, 300.0);
+    rig.size = small;
+    rig.settle(4);
+    let small_frame = even_side_of_size(small, zoom);
+    assert!(
+        near(rig.row.left() - small_frame.left(), SIDE_INSET * zoom),
+        "small left: {:?} in {small_frame:?}",
+        rig.row
+    );
+    assert!(
+        near(small_frame.right() - rig.row.right(), bar_room),
+        "small right: {:?} in {small_frame:?}",
+        rig.row
+    );
+    // Enlarge it again: the contents fit exactly, and the bar goes away.
+    rig.size = SIZE;
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+        "enlarged left: {:?} in {frame:?}",
+        rig.row
+    );
+    assert!(
+        near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+        "enlarged right: {:?} in {frame:?}",
+        rig.row
+    );
+}
+
+#[test]
+fn even_margins_side_width_dependent_contents_flip_at_most_twice_and_stay() {
+    let zoom = 1.0;
+    let frame = even_side_of(zoom);
+    let room_height = frame.height() - 2.0 * SIDE_INSET * zoom;
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    let no_bar_width = frame.width() - 2.0 * SIDE_INSET * zoom;
+    let bar_width = frame.width() - SIDE_INSET * zoom - bar_room;
+    // Halfway between: it fits in the bar's narrower room and overflows in the
+    // wider room with no bar.
+    let slope = room_height / ((bar_width + no_bar_width) * 0.5);
+    assert!(bar_width * slope <= room_height, "premise");
+    assert!(no_bar_width * slope > room_height, "premise");
+    let mut rig = EvenSide::new(zoom, true);
+    // Prime the bar with contents too tall to fit.
+    rig.height = 2000.0;
+    rig.settle(3);
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "the bar is up first: {:?}",
+        rig.row
+    );
+    rig.contents = EvenSideContents::WidthDependent(slope);
+    let mut shown = true;
+    let mut flips = 0;
+    let mut states = Vec::new();
+    for _ in 0..10 {
+        rig.frame();
+        let now = near(frame.right() - rig.row.right(), bar_room);
+        if now != shown {
+            flips += 1;
+            shown = now;
+        }
+        states.push(now);
+    }
+    assert!(flips <= 2, "the bar flips {flips} times: {states:?}");
+    assert_eq!(flips, 2, "it tries once and locks: {states:?}");
+    assert!(
+        states[5..].windows(2).all(|pair| pair[0] == pair[1]),
+        "the bar stays after locking: {states:?}"
+    );
+    assert!(
+        states.last().copied().unwrap_or(false),
+        "the bar ends up shown"
     );
 }
 
