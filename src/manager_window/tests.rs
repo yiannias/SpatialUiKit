@@ -825,6 +825,231 @@ fn contents_that_are_too_wide_never_push_the_bar_out_of_the_frame() {
     }
 }
 
+/// One side in a fixed context, drawn through `side_even` or `side`, with one
+/// content rect `height` points tall at 100% (times the scale). Keeps the
+/// rect the contents took, to read its margins.
+struct EvenSide {
+    ctx: egui::Context,
+    time: f64,
+    zoom: f32,
+    even: bool,
+    height: f32,
+    row: Rect,
+}
+
+impl EvenSide {
+    fn new(zoom: f32, even: bool) -> Self {
+        let ctx = egui::Context::default();
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(100));
+        Self {
+            ctx,
+            time: 0.0,
+            zoom,
+            even,
+            height: 30.0,
+            row: Rect::NOTHING,
+        }
+    }
+
+    fn frame(&mut self) {
+        self.time += 0.05;
+        let (even, zoom, height) = (self.even, self.zoom, self.height);
+        let mut row = Rect::NOTHING;
+        let out = self.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                time: Some(self.time),
+                ..Default::default()
+            },
+            |ui| {
+                ManagerWindow::new(Id::unique("side_even_test"), zoom)
+                    .footer(Footer::default())
+                    .show(ui, |ui, b| {
+                        let add = |ui: &mut Ui| {
+                            let size = Vec2::new(ui.available_width(), height * zoom);
+                            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                            row = rect;
+                        };
+                        if even {
+                            b.side_even(ui, add);
+                        } else {
+                            b.side(ui, add);
+                        }
+                        BodyState::default()
+                    });
+            },
+        );
+        out.drop_without_applying_deltas();
+        self.row = row;
+    }
+
+    fn settle(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.frame();
+        }
+    }
+}
+
+fn side_of(zoom: f32) -> Rect {
+    layout(Rect::from_min_size(Pos2::ZERO, SIZE), zoom).side
+}
+
+#[test]
+fn side_even_gives_short_contents_equal_14_point_margins_at_any_scale() {
+    for zoom in [1.0_f32, 1.25] {
+        let mut rig = EvenSide::new(zoom, true);
+        rig.height = 100.0;
+        rig.settle(4);
+        let frame = side_of(zoom);
+        let row = rig.row;
+        assert!(
+            near(row.left() - frame.left(), SIDE_INSET * zoom),
+            "{zoom}: left {row:?} in {frame:?}"
+        );
+        assert!(
+            near(frame.right() - row.right(), SIDE_INSET * zoom),
+            "{zoom}: right {row:?} in {frame:?}"
+        );
+        assert!(
+            near(row.top() - frame.top(), SIDE_INSET * zoom),
+            "{zoom}: top {row:?} in {frame:?}"
+        );
+    }
+}
+
+#[test]
+fn side_even_gives_tall_contents_the_same_width_as_side() {
+    let zoom = 1.0;
+    let mut even = EvenSide::new(zoom, true);
+    even.height = 2000.0;
+    even.settle(5);
+    let mut plain = EvenSide::new(zoom, false);
+    plain.height = 2000.0;
+    plain.settle(5);
+    assert!(
+        near(even.row.width(), plain.row.width()),
+        "{} vs {}",
+        even.row.width(),
+        plain.row.width()
+    );
+    assert!(
+        near(even.row.left(), plain.row.left()) && near(even.row.right(), plain.row.right()),
+        "{:?} vs {:?}",
+        even.row,
+        plain.row
+    );
+    let frame = side_of(zoom);
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    assert!(
+        near(frame.right() - even.row.right(), bar_room),
+        "{:?}",
+        even.row
+    );
+}
+
+#[test]
+fn side_even_goes_back_to_equal_margins_when_tall_contents_become_short() {
+    let zoom = 1.0;
+    let frame = side_of(zoom);
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    let mut rig = EvenSide::new(zoom, true);
+    rig.height = 2000.0;
+    rig.settle(5);
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "tall first: {:?}",
+        rig.row
+    );
+    rig.height = 100.0;
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+    assert!(
+        near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+}
+
+#[test]
+fn side_even_does_not_flip_when_contents_are_within_16_of_the_room() {
+    let zoom = 1.0;
+    let frame = side_of(zoom);
+    let room = frame.height() - 2.0 * SIDE_INSET * zoom;
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    // 8 points shorter than the room: it fits, but not the 16 points of slack
+    // needed to take an existing bar away.
+    let between = (room - 8.0 * zoom) / zoom;
+    let mut rig = EvenSide::new(zoom, true);
+    rig.height = 2000.0;
+    rig.settle(5);
+    rig.height = between;
+    for _ in 0..8 {
+        rig.frame();
+        assert!(
+            near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+            "{:?}",
+            rig.row
+        );
+        assert!(
+            near(frame.right() - rig.row.right(), bar_room),
+            "the bar stays within 16 of the room: {:?}",
+            rig.row
+        );
+    }
+    // Starting with no bar, the same height never brings one in.
+    let mut short = EvenSide::new(zoom, true);
+    short.height = 100.0;
+    short.settle(3);
+    short.height = between;
+    for _ in 0..8 {
+        short.frame();
+        assert!(
+            near(short.row.left() - frame.left(), SIDE_INSET * zoom)
+                && near(frame.right() - short.row.right(), SIDE_INSET * zoom),
+            "no bar stays for a height that fits: {:?}",
+            short.row
+        );
+    }
+    // 20 shorter than the room: past the 16 points of slack, so the bar goes
+    // and the margins become equal again.
+    rig.height = (room - 20.0 * zoom) / zoom;
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+    assert!(
+        near(frame.right() - rig.row.right(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+}
+
+#[test]
+fn side_still_keeps_the_bars_room_for_short_contents() {
+    let zoom = 1.0;
+    let frame = side_of(zoom);
+    let bar_room = (SCROLL_TO_FRAME + SCROLL_BAR + SCROLL_TO_CONTENTS) * zoom;
+    let mut rig = EvenSide::new(zoom, false);
+    rig.height = 100.0;
+    rig.settle(4);
+    assert!(
+        near(rig.row.left() - frame.left(), SIDE_INSET * zoom),
+        "{:?}",
+        rig.row
+    );
+    assert!(
+        near(frame.right() - rig.row.right(), bar_room),
+        "{:?}",
+        rig.row
+    );
+}
+
 #[test]
 fn a_clean_window_closes_at_once_and_apply_waits_until_ready() {
     let mut w = Window::new();
@@ -1340,9 +1565,11 @@ fn the_side_with_search_puts_the_field_first_and_the_contents_under_it() {
     });
     let side = layout(Rect::from_min_size(Pos2::ZERO, SIZE), 1.0).side;
     assert!(near(top, side.top() + 8.0 + 22.0 + 8.0), "{top}");
-    assert!(outlines(&shapes, 1.0)
-        .iter()
-        .any(|r| near(r.top(), side.top())));
+    assert!(
+        outlines(&shapes, 1.0)
+            .iter()
+            .any(|r| near(r.top(), side.top()))
+    );
 }
 
 #[test]

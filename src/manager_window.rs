@@ -26,7 +26,7 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 
-use crate::sketch::{colors, StyleListMode};
+use crate::sketch::{StyleListMode, colors};
 use crate::style_list::in_window::Space;
 use crate::style_list::{ListEvent, ListOutput, ListRow, StyleList};
 use crate::tooltips::ResponseTooltipExt as _;
@@ -1061,6 +1061,59 @@ impl ManagerBody {
         .inner
     }
 
+    /// [`Self::side`] that gives back the bar's room while the contents fit:
+    /// they sit [`SIDE_INSET`] from the frame at left, right, top, and bottom,
+    /// and no bar is drawn, so the right margin matches the left. When they are
+    /// taller than the room the bar appears exactly as in [`Self::side`].
+    ///
+    /// Whether the bar is needed is known only after drawing, so the choice is
+    /// remembered in egui's temporary data under the side's id and a repaint is
+    /// requested when it changes. Coming back to no bar needs 16 points (times
+    /// the scale) of slack, so contents near the height cannot make the bar
+    /// flicker. The scroll area keeps the same id salt as [`Self::side`], so a
+    /// side keeps its scroll position.
+    pub fn side_even<R>(&mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
+        let s = self.scale;
+        let mut frame = self.parts.side;
+        frame.min.y = self.side_top.min(frame.bottom());
+        outline(ui, frame, FRAME_RADIUS * s, 1.0);
+        let inset = SIDE_INSET * s;
+        let id = self.id.with("side");
+        let bar_key = id.with("scroll_bar");
+        let had_bar = ui.data(|d| d.get_temp::<bool>(bar_key)).unwrap_or(false);
+        let room_height = (frame.height() - 2.0 * inset).max(0.0);
+        let (value, want_bar) = if had_bar {
+            let room = Rect::from_min_max(
+                frame.min + Vec2::splat(inset),
+                frame.max - Vec2::new(SCROLL_TO_FRAME * s, inset),
+            );
+            let (value, height) = ui
+                .scope_builder(UiBuilder::new().max_rect(room), |ui| {
+                    scroll_in_measured(ui, id, room, s, contents)
+                })
+                .inner;
+            // At least 16 points shorter than the room: give the bar back.
+            (value, height > room_height - 16.0 * s)
+        } else {
+            let room = Rect::from_min_max(
+                frame.min + Vec2::splat(inset),
+                frame.max - Vec2::splat(inset),
+            );
+            let (value, height) = ui
+                .scope_builder(UiBuilder::new().max_rect(room), |ui| {
+                    fitted_in(ui, room, contents)
+                })
+                .inner;
+            // Taller than the room: bring the bar in.
+            (value, height > room_height)
+        };
+        if want_bar != had_bar {
+            ui.data_mut(|d| d.insert_temp(bar_key, want_bar));
+            ui.ctx().request_repaint();
+        }
+        value
+    }
+
     /// [`Self::side`] with a search field in its first row: 8 in from the
     /// frame's edges and 22 tall. The contents scroll under it.
     pub fn side_with_search<R>(
@@ -1270,6 +1323,18 @@ pub(crate) fn scroll_in<R>(
     scale: f32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    scroll_in_measured(ui, id, room, scale, add).0
+}
+
+/// [`scroll_in`], also reporting the contents' height so a caller can decide
+/// whether the bar is needed next frame.
+fn scroll_in_measured<R>(
+    ui: &mut Ui,
+    id: Id,
+    room: Rect,
+    scale: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, f32) {
     let s = scale;
     let plain = ui.style().clone();
     scroll_style(ui, s);
@@ -1291,9 +1356,23 @@ pub(crate) fn scroll_in<R>(
             let value = add(&mut inside);
             let height = inside.min_rect().height();
             ui.allocate_space(Vec2::new(area.width(), height));
-            value
+            (value, height)
         })
         .inner
+}
+
+/// Draws `add` in `room` at its full width, with no scroll bar and none of the
+/// bar's room kept, and reports the contents' height.
+fn fitted_in<R>(ui: &mut Ui, room: Rect, add: impl FnOnce(&mut Ui) -> R) -> (R, f32) {
+    let mut inside = ui.new_child(UiBuilder::new().max_rect(room));
+    let mut clip = ui.clip_rect();
+    clip.max.x = clip.max.x.min(room.right() + 1.0);
+    clip.max.y = clip.max.y.min(room.bottom());
+    inside.set_clip_rect(clip);
+    let value = add(&mut inside);
+    let height = inside.min_rect().height();
+    ui.allocate_space(Vec2::new(room.width(), height));
+    (value, height)
 }
 
 /// The fill of a framed well: the theme's well, or the built-in one.
