@@ -431,8 +431,10 @@ fn draw_tree_row(
             i.consume_key(Modifiers::NONE, Key::Enter) | i.consume_key(Modifiers::NONE, Key::Space)
         });
     }
+    // A selectable row folds only from its arrow, so a label click selects it
+    // (draggable headings included). A non-selectable row folds on any click.
     let toggled = row.open.is_some()
-        && (keyed_fold || activate && (draggable || !row.selectable || on_arrow));
+        && (keyed_fold || activate && (!row.selectable || on_arrow));
     let clicked = row.selectable && activate && !(on_arrow && row.open.is_some());
 
     if ui.is_rect_visible(rect) {
@@ -772,6 +774,66 @@ mod tests {
             }
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_draggable_selectable_heading_selects_on_its_label_and_folds_on_its_arrow() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |events, selectable| {
+            time += 0.1;
+            let mut response = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let row = draggable_tree_heading(
+                        ui,
+                        TreeRow {
+                            label: "Team Patterns",
+                            count: Some(2),
+                            open: Some(true),
+                            strong: true,
+                            selectable,
+                            selected: false,
+                        },
+                        1.0,
+                    );
+                    response = Some(row);
+                },
+            )
+            .drop_without_applying_deltas();
+            response.unwrap()
+        };
+        let rect = frame(vec![], true).rect;
+        let mut clicks = |at: egui::Pos2| {
+            frame(vec![egui::Event::PointerMoved(at)], true);
+            frame(
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                true,
+            );
+            frame(
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                true,
+            )
+        };
+        let label = clicks(rect.center());
+        assert!(label.clicked && !label.toggled);
+        let arrow = clicks(egui::pos2(rect.left() + 8.0, rect.center().y));
+        assert!(arrow.toggled && !arrow.clicked);
     }
 
     #[test]
