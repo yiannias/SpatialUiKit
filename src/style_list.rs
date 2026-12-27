@@ -660,10 +660,12 @@ pub fn keep_row_menu_open_over(ui: &egui::Ui, key: &str, rect: Rect) {
     if ui.rect_contains_pointer(rect) {
         let ctx = ui.ctx();
         let frame = ctx.cumulative_frame_nr();
-        ui.data_mut(|data| data.insert_temp(row_menu_extension_id(ctx, key), frame));
+        // Build the id before `data_mut`: it reads the context, which that
+        // call holds locked.
+        let id = row_menu_extension_id(ctx, key);
+        ui.data_mut(|data| data.insert_temp(id, frame));
     }
 }
-
 
 enum EditResult {
     Open,
