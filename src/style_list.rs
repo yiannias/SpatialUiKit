@@ -650,6 +650,21 @@ pub fn claim_escape(ctx: &egui::Context) {
     ctx.memory_mut(|m| m.data.insert_temp(stamp, frame_nr));
 }
 
+fn row_menu_extension_id(ctx: &egui::Context, key: &str) -> egui::Id {
+    egui::Id::unique(("style_list_row_menu_extension", ctx.viewport_id(), key))
+}
+
+/// Lets a fallback row menu accept clicks in an extra menu drawn outside its
+/// bounds. Call from the extra popup after laying out its items.
+pub fn keep_row_menu_open_over(ui: &egui::Ui, key: &str, rect: Rect) {
+    if ui.rect_contains_pointer(rect) {
+        let ctx = ui.ctx();
+        let frame = ctx.cumulative_frame_nr();
+        ui.data_mut(|data| data.insert_temp(row_menu_extension_id(ctx, key), frame));
+    }
+}
+
+
 enum EditResult {
     Open,
     Commit,
@@ -1278,7 +1293,7 @@ impl<'a> StyleList<'a> {
         };
         // Read the old request before offering a new one, including hosts
         // that queue their reply during the offer callback.
-        let reply = host_menu::take_reply(ui.ctx(), key);
+        let reply = take_host_menu_reply(ui.ctx(), key);
         let mut context: Option<ListEvent> = None;
         if let Some(name) = raw
             .secondary_clicked
@@ -1289,7 +1304,7 @@ impl<'a> StyleList<'a> {
                 .unwrap_or(area.center());
             let taken = offer.as_mut().is_some_and(|offer| {
                 let items = menu_items(name, host_items.as_ref().map(|(items, _)| *items));
-                host_menu::offer(ui.ctx(), key, name.to_owned(), at, items, *offer)
+                offer_host_menu(ui.ctx(), key, name.to_owned(), at, items, *offer)
             });
             menu = (!taken).then(|| (name.to_owned(), at));
         } else if let Some((name, action)) = reply {
@@ -1365,7 +1380,10 @@ impl<'a> StyleList<'a> {
                     });
                 });
             crate::layers::keep_above(ui.ctx(), parent_layer, area.response.layer_id);
-            let outside = ui.input(|i| {
+            let over_extension = ui.data(|data| {
+                data.get_temp::<u64>(row_menu_extension_id(ui.ctx(), key))
+            }) == Some(frame_nr);
+            let outside = !over_extension && ui.input(|i| {
                 i.pointer.any_pressed()
                     && i.pointer
                         .interact_pos()
@@ -2011,8 +2029,8 @@ pub(crate) mod in_window;
 
 mod host_menu;
 pub use host_menu::{
-    cancel_host_menu, host_menu_is_open, reply_to_host_menu, MenuAction, MenuItem, MenuRequest,
-    MenuRequestId,
+    cancel_host_menu, host_menu_is_open, offer_host_menu, reply_to_host_menu, take_host_menu_reply,
+    MenuAction, MenuItem, MenuRequest, MenuRequestId,
 };
 
 /// Shared drawing and layout for wide picture cards in an inline list.

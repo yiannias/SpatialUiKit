@@ -344,15 +344,41 @@ pub fn tree_row_indented(
     scale: f32,
     indent: f32,
 ) -> TreeRowResponse {
+    draw_tree_row(ui, row, scale, indent, false)
+}
+
+/// Draws a focusable, draggable tree heading. A click still toggles its
+/// disclosure, and clicking the label selects it when it is selectable.
+pub fn draggable_tree_heading(ui: &mut egui::Ui, row: TreeRow<'_>, scale: f32) -> TreeRowResponse {
+    draw_tree_row(ui, row, scale, 0.0, true)
+}
+
+fn draw_tree_row(
+    ui: &mut egui::Ui,
+    row: TreeRow<'_>,
+    scale: f32,
+    indent: f32,
+    draggable: bool,
+) -> TreeRowResponse {
     use egui::{pos2, vec2, Align2, Key, Modifiers, Role, Sense, WidgetInfo};
 
-    let sense = if row.open.is_some() || row.selectable {
+    let sense = if draggable {
+        Sense::click_and_drag()
+    } else if row.open.is_some() || row.selectable {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), TREE_ROW_HEIGHT * scale), sense);
+    let size = vec2(ui.available_width(), TREE_ROW_HEIGHT * scale);
+    let (rect, response) = if draggable {
+        let (_, rect) = ui.allocate_space(size);
+        (
+            rect,
+            ui.interact(rect, ui.scope_id().with("tree_heading"), sense),
+        )
+    } else {
+        ui.allocate_exact_size(size, sense)
+    };
     let enabled = ui.is_enabled();
     response.widget_info(|| match (row.selectable, row.open) {
         (true, _) => WidgetInfo::selected(Role::ListBoxOption, enabled, row.selected, row.label),
@@ -363,7 +389,7 @@ pub fn tree_row_indented(
     let arrow_left = (rect.left() + (indent * scale).max(0.0)).min(rect.right());
     let arrow_slot = (TREE_ARROW_SLOT * scale).min(rect.right() - arrow_left);
     let pointer_click = response.clicked_by(egui::PointerButton::Primary);
-    if row.selectable && pointer_click {
+    if (draggable || row.selectable) && pointer_click {
         response.request_focus();
     } else if !row.selectable
         && response.gained_focus()
@@ -405,7 +431,8 @@ pub fn tree_row_indented(
             i.consume_key(Modifiers::NONE, Key::Enter) | i.consume_key(Modifiers::NONE, Key::Space)
         });
     }
-    let toggled = row.open.is_some() && (keyed_fold || activate && (!row.selectable || on_arrow));
+    let toggled = row.open.is_some()
+        && (keyed_fold || activate && (draggable || !row.selectable || on_arrow));
     let clicked = row.selectable && activate && !(on_arrow && row.open.is_some());
 
     if ui.is_rect_visible(rect) {
@@ -424,10 +451,7 @@ pub fn tree_row_indented(
         }
         let weak = visuals.weak_text_color();
         if let Some(open) = row.open {
-            let arrow = egui::Rect::from_center_size(
-                pos2(arrow_left + arrow_slot / 2.0, rect.center().y),
-                egui::Vec2::splat(11.0 * scale),
-            );
+            let arrow = tree_arrow_rect(rect, arrow_left, arrow_slot, scale);
             let dir = if open {
                 crate::glyphs::Dir::Down
             } else {
@@ -474,34 +498,83 @@ pub fn tree_row_indented(
     }
 }
 
+fn tree_arrow_rect(row: egui::Rect, arrow_left: f32, arrow_slot: f32, scale: f32) -> egui::Rect {
+    egui::Rect::from_center_size(
+        egui::pos2(arrow_left + arrow_slot / 2.0, row.center().y),
+        egui::Vec2::splat(11.0 * scale),
+    )
+}
+
 /// Draws one continuous trunk from a parent row to its last direct child,
 /// with a rounded turn into each child. Pass child bounds in drawing order.
 pub fn paint_tree_guides(ui: &egui::Ui, parent_rect: egui::Rect, child_rects: &[egui::Rect]) {
-    let Some(last) = child_rects.last() else {
+    paint_tree_branches(
+        ui,
+        parent_rect,
+        child_rects.iter().map(|&rect| (rect, None)),
+    );
+}
+
+/// Draws branches that meet each folder's chevron. Pass bounds in drawing
+/// order, with each folder's left edge at its arrow slot and its open state
+/// in `Some`. Use `None` for a leaf, where the branch meets the row edge.
+pub fn paint_tree_guides_to_arrows(
+    ui: &egui::Ui,
+    parent_rect: egui::Rect,
+    children: &[(egui::Rect, Option<bool>)],
+) {
+    paint_tree_branches(ui, parent_rect, children.iter().copied());
+}
+
+fn paint_tree_branches(
+    ui: &egui::Ui,
+    parent_rect: egui::Rect,
+    children: impl DoubleEndedIterator<Item = (egui::Rect, Option<bool>)> + Clone,
+) {
+    let Some(last) = children.clone().next_back() else {
         return;
     };
     let scale = parent_rect.height() / TREE_ROW_HEIGHT;
-    let x = parent_rect.left() + (TREE_ARROW_SLOT * scale).min(parent_rect.width()) / 2.0;
-    let radius = |child: egui::Rect| (4.0 * scale).min((child.left() - x).max(0.0));
-    let stroke = egui::Stroke::new(1.0, guide_color(ui));
+    let x = parent_rect.left() + tree_arrow_slot(parent_rect, scale) / 2.0;
     let painter = ui.painter();
+    let end = |(rect, open): (egui::Rect, Option<bool>)| guide_end(painter, rect, open, scale);
+    let radius = |at: egui::Pos2| (4.0 * scale).min((at.x - x).max(0.0));
+    let stroke = egui::Stroke::new(1.0, guide_color(ui));
+    let last = end(last);
     painter.line_segment(
         [
             egui::pos2(x, parent_rect.bottom()),
-            egui::pos2(x, last.center().y - radius(*last)),
+            egui::pos2(x, last.y - radius(last)),
         ],
         stroke,
     );
-    for child in child_rects.iter().filter(|rect| ui.is_rect_visible(**rect)) {
-        crate::tree_branches::paint_elbow(
-            painter,
-            x,
-            child.center().y,
-            child.left(),
-            radius(*child),
-            stroke,
-        );
+    for child in children.filter(|(rect, _)| ui.is_rect_visible(*rect)) {
+        let at = end(child);
+        crate::tree_branches::paint_elbow(painter, x, at.y, at.x, radius(at), stroke);
     }
+}
+
+fn tree_arrow_slot(rect: egui::Rect, scale: f32) -> f32 {
+    (TREE_ARROW_SLOT * scale).min(rect.width())
+}
+
+fn guide_end(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    open: Option<bool>,
+    scale: f32,
+) -> egui::Pos2 {
+    let Some(open) = open else {
+        return rect.left_center();
+    };
+    let arrow = tree_arrow_rect(rect, rect.left(), tree_arrow_slot(rect, scale), scale);
+    let dir = if open {
+        crate::glyphs::Dir::Down
+    } else {
+        crate::glyphs::Dir::Right
+    };
+    let [a, b, _] = crate::glyphs::chevron_vertices(painter, arrow, dir);
+    a + (b - a) * 0.5
 }
 
 /// The accent the open item is drawn in: the theme's highlight (the host
@@ -671,6 +744,35 @@ fn render_nodes<K: Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn branches_end_on_the_chevron_or_the_leaf_edge() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            for scale in [0.75, 1.0, 1.5] {
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(36.0, 40.0),
+                    egui::vec2(90.0, TREE_ROW_HEIGHT) * scale,
+                );
+                let arrow = tree_arrow_rect(rect, rect.left(), tree_arrow_slot(rect, scale), scale);
+                for (open, dir) in [
+                    (false, crate::glyphs::Dir::Right),
+                    (true, crate::glyphs::Dir::Down),
+                ] {
+                    let [a, b, _] = crate::glyphs::chevron_vertices(ui.painter(), arrow, dir);
+                    let at = guide_end(ui.painter(), rect, Some(open), scale);
+                    assert!(at.x > rect.left());
+                    assert!((at.distance(a) - at.distance(b)).abs() < 0.001);
+                    assert!((at.distance(a) + at.distance(b) - a.distance(b)).abs() < 0.001);
+                }
+                assert_eq!(
+                    guide_end(ui.painter(), rect, None, scale),
+                    rect.left_center()
+                );
+            }
+        })
+        .drop_without_applying_deltas();
+    }
 
     #[test]
     fn tree_row_keeps_folding_and_selection_separate() {

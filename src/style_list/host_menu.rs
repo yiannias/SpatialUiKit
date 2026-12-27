@@ -1,4 +1,4 @@
-//! The request and reply for a style-list menu drawn by its host.
+//! The request and reply for a menu drawn by the widget's host.
 
 use egui::{Context, Id, Pos2, ViewportId};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,11 +76,11 @@ pub struct MenuRequestId {
     viewport: ViewportId,
 }
 
-/// A style-list menu to show on the host's UI thread.
+/// A widget menu to show on the host's UI thread.
 #[derive(Clone, Debug)]
 pub struct MenuRequest {
     id: MenuRequestId,
-    /// The row whose menu was opened.
+    /// The row, heading, or other target whose menu was opened.
     pub row: String,
     /// The pointer location in the originating viewport's egui screen points.
     pub position: Pos2,
@@ -139,7 +139,10 @@ fn dismiss_on_press(ctx: &Context, slot: Id) {
     });
 }
 
-pub(super) fn offer(
+/// Offers a menu for a row or heading to the host. Use a key unique to this
+/// widget and a row string that identifies the target when the reply arrives.
+/// Returns false when the host declines so the caller can show its own menu.
+pub fn offer_host_menu(
     ctx: &Context,
     key: &str,
     row: String,
@@ -179,7 +182,9 @@ pub(super) fn offer(
     }
 }
 
-pub(super) fn take_reply(ctx: &Context, key: &str) -> Option<(String, MenuAction)> {
+/// Takes the host's choice once, on a later frame. Returns the original row
+/// string with the action. A dismissal leaves no choice to handle.
+pub fn take_host_menu_reply(ctx: &Context, key: &str) -> Option<(String, MenuAction)> {
     let slot = slot(key);
     dismiss_on_press(ctx, slot);
     let frame = ctx.cumulative_frame_nr();
@@ -236,7 +241,7 @@ mod tests {
         let key = "same-frame-menu";
         ctx.run_ui(RawInput::default(), |_| {
             let items = vec![MenuItem::action(MenuAction::Rename, "Rename", true)];
-            assert!(offer(
+            assert!(offer_host_menu(
                 &ctx,
                 key,
                 "Brick".into(),
@@ -251,14 +256,56 @@ mod tests {
                     true
                 }
             ));
-            assert_eq!(take_reply(&ctx, key), None);
+            assert_eq!(take_host_menu_reply(&ctx, key), None);
         })
         .drop_without_applying_deltas();
         ctx.run_ui(RawInput::default(), |_| {
             assert_eq!(
-                take_reply(&ctx, key),
+                take_host_menu_reply(&ctx, key),
                 Some(("Brick".into(), MenuAction::Rename))
             );
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_non_row_menu_uses_the_public_bridge_and_keeps_its_own_key() {
+        use crate::style_list::{offer_host_menu, take_host_menu_reply};
+        let ctx = Context::default();
+        let action = MenuAction::Extra(17);
+        let position = egui::pos2(40.0, 25.0);
+        ctx.run_ui(RawInput::default(), |_| {
+            assert!(!offer_host_menu(
+                &ctx,
+                "declined",
+                "Heading".into(),
+                position,
+                vec![MenuItem::action(action, "Open", true)],
+                &mut |_| false
+            ));
+            assert!(!host_menu_is_open(&ctx, "declined"));
+            assert!(offer_host_menu(
+                &ctx,
+                "headings",
+                "Heading".into(),
+                position,
+                vec![MenuItem::action(action, "Open", true)],
+                &mut |request| {
+                    assert_eq!(request.row, "Heading");
+                    assert_eq!(request.position, position);
+                    assert_eq!(request.viewport(), ctx.viewport_id());
+                    reply_to_host_menu(&ctx, request.id(), Some(action))
+                }
+            ));
+        })
+        .drop_without_applying_deltas();
+        ctx.run_ui(RawInput::default(), |_| {
+            assert_eq!(take_host_menu_reply(&ctx, "rows"), None);
+            assert_eq!(
+                take_host_menu_reply(&ctx, "headings"),
+                Some(("Heading".into(), action))
+            );
+            assert_eq!(take_host_menu_reply(&ctx, "headings"), None);
         })
         .drop_without_applying_deltas();
     }
@@ -289,7 +336,7 @@ mod tests {
             root,
             vec![buttons(PointerButton::Secondary, true)],
             &mut || {
-                assert!(offer(
+                assert!(offer_host_menu(
                     &ctx,
                     key,
                     "Brick".into(),
@@ -333,7 +380,7 @@ mod tests {
                     issued.unwrap(),
                     Some(MenuAction::Rename)
                 ));
-                assert_eq!(take_reply(&ctx, key), None);
+                assert_eq!(take_host_menu_reply(&ctx, key), None);
             },
         );
     }
@@ -355,7 +402,7 @@ mod tests {
                 ..Default::default()
             },
             |_| {
-                assert!(offer(
+                assert!(offer_host_menu(
                     &ctx,
                     key,
                     "Brick".into(),
@@ -377,7 +424,7 @@ mod tests {
         ));
         ctx.run_ui(RawInput::default(), |_| {
             assert_eq!(
-                take_reply(&ctx, key),
+                take_host_menu_reply(&ctx, key),
                 Some(("Brick".into(), MenuAction::Rename))
             );
         })
@@ -390,7 +437,7 @@ mod tests {
         let key = "replied-then-pressed-menu";
         let mut issued = None;
         ctx.run_ui(RawInput::default(), |_| {
-            assert!(offer(
+            assert!(offer_host_menu(
                 &ctx,
                 key,
                 "Brick".into(),
@@ -421,7 +468,7 @@ mod tests {
             },
             |_| {
                 assert_eq!(
-                    take_reply(&ctx, key),
+                    take_host_menu_reply(&ctx, key),
                     Some(("Brick".into(), MenuAction::Rename))
                 );
             },
