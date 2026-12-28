@@ -544,6 +544,132 @@ pub fn tab_outline(tab: egui::Rect, card_top: f32) -> Vec<egui::Pos2> {
     points
 }
 
+/// Draw the joined-tab trim for a pop-up whose card sits below `tab`.
+///
+/// `card_right` is the card's own right edge when known. When it coincides
+/// with `tab.right()` (a pop-up right-aligned to the foot it joins), the
+/// inverse fillet and outward stretch are omitted and the card's rounded
+/// corner is squared so both right edges form one straight line. Passing
+/// `None` keeps the menu-bar look where the card extends past the tab.
+#[allow(clippy::too_many_arguments)]
+pub fn tab_trim_with(
+    ui: &mut egui::Ui,
+    tab: egui::Rect,
+    card_top: f32,
+    bar_fill: egui::Color32,
+    card_fill: egui::Color32,
+    stroke: egui::Stroke,
+    card_right: Option<f32>,
+) {
+    let painter = ui.painter();
+    let card_right = card_right.unwrap_or(tab.right());
+    let flush = (card_right - tab.right()).abs() < 1.0;
+    // Open the seam: hide the card's top stroke under the tab...
+    painter.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(tab.left() + stroke.width, card_top - 1.0),
+            egui::pos2(
+                card_right.min(tab.right()) - stroke.width,
+                card_top + stroke.width + 0.5,
+            ),
+        ),
+        0.0,
+        card_fill,
+    );
+    if flush {
+        // Square the card's rounded corner under the tab so no notch remains.
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(card_right - TAB_FILLET, card_top - TAB_FILLET),
+                egui::pos2(card_right, card_top + stroke.width + 0.5),
+            ),
+            0.0,
+            card_fill,
+        );
+    } else {
+        // ...and the stretch the inverse curve replaces, with the bar's color.
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(tab.right() + stroke.width, card_top - 1.0),
+                egui::pos2(tab.right() + TAB_FILLET, card_top + stroke.width * 0.5),
+            ),
+            0.0,
+            bar_fill,
+        );
+    }
+    let mut points = tab_outline(tab, card_top);
+    if flush {
+        if let Some(first) = points.iter().position(|p| p.x > tab.right() + 0.01) {
+            points.truncate(first);
+        }
+        points.push(egui::pos2(tab.right(), card_top));
+    }
+    painter.add(egui::Shape::line(points, stroke));
+}
+
+/// [`tab_trim_with`] mirrored vertically for a pop-up that opens above `tab`.
+#[allow(clippy::too_many_arguments)]
+pub fn tab_trim_above_with(
+    ui: &mut egui::Ui,
+    tab: egui::Rect,
+    card_bottom: f32,
+    bar_fill: egui::Color32,
+    card_fill: egui::Color32,
+    stroke: egui::Stroke,
+    card_right: Option<f32>,
+) {
+    let painter = ui.painter();
+    let card_right = card_right.unwrap_or(tab.right());
+    let flush = (card_right - tab.right()).abs() < 1.0;
+    // Open the seam: hide the card's bottom stroke over the tab...
+    painter.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(tab.left() + stroke.width, card_bottom - stroke.width - 0.5),
+            egui::pos2(
+                card_right.min(tab.right()) - stroke.width,
+                card_bottom + 1.0,
+            ),
+        ),
+        0.0,
+        card_fill,
+    );
+    if flush {
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(card_right - TAB_FILLET, card_bottom - stroke.width - 0.5),
+                egui::pos2(card_right, card_bottom + TAB_FILLET),
+            ),
+            0.0,
+            card_fill,
+        );
+    } else {
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(tab.right() + stroke.width, card_bottom - stroke.width * 0.5),
+                egui::pos2(tab.right() + TAB_FILLET, card_bottom + 1.0),
+            ),
+            0.0,
+            bar_fill,
+        );
+    }
+    // Reflect `tab_outline` across the card's bottom edge.
+    let mirrored_tab = egui::Rect::from_min_max(
+        egui::pos2(tab.left(), card_bottom - tab.height()),
+        egui::pos2(tab.right(), card_bottom),
+    );
+    let mut points: Vec<egui::Pos2> = tab_outline(mirrored_tab, card_bottom)
+        .into_iter()
+        .map(|point| egui::pos2(point.x, 2.0 * card_bottom - point.y))
+        .collect();
+    if flush {
+        if let Some(first) = points.iter().position(|p| p.x > tab.right() + 0.01) {
+            points.truncate(first);
+        }
+        points.push(egui::pos2(tab.right(), card_bottom));
+    }
+    painter.add(egui::Shape::line(points, stroke));
+}
+
 /// A top-level menu-bar title whose open card joins it as one outline (TASK-224):
 /// the open title becomes the card's tab (bold, drawn in the card's fill), the
 /// card's top-left corner is square under the tab, and the card starts at the

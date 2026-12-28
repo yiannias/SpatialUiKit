@@ -91,6 +91,7 @@ pub mod reorder;
 pub mod ribbon;
 pub mod row_button;
 pub mod runtime_fonts;
+pub mod scale_picker;
 pub mod search;
 pub mod selection;
 pub mod setting_rows;
