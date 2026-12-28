@@ -33,6 +33,8 @@
 pub mod levels;
 /// Page-order search hits and section counts for the settings tree.
 pub mod search;
+/// Two-column preferences window with topic navigation and a draft footer.
+pub mod window;
 
 /// Reads a field's current value out of the app's context each frame.
 pub type ReadFn<Ctx, T> = Box<dyn Fn(&Ctx) -> T + Send + Sync>;

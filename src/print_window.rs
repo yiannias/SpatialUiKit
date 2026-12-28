@@ -660,12 +660,4 @@ fn bold_heading(ui: &egui::Ui, text: &str, font: egui::FontId) -> egui::RichText
         .color(ui.visuals().strong_text_color())
 }
 
-fn solid_scroll_style(ui: &mut egui::Ui) {
-    let scroll = &mut ui.spacing_mut().scroll;
-    *scroll = egui::style::ScrollStyle::solid();
-    scroll.bar_width = crate::manager_window::SCROLL_BAR;
-    scroll.dormant_background_opacity = 1.0;
-    scroll.dormant_handle_opacity = 1.0;
-    scroll.active_background_opacity = 1.0;
-    scroll.active_handle_opacity = 1.0;
-}
+use crate::manager_window::solid_scroll_style;

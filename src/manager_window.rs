@@ -710,6 +710,17 @@ pub fn zoom_text(zoom: f32) -> String {
     format!("{:.0}%  ·  Ctrl +/− or Ctrl+wheel", zoom * 100.0)
 }
 
+/// Solid scrollbar with native margins for Settings and Print lists.
+pub(crate) fn solid_scroll_style(ui: &mut egui::Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    *scroll = egui::style::ScrollStyle::solid();
+    scroll.bar_width = SCROLL_BAR;
+    scroll.dormant_background_opacity = 1.0;
+    scroll.dormant_handle_opacity = 1.0;
+    scroll.active_background_opacity = 1.0;
+    scroll.active_handle_opacity = 1.0;
+}
+
 /// The solid scroll bar of a framed part: 7.5 wide, 8 clear of the contents.
 /// The frame it sits in leaves 6.5 outside it. `zoom` is the measure's scale
 /// (the live text scale in the manager window).

@@ -269,7 +269,7 @@ fn changed_settings_are_dotted_at_the_end_of_their_navigation_rows() {
 
     let ctx = egui::Context::default();
     let mut render = |ui: &mut egui::Ui| {
-        render_nav_inner(ui, &tree, "", DEFAULT_SCALE, None, Some(&()));
+        render_nav_inner(ui, &tree, "".into(), DEFAULT_SCALE, None, Some(&()));
     };
     let output = crate::layout_output(ctx.run_ui(
         egui::RawInput {
@@ -714,4 +714,125 @@ fn clipped_rows_report_the_worst_shortfall_once() {
     note_label_shortfall(&h.ctx, worst);
     note_label_shortfall(&h.ctx, worst / 2.0);
     assert_eq!(take_label_shortfall(&h.ctx), worst);
+}
+
+#[test]
+fn all_nav_entry_points_expand_a_folded_alias_hit_without_changing_the_fold() {
+    for mode in 0..3 {
+        let mut h = Harness::new();
+        let scope = egui::Id::unique(("list", mode));
+        let key = if mode == 0 {
+            egui::Id::unique(COLLAPSED_ID)
+        } else {
+            scope.with(COLLAPSED_ID)
+        };
+        h.ctx
+            .data_mut(|d| d.insert_temp(key, HashSet::from(["application"])));
+        let names = ["mouse buttons", "pickbox", "gestures"];
+        let aliases = |id: &str| if id == "b" { &names[..] } else { &[] };
+        let out = h.frame(vec![], &mut |ui| {
+            let query = NavQuery::new(names[mode]).with_aliases(&aliases);
+            let tree = tree();
+            match mode {
+                0 => render_nav(ui, &tree, query, 1.0),
+                1 => render_nav_scoped(ui, &tree, query, 1.0, scope),
+                _ => render_nav_scoped_with_changes(ui, &tree, query, 1.0, scope, &()),
+            };
+        });
+        let text = painted_text_rects(&out);
+        assert!(text.iter().any(|(s, _)| s == "GPU & Rendering"), "{mode}");
+        assert_eq!(text.iter().filter(|(s, _)| s == "1").count(), 2);
+        assert!(h
+            .ctx
+            .data(|d| d.get_temp::<HashSet<&'static str>>(key))
+            .unwrap()
+            .contains("application"));
+    }
+}
+
+#[test]
+fn original_folder_clicks_and_indents_and_borrowed_rules_work_in_direct_lists() {
+    for id in [
+        "user.tool_options",
+        "user.drawing_guides",
+        "commands.edit",
+        "user.group.commands",
+        "user.group.drawing_aids",
+        "other",
+    ] {
+        let mut h = Harness::new();
+        let nodes = [Node::section(
+            id,
+            "Branch",
+            vec![Node::section("child", "Child", vec![])],
+        )];
+        let mut chosen = None;
+        let mut show = |ui: &mut egui::Ui| {
+            ui.spacing_mut().indent = 8.0;
+            let out = render_nav(ui, &nodes, "", 1.0);
+            chosen = out.chosen.or(chosen);
+        };
+        h.settle(2, &mut show);
+        let root = crate::tooltips::anchor(&h.ctx, &format!("nav.{id}"))
+            .unwrap()
+            .rect;
+        let child = crate::tooltips::anchor(&h.ctx, "nav.child").unwrap().rect;
+        assert_eq!(child.left() - root.left() > 8.0, id != "other", "{id}");
+        click_text(&mut h, "Branch", &mut show);
+        let out = h.frame(vec![], &mut show);
+        let selectable = id.starts_with("user.group.") || id == "other";
+        assert_eq!(chosen, selectable.then_some(id));
+        assert_eq!(
+            painted_text_rects(&out).iter().any(|(s, _)| s == "Child"),
+            selectable
+        );
+    }
+    let mut h = Harness::new();
+    let folder = String::from("application");
+    let rule = |id: &str| RowBehavior {
+        selectable: id != folder,
+        branch_arm_indent: id == folder,
+    };
+    let mut show = |ui: &mut egui::Ui| {
+        let q = NavQuery::new("").with_section_behavior(&rule);
+        assert!(
+            render_nav_scoped(ui, &tree(), q, 1.0, egui::Id::unique("custom"))
+                .chosen
+                .is_none()
+        );
+    };
+    h.settle(2, &mut show);
+    click_text(&mut h, "Application Settings", &mut show);
+    assert!(!painted_text_rects(&h.frame(vec![], &mut show))
+        .iter()
+        .any(|(s, _)| s == "GPU & Rendering"));
+}
+
+#[test]
+fn a_host_can_claim_the_focus_loss_pass_without_writing_private_memory() {
+    for key in [Key::Minus, Key::Plus, Key::Num0] {
+        let mut h = Harness::new();
+        let modifiers = Modifiers::COMMAND;
+        let event = Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        for claimed in [true, false] {
+            h.frame_with(
+                vec![Event::PointerMoved(Pos2::new(30.0, 30.0)), event.clone()],
+                modifiers,
+                &mut |ui| {
+                    if claimed {
+                        claim_field_input(ui.ctx());
+                    }
+                    let scale = region_scale_input(ui, 0.8, Some(ui.clip_rect()), 1.0);
+                    assert_eq!(scale == 0.8, claimed, "{key:?}");
+                    assert_eq!(ui.input(|i| i.key_pressed(key)), claimed);
+                },
+            );
+        }
+    }
 }

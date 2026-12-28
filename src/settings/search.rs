@@ -5,11 +5,13 @@ use super::{match_range, SettingsNode};
 use std::collections::HashSet;
 
 /// Lookup by field or section ID, or by group or custom row label.
-/// Supply lowercase aliases, or return an empty slice for an unknown key.
+/// Aliases use the same ASCII case folding as labels. Return an empty slice for an unknown key.
 pub type Aliases<'a> = dyn Fn(&str) -> &'a [&'a str] + 'a;
 
 pub(super) fn alias_matches(aliases: &Aliases<'_>, key: &str, query: &str) -> bool {
-    aliases(key).iter().any(|alias| alias.contains(query))
+    aliases(key)
+        .iter()
+        .any(|alias| match_range(alias, query).is_some())
 }
 
 /// What a search hit is: a settings row, or a section/group title.

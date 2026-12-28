@@ -230,9 +230,25 @@ fn region_scale_input_with_key(
     result
 }
 
-// The host retains a text field's claim through the pass in which it loses focus.
+fn field_claim_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique(("spatial_ui_kit_nav_field_claim", ctx.viewport_id()))
+}
+
+/// Call before drawing a zoomable region when a host editor owns this pass's
+/// keys, including the pass in which it gives up focus. Wheel zoom is unaffected.
+pub fn claim_field_input(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    let id = field_claim_id(ctx);
+    ctx.data_mut(|d| d.insert_temp(id, pass));
+}
+
+// Keep the original host's focus plugin working during migration.
 // Only keyboard events are blocked. Wheel zoom still follows the pointer.
 fn field_claimed(ctx: &egui::Context) -> bool {
+    let claim = field_claim_id(ctx);
+    if ctx.data(|d| d.get_temp::<u64>(claim)) == Some(ctx.cumulative_pass_nr()) {
+        return true;
+    }
     let id = egui::Id::unique(("sdb_field_keys_focus", ctx.viewport_id()));
     let owned = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     owned
@@ -277,6 +293,62 @@ pub struct RowBehavior {
     pub branch_arm_indent: bool,
 }
 
+/// Compatibility rules for the original Settings folders. Other IDs remain
+/// ordinary pages. Host-defined trees can replace these per draw.
+pub fn section_behavior(id: &str) -> RowBehavior {
+    let folder =
+        matches!(id, "user.tool_options" | "user.drawing_guides") || id.starts_with("commands.");
+    RowBehavior {
+        selectable: !folder,
+        branch_arm_indent: folder
+            || matches!(id, "user.group.commands" | "user.group.drawing_aids"),
+    }
+}
+
+/// Search and folder policy for one navigator draw. Plain strings still work
+/// for hosts with no aliases. Pass the same lookup used for page search.
+#[derive(Clone, Copy)]
+pub struct NavQuery<'a> {
+    text: &'a str,
+    aliases: &'a search::Aliases<'a>,
+    behavior: Option<&'a dyn Fn(&str) -> RowBehavior>,
+}
+
+impl<'a> NavQuery<'a> {
+    /// A plain label search with the standard folder behavior.
+    pub fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            aliases: &|_| &[],
+            behavior: None,
+        }
+    }
+
+    /// Include host vocabulary in counts, dimming, and temporary expansion.
+    pub fn with_aliases(mut self, aliases: &'a search::Aliases<'a>) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    /// Borrow the host's current folder rules for this draw only.
+    pub fn with_section_behavior(mut self, behavior: &'a dyn Fn(&str) -> RowBehavior) -> Self {
+        self.behavior = Some(behavior);
+        self
+    }
+}
+
+impl<'a> From<&'a str> for NavQuery<'a> {
+    fn from(text: &'a str) -> Self {
+        Self::new(text)
+    }
+}
+
+impl<'a> From<&'a String> for NavQuery<'a> {
+    fn from(text: &'a String) -> Self {
+        Self::new(text)
+    }
+}
+
 /// Row measurements shared by the host and the built-in drawer.
 pub struct Metrics {
     pub row_h: f32,
@@ -287,6 +359,7 @@ pub struct Metrics {
     pub scale: f32,
     /// Set in the render_sections callback to describe the host's folders.
     pub section_behavior: fn(&str) -> RowBehavior,
+    overrides: std::collections::HashMap<&'static str, RowBehavior>,
 }
 
 impl Metrics {
@@ -300,10 +373,17 @@ impl Metrics {
             font,
             chevron: 12.0 * scale,
             scale,
-            section_behavior: |_| RowBehavior {
-                selectable: true,
-                branch_arm_indent: false,
-            },
+            section_behavior,
+            overrides: Default::default(),
+        }
+    }
+
+    /// Resolve borrowed host rules for this frame without storing a callback
+    /// in egui memory or requiring the host's tree to be static.
+    pub fn configure_sections(&mut self, nodes: &[NavNode], rule: &dyn Fn(&str) -> RowBehavior) {
+        for node in nodes {
+            self.overrides.insert(node.id, rule(node.id));
+            self.configure_sections(&node.children, rule);
         }
     }
 }
@@ -315,13 +395,13 @@ impl Metrics {
 /// input is consumed here so a focused list's Ctrl +/- does not also step the
 /// whole interface's scale, and egui's own end-of-frame zoom shortcut finds
 /// nothing left to act on.
-pub fn render_nav<A, Ctx>(
+pub fn render_nav<'a, A, Ctx>(
     ui: &mut egui::Ui,
     tree: &[SettingsNode<A, Ctx>],
-    query: &str,
+    query: impl Into<NavQuery<'a>>,
     persisted_scale: f32,
 ) -> NavOutput {
-    render_nav_inner(ui, tree, query, persisted_scale, None, None)
+    render_nav_inner(ui, tree, query.into(), persisted_scale, None, None)
 }
 /// Folds every topic in `topics` but `open`: how the Settings list starts.
 pub fn fold_topics_except(
@@ -341,26 +421,33 @@ pub fn fold_topics_except(
 /// uses [`render_nav`] and Help uses this form so the two windows can share
 /// the same navigation behavior without sharing their fold, selection, or
 /// zoom state.
-pub fn render_nav_scoped<A, Ctx>(
+pub fn render_nav_scoped<'a, A, Ctx>(
     ui: &mut egui::Ui,
     tree: &[SettingsNode<A, Ctx>],
-    query: &str,
+    query: impl Into<NavQuery<'a>>,
     persisted_scale: f32,
     scope: egui::Id,
 ) -> NavOutput {
-    render_nav_inner(ui, tree, query, persisted_scale, Some(scope), None)
+    render_nav_inner(ui, tree, query.into(), persisted_scale, Some(scope), None)
 }
 
 /// Scoped form of [`render_nav`] that marks each page with changed descendants.
-pub fn render_nav_scoped_with_changes<A, Ctx>(
+pub fn render_nav_scoped_with_changes<'a, A, Ctx>(
     ui: &mut egui::Ui,
     tree: &[SettingsNode<A, Ctx>],
-    query: &str,
+    query: impl Into<NavQuery<'a>>,
     persisted_scale: f32,
     scope: egui::Id,
     changes: &Ctx,
 ) -> NavOutput {
-    render_nav_inner(ui, tree, query, persisted_scale, Some(scope), Some(changes))
+    render_nav_inner(
+        ui,
+        tree,
+        query.into(),
+        persisted_scale,
+        Some(scope),
+        Some(changes),
+    )
 }
 
 /// Draws a flat set of counted choices with the Settings navigator's row
@@ -464,14 +551,17 @@ pub fn reveal_section(
 fn render_nav_inner<A, Ctx>(
     ui: &mut egui::Ui,
     tree: &[SettingsNode<A, Ctx>],
-    query: &str,
+    query: NavQuery<'_>,
     persisted_scale: f32,
     scope: Option<egui::Id>,
     changes: Option<&Ctx>,
 ) -> NavOutput {
-    let hits = search::find_matches(tree, query, &|_| &[]);
-    let nav = search::build_nav(tree, query, &hits, changes);
-    render_sections(ui, query, persisted_scale, scope, |ui, metrics, cx| {
+    let hits = search::find_matches(tree, query.text, query.aliases);
+    let nav = search::build_nav(tree, query.text, &hits, changes);
+    render_sections(ui, query.text, persisted_scale, scope, |ui, metrics, cx| {
+        if let Some(rule) = query.behavior {
+            metrics.configure_sections(&nav, rule);
+        }
         draw_roots(ui, &nav, metrics, cx)
     })
 }
@@ -665,7 +755,11 @@ impl TreeItem for NavNode {
         self.has_changes
     }
     fn row_behavior(&self, metrics: &Metrics) -> RowBehavior {
-        (metrics.section_behavior)(self.id)
+        metrics
+            .overrides
+            .get(self.id)
+            .copied()
+            .unwrap_or_else(|| (metrics.section_behavior)(self.id))
     }
     fn anchor_key(&self) -> Option<String> {
         Some(format!("nav.{}", self.id))
@@ -1066,4 +1160,4 @@ pub fn branch_stroke(ui: &egui::Ui) -> egui::Stroke {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

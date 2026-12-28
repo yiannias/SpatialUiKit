@@ -267,3 +267,21 @@ fn hidden_alias_enters_the_visible_search_cycle_only_while_revealed() {
     state.search_cleared();
     assert_eq!(visible(&state), hits);
 }
+
+#[test]
+fn mixed_case_host_aliases_match_visible_and_hidden_rows() {
+    let aliases = |key: &str| -> &'static [&'static str] {
+        if key == "settings.gpu_driver" {
+            &["Mouse Buttons"]
+        } else {
+            &[]
+        }
+    };
+    let nodes = tree();
+    let hits = crate::settings::search::find_matches(&nodes, " mOuSe ", &aliases);
+    let hidden = hidden_matches(&nodes, " mOuSe ", DetailLevel::Simple, &level_of, &aliases);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hidden.len(), 1);
+    assert_eq!(hits[0].key, "settings.gpu_driver");
+    assert_eq!(hidden[0].key, hits[0].key);
+}
