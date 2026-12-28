@@ -35,7 +35,7 @@ pub fn inline_picker(ui: &mut Ui, color: &mut Color32) -> bool {
                 let id = memory_id.with("hex");
                 let (_, edit) = value_field::draft_text(ui, id, &shown, 82.0, None, None);
                 if let DraftEdit::Commit(typed) = edit {
-                    if let Some(rgb) = fields::parse_hex(&typed) {
+                    if let Some(rgb) = fields::parse_hex(&typed).filter(|_| typed != shown) {
                         *color = with_alpha(rgb);
                         hsv = Hsv::from_rgb_after(rgb_as_f32(rgb), Some(hsv));
                     }

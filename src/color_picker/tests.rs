@@ -771,23 +771,24 @@ fn a_zoomed_window_keeps_every_field_inside() {
 }
 
 #[test]
-fn a_small_window_scrolls_from_the_page_to_the_footer() {
+fn a_small_window_scrolls_the_body_above_a_fixed_footer() {
     let size = egui::vec2(300.0, 225.0);
     let screen = Rect::from_min_size(Pos2::ZERO, size);
     let mut h = Harness::new(size);
     crate::theme::apply_text_scale(&h.ctx, crate::theme::TextScale::new(150));
     let mut picker = ColorPicker::new(AZURE);
     picker.zoom = 1.25;
+    let aci = picker.id.with("ACI");
     let mut results = Vec::new();
     let mut show = |ui: &mut Ui| results.extend(picker.show(ui));
     for _ in 0..4 {
         h.frame(Vec::new(), &mut show);
     }
     let top = h.frame(vec![Event::PointerMoved(screen.center())], &mut show);
-    assert!(screen.contains(text_rect(&top, "Previous").center()));
+    assert!(screen.contains(text_rect(&top, "Apply").center()));
     assert!(!texts(&top)
         .iter()
-        .any(|(label, rect)| *label == "Apply" && screen.contains(rect.center())));
+        .any(|(label, rect)| *label == "Hex" && screen.contains(rect.center())));
 
     for delta in [egui::vec2(0.0, -2000.0), egui::vec2(-2000.0, 0.0)] {
         h.frame(
@@ -803,11 +804,20 @@ fn a_small_window_scrolls_from_the_page_to_the_footer() {
         for _ in 0..8 {
             h.frame(Vec::new(), &mut show);
         }
+        if delta.y != 0.0 {
+            // The value row's last line, above the footer.
+            let field = h.ctx.read_response(aci).expect("ACI field").interact_rect;
+            assert!(
+                field.is_positive() && screen.contains_rect(field),
+                "{field:?}"
+            );
+        }
     }
 
     let bottom = h.frame(Vec::new(), &mut show);
+    // Apply has not moved.
     let apply = text_rect(&bottom, "Apply").center();
-    assert!(screen.contains(apply));
+    assert_eq!(apply, text_rect(&top, "Apply").center());
     h.click(apply, PointerButton::Primary, &mut show);
     assert_eq!(results, [PickerResult::Picked(AZURE)]);
 }

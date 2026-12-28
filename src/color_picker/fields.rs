@@ -298,7 +298,8 @@ fn field(
         menu(&response, |ui| copy_row(ui, copy, shown));
     }
     match event {
-        value_field::DraftEdit::Commit(text) => Some(text),
+        // A field typed in and then put back commits nothing.
+        value_field::DraftEdit::Commit(text) if text != shown => Some(text),
         _ => None,
     }
 }

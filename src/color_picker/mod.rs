@@ -57,12 +57,8 @@ const RECENT_EXTRA_HEIGHT: f32 = ROW_GAP + strips::HEADING_H + crate::swatch::SW
 const STRIP_GAP: f32 = 10.0;
 const SAVED_EXTRA_HEIGHT: f32 =
     STRIP_GAP + strips::HEADING_H + 2.0 * crate::swatch::SWATCH_SIZE.y + strips::SAVED_GAP;
-/// The width the footer needs for a contextual action beside Cancel and Apply.
-const CONTEXTUAL_WIDTH: f32 = 3.0 * manager_window::FOOTER_BUTTON.x
-    + 2.0 * manager_window::FOOTER_BUTTON_GAP
-    + 2.0 * manager_window::MARGIN;
-// At this width the ACI value can wrap to its own line, and the tabs, page
-// controls, and footer buttons still fit.
+// At this width the ACI value can wrap to its own line, and the tabs and page
+// controls still fit.
 const MIN_REFLOW_WIDTH: f32 = 384.0;
 const QUESTION: &str =
     "This color has no exact ACI equivalent -- staying synced rounds to the nearest palette entry.";
@@ -159,8 +155,7 @@ impl ColorPicker {
     /// survives a low or zero alpha.
     pub fn from_rgba_unmultiplied([r, g, b, a]: [u8; 4]) -> Self {
         let mut picker = Self::new(rgb_color([r, g, b]));
-        picker.alpha = a;
-        picker.start = rgba_color([r, g, b], a);
+        picker.set_start_rgba_unmultiplied([r, g, b, a]);
         picker
     }
 
@@ -173,6 +168,15 @@ impl ColorPicker {
         self.start_rgb = [r, g, b];
         self.alpha = alpha;
         self.preset(self.page, start);
+    }
+
+    /// [`Self::set_start`] for a host that keeps unmultiplied channels, so the
+    /// RGB survives a low or zero alpha.
+    pub fn set_start_rgba_unmultiplied(&mut self, [r, g, b, a]: [u8; 4]) {
+        self.start = rgba_color([r, g, b], a);
+        self.start_rgb = [r, g, b];
+        self.alpha = a;
+        self.preset(self.page, rgb_color([r, g, b]));
     }
 
     /// Opens `tab` with `color` as the draft, as if the user had picked it
@@ -267,7 +271,7 @@ impl ColorPicker {
             }
             let escape = self.escape_pressed(ui, window);
             let asking = self.pending;
-            let (output, answer) = self.show_layout(ui, window, options);
+            let (output, answer) = self.show_window(ui, window, options);
             out.pin = self.pin.take();
             if let Some(zoom) = output.zoom {
                 self.zoom = zoom;
@@ -370,80 +374,17 @@ impl ColorPicker {
         ui.input(|input| input.key_pressed(Key::Escape))
     }
 
-    /// Draws the window, scrolling it when the room is too small. The second
-    /// value is the answer to an open question: `Some(None)` is Back.
-    fn show_layout(
+    /// Draws the window. The second value is the answer to an open question:
+    /// `Some(None)` is Back. The footer stays at the window's bottom edge;
+    /// only the body above it scrolls.
+    fn show_window(
         &mut self,
         ui: &mut Ui,
         window: Rect,
         options: &PickerOptions<'_>,
     ) -> (ManagerOutput, Answer) {
-        let scale = current_text_scale(ui) * self.zoom;
-        let mut minimum = min_window_size() * scale;
-        let size = window.size();
-        // At narrower widths the value row can use two lines.
-        let wrap_height = fields::VALUE_ROW_H * scale + ui.spacing().item_spacing.y * self.zoom;
-        let mut min_width = MIN_REFLOW_WIDTH * scale;
-        if options.reserves_status() {
-            minimum.y += STATUS_ROW_H * scale;
-        }
-        if options.contextual.is_some() {
-            min_width = min_width.max(CONTEXTUAL_WIDTH * scale);
-        }
-        if options.recent.is_some() || options.saved.is_some() {
-            // Measure with the zoom the manager will use for the swatches.
-            let style = ui.style().clone();
-            crate::window_zoom::apply(ui, self.zoom);
-            if options.recent.is_some() {
-                let strip = strips::recent_size(ui, scale);
-                minimum.y += strip.y + ROW_GAP * scale;
-                min_width = min_width.max(strip.x + 2.0 * manager_window::MARGIN * scale);
-            }
-            if options.saved.is_some() {
-                minimum.y += strips::saved_height(ui, scale) + STRIP_GAP * scale;
-            }
-            ui.set_style(style);
-        }
-        let min_height = |width| {
-            if width < minimum.x {
-                minimum.y + wrap_height
-            } else {
-                minimum.y
-            }
-        };
-        if size.x >= min_width && size.y >= min_height(size.x) {
-            return self.show_contents(ui, window, options);
-        }
-
-        let plain = ui.style().clone();
-        manager_window::scroll_style(ui, scale);
-        ScrollArea::both()
-            .id_salt(self.id.with("scroll"))
-            .auto_shrink(false)
-            .min_scrolled_width(0.0)
-            .min_scrolled_height(0.0)
-            .show_viewport(ui, |ui, viewport| {
-                // The solid scrollbars take space away from the viewport.
-                // Size the content against the remaining space.
-                ui.set_style(plain);
-                let viewport = viewport.size();
-                let width = viewport.x.max(min_width);
-                let size = egui::vec2(width, viewport.y.max(min_height(width)));
-                let canvas = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
-                self.show_contents(ui, canvas, options)
-            })
-            .inner
-    }
-
-    fn show_contents(
-        &mut self,
-        ui: &mut Ui,
-        canvas: Rect,
-        options: &PickerOptions<'_>,
-    ) -> (ManagerOutput, Answer) {
         let asking = self.pending.is_some();
-        ui.scope_builder(UiBuilder::new().max_rect(canvas), |ui| {
-            ui.set_clip_rect(ui.clip_rect().intersect(canvas));
+        ui.scope_builder(UiBuilder::new().max_rect(window), |ui| {
             let mut footer = Rect::NOTHING;
             let output = ManagerWindow::new(self.id, self.zoom)
                 .footer(Footer {
@@ -458,23 +399,94 @@ impl ColorPicker {
                 })
                 .show(ui, |ui, body| {
                     footer = body.parts().footer;
-                    let content = Rect::from_min_max(canvas.min, footer.right_top());
-                    self.show_body(ui, content, options);
+                    let content = Rect::from_min_max(window.min, footer.right_top());
+                    self.show_scrolled(ui, content, body.scale(), options);
                     BodyState {
                         ready: !asking,
                         ..BodyState::default()
                     }
                 });
-            let answer = asking.then(|| self.question(ui, footer)).flatten();
+            let zoom = output.zoom.unwrap_or(self.zoom);
+            let answer = asking.then(|| self.question(ui, footer, zoom)).flatten();
             (output, answer)
         })
         .inner
     }
 
+    /// The body, scrolled when `content` is too small for it. `ui` already
+    /// carries the zoom, and `scale` is its live text scale.
+    fn show_scrolled(
+        &mut self,
+        ui: &mut Ui,
+        content: Rect,
+        scale: f32,
+        options: &PickerOptions<'_>,
+    ) {
+        if !content.is_positive() {
+            return;
+        }
+        let mut height = (min_window_size().y - manager_window::FOOTER_HEIGHT) * scale;
+        let mut min_width = MIN_REFLOW_WIDTH * scale;
+        if options.reserves_status() {
+            height += STATUS_ROW_H * scale;
+        }
+        if options.recent.is_some() {
+            let strip = strips::recent_size(ui, scale);
+            height += strip.y + ROW_GAP * scale;
+            min_width = min_width.max(strip.x + 2.0 * manager_window::MARGIN * scale);
+        }
+        if options.saved.is_some() {
+            height += strips::saved_height(ui, scale) + STRIP_GAP * scale;
+        }
+        // At narrower widths the value row can use two lines.
+        let wrap_height = fields::VALUE_ROW_H * scale + ui.spacing().item_spacing.y;
+        let min_height = |width| {
+            if width < min_window_size().x * scale {
+                height + wrap_height
+            } else {
+                height
+            }
+        };
+        if content.width() >= min_width && content.height() >= min_height(content.width()) {
+            self.show_body(ui, content, options);
+            return;
+        }
+
+        let mut area = ui.new_child(UiBuilder::new().max_rect(content));
+        area.set_clip_rect(ui.clip_rect().intersect(content));
+        let plain = area.style().clone();
+        manager_window::scroll_style(&mut area, scale);
+        ScrollArea::both()
+            .id_salt(self.id.with("scroll"))
+            .auto_shrink(false)
+            .min_scrolled_width(0.0)
+            .min_scrolled_height(0.0)
+            .show_viewport(&mut area, |ui, viewport| {
+                // The solid scrollbars take space away from the viewport.
+                // Size the content against the remaining space.
+                ui.set_style(plain);
+                let viewport = viewport.size();
+                let width = viewport.x.max(min_width);
+                let size = egui::vec2(width, viewport.y.max(min_height(width)));
+                let canvas = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
+                ui.allocate_rect(canvas, egui::Sense::hover());
+                self.show_body(ui, canvas, options);
+            });
+    }
+
     /// The question Apply asked: the color has no exact ACI equivalent while
     /// the field is linked. It covers the footer, so only its three answers
     /// can be clicked.
-    fn question(&self, ui: &mut Ui, footer: Rect) -> Answer {
+    fn question(&self, ui: &mut Ui, footer: Rect, zoom: f32) -> Answer {
+        // The footer is measured at the window's zoom, so the band is too.
+        let style = ui.style().clone();
+        crate::window_zoom::apply(ui, zoom);
+        let answer = self.question_band(ui, footer);
+        ui.set_style(style);
+        answer
+    }
+
+    fn question_band(&self, ui: &mut Ui, footer: Rect) -> Answer {
         let scale = current_text_scale(ui);
         // Swallows every click under the band. The answers are drawn after
         // it, so they win where they overlap it.

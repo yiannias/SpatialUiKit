@@ -498,3 +498,167 @@ fn the_full_default_window_keeps_the_plain_page_height() {
         plain
     );
 }
+
+#[test]
+fn cancel_and_apply_stay_at_the_bottom_edge_when_the_body_scrolls() {
+    for (size, text, zoom) in [
+        (egui::vec2(480.0, 320.0), 100, 1.0),
+        (egui::vec2(480.0, 637.0), 100, 1.5),
+        (egui::vec2(560.0, 400.0), 150, 1.0),
+    ] {
+        let mut h = Harness::new(size);
+        crate::theme::apply_text_scale(&h.ctx, crate::theme::TextScale::new(text));
+        let mut picker = ColorPicker::new(SLATE);
+        picker.set_zoom(zoom);
+        let outputs = Default::default();
+        let mut show = run(&mut picker, linked_status().linked(false), &outputs);
+        for _ in 0..4 {
+            h.frame(Vec::new(), &mut show);
+        }
+        let output = h.frame(Vec::new(), &mut show);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        for label in ["Cancel", "Apply"] {
+            let at = text_rect(&output, label);
+            assert!(screen.contains_rect(at), "{label} at {at:?} in {size:?}");
+            assert!(at.center().y > size.y - 56.0 * 2.25, "{label} at {at:?}");
+        }
+        click_text(&mut h, "Apply", &mut show);
+        assert_eq!(results(&outputs), [PickerResult::Picked(SLATE)], "{size:?}");
+    }
+}
+
+/// Focuses the field, types one character, deletes it, and Tabs away.
+fn touch_field(h: &mut Harness, id: Id, show: &mut dyn FnMut(&mut Ui)) {
+    let at = h.ctx.read_response(id).expect("value field").rect.center();
+    h.click(at, PointerButton::Primary, show);
+    h.key(Key::End, show);
+    h.frame(vec![Event::Text("1".to_owned())], show);
+    h.key(Key::Backspace, show);
+    h.key(Key::Tab, show);
+    h.frame(Vec::new(), show);
+}
+
+#[test]
+fn an_unchanged_field_keeps_the_aci_tab_and_its_index() {
+    for label in ["RGB", "Hex", "ACI"] {
+        let mut h = Harness::new(full_size());
+        let mut picker = ColorPicker::new(SLATE);
+        picker.page = PickerTab::Aci;
+        picker.edit_aci(5);
+        let field = picker.id.with(label);
+        let outputs = Default::default();
+        let mut show = run(&mut picker, PickerOptions::default(), &outputs);
+        h.frame(Vec::new(), &mut show);
+        h.frame(Vec::new(), &mut show);
+        touch_field(&mut h, field, &mut show);
+        click_text(&mut h, "Apply", &mut show);
+        let applied: Vec<_> = outputs
+            .borrow()
+            .iter()
+            .filter(|o| o.result.is_some())
+            .map(|o| o.aci)
+            .collect();
+        assert_eq!(applied, [Some(5)], "{label}");
+    }
+}
+
+#[test]
+fn an_unchanged_inline_hex_field_leaves_the_color_alone() {
+    // An additive color: any write back would turn it transparent.
+    let start = Color32::from_rgba_premultiplied(100, 50, 20, 0);
+    let mut color = start;
+    let mut h = Harness::new(egui::vec2(400.0, 400.0));
+    let mut id = Id::NULL;
+    let mut changed = false;
+    let mut show = |ui: &mut Ui| {
+        id = ui.make_persistent_id("inline_color_picker_hsv").with("hex");
+        changed |= inline_picker(ui, &mut color);
+    };
+    h.frame(Vec::new(), &mut show);
+    h.frame(Vec::new(), &mut show);
+    drop(show);
+    let field = id;
+    let mut show = |ui: &mut Ui| changed |= inline_picker(ui, &mut color);
+    touch_field(&mut h, field, &mut show);
+    assert!(!changed);
+    assert_eq!(color, start);
+}
+
+#[test]
+fn the_rounding_answers_stay_in_the_footer_at_every_zoom() {
+    for zoom in [0.5, 0.7, 1.0, 1.5] {
+        let size = full_size() * 1.5;
+        let mut h = Harness::new(size);
+        let mut picker = ColorPicker::new(AZURE);
+        picker.set_zoom(zoom);
+        let outputs = Default::default();
+        let mut show = run(&mut picker, linked_status(), &outputs);
+        h.frame(Vec::new(), &mut show);
+        click_text(&mut h, "Apply", &mut show);
+        let output = h.frame(Vec::new(), &mut show);
+        let top = size.y - manager_window::FOOTER_HEIGHT * zoom;
+        for label in ["Stay Synced (round)", "Unlink", "Back"] {
+            let at = text_rect(&output, label);
+            assert!(
+                at.top() >= top && at.bottom() <= size.y,
+                "{zoom}: {label} {at:?}"
+            );
+        }
+        click_text(&mut h, "Unlink", &mut show);
+        assert_eq!(results(&outputs), [PickerResult::Picked(AZURE)], "{zoom}");
+    }
+}
+
+#[test]
+fn a_scrolling_window_is_painted_to_its_edges() {
+    let size = egui::vec2(300.0, 300.0);
+    let mut h = Harness::new(size);
+    let mut picker = ColorPicker::new(SLATE);
+    let mut fill = Color32::TRANSPARENT;
+    let mut show = |ui: &mut Ui| {
+        fill = ui.visuals().panel_fill;
+        picker.show(ui);
+    };
+    h.frame(Vec::new(), &mut show);
+    let output = h.frame(Vec::new(), &mut show);
+    drop(show);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    // What shows of it, after clipping: scrolled contents do not count.
+    assert!(output.shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, Shape::Rect(r)
+            if r.fill == fill && r.rect.intersect(clipped.clip_rect).contains_rect(screen))
+    }));
+}
+
+#[test]
+fn pin_rings_keep_clear_of_the_saved_heading() {
+    let mut h = Harness::new(full_size());
+    let mut picker = ColorPicker::new(SLATE);
+    let outputs = Default::default();
+    let mut show = run(
+        &mut picker,
+        PickerOptions::default().saved(&SAVED),
+        &outputs,
+    );
+    h.frame(Vec::new(), &mut show);
+    let output = h.frame(Vec::new(), &mut show);
+    let heading = text_rect(&output, "Saved Colors");
+    let swatch = filled_rect(&output, SAVED[0].color, 34.0);
+    // The ring is 2 outside the swatch and 1.5 wide.
+    assert!(
+        swatch.top() - 3.5 >= heading.bottom(),
+        "{swatch:?} {heading:?}"
+    );
+}
+
+#[test]
+fn set_start_from_channels_keeps_rgb_at_zero_alpha() {
+    let mut picker = ColorPicker::new(SLATE);
+    picker.set_start_rgba_unmultiplied([47, 120, 208, 0]);
+    assert_eq!(picker.start_rgb, color_rgb(AZURE));
+    assert_eq!(picker.rgb(), color_rgb(AZURE));
+    assert_eq!(picker.color(), Color32::TRANSPARENT);
+    let mut out = PickerOutput::default();
+    picker.pick(picker.rgb(), &mut out);
+    assert_eq!(out.rgba, Some([47, 120, 208, 0]));
+}

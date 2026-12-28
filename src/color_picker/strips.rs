@@ -97,7 +97,8 @@ pub(super) fn saved(ui: &mut Ui, saved: &[SavedColor], current: [u8; 3], scale: 
     );
     let grid_width = columns as f32 * pitch.x - gap;
     let left = area.left() + ((area.width() - grid_width) / 2.0).max(0.0);
-    let top = area.top() + HEADING_H * scale;
+    // Under the caption as laid out, so a pin's ring stays clear of it.
+    let top = ui.min_rect().bottom() + ui.spacing().item_spacing.y + 2.0 * scale;
     for slot in 0..columns * SAVED_ROWS {
         let position = egui::pos2(
             left + (slot % columns) as f32 * pitch.x,
