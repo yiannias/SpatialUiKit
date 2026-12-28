@@ -1079,6 +1079,8 @@ fn one_size_for_all_tabs_and_tall_popup_stays_on_screen() {
                     unit: egui::MouseWheelUnit::Point,
                     delta: Vec2::new(0.0, -3000.0),
                     modifiers: Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
                 },
             ],
             &mut show,
@@ -1154,7 +1156,7 @@ fn popup_measurement_refreshes_when_host_content_changes() {
         .collect::<Vec<_>>();
     let mut harness = Harness::new();
     harness.frame(Vec::new(), &mut |ui| {
-        let id = ui.id().with("popup_measurement");
+        let id = ui.scope_id().with("popup_measurement");
         let size_before = measured_popup_size(ui, &HOST, p, id, false);
         let p = ScalePicker {
             metric_presets: &metric,
