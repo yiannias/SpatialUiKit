@@ -116,13 +116,17 @@ fn aci_apply_reports_the_index_and_its_color_without_asking() {
 }
 
 #[test]
-fn the_aci_tab_keeps_its_index_while_other_tabs_edit_the_color() {
+fn an_rgb_edit_to_another_color_drops_the_aci_index() {
     let mut picker = ColorPicker::new(SLATE);
     picker.page = PickerTab::Aci;
     picker.edit_aci(5);
     picker.edit_rgb(color_rgb(AZURE));
     assert!(picker.page == PickerTab::Rgb);
-    assert_eq!(picker.aci, Some(5));
+    assert_eq!(picker.aci, None, "azure has no exact ACI entry, and 5 is blue");
+
+    picker.edit_aci(10);
+    picker.edit_rgb([255, 0, 0]);
+    assert_eq!(picker.aci, Some(10), "the same color keeps its index");
 }
 
 #[test]

@@ -264,7 +264,7 @@ impl ColorPicker {
             .filter(|&index| aci::aci_to_rgb(index) == Some((rgb[0], rgb[1], rgb[2])));
         self.aci = match tab {
             PickerTab::Aci => kept.or_else(|| exact_aci(rgb)),
-            _ => None,
+            _ => kept,
         };
         self.page = tab;
         self.hsv = Hsv::from_rgb(rgb_as_f32(rgb));
@@ -762,6 +762,9 @@ impl ColorPicker {
             }
             self.pin = used.pin;
         }
+        // The square and strips change the draft directly, not through
+        // `edit_rgb`, so the index is checked once more after the page.
+        self.sync_aci();
         if before != (self.page, self.hsv, self.aci) {
             ui.ctx().request_repaint();
         }
@@ -800,8 +803,19 @@ impl ColorPicker {
 
     fn edit_rgb(&mut self, rgb: [u8; 3]) {
         self.hsv = Hsv::from_rgb(rgb_as_f32(rgb));
+        self.sync_aci();
         if self.page == PickerTab::Aci {
             self.page = PickerTab::Rgb;
+        }
+    }
+
+    /// Keeps the ACI index only while it names the draft's color. Any other
+    /// change, however it was made, takes the exact palette entry for the new
+    /// color, or none when the palette has no exact match.
+    fn sync_aci(&mut self) {
+        let rgb = self.rgb();
+        if self.aci.and_then(aci::aci_to_rgb) != Some((rgb[0], rgb[1], rgb[2])) {
+            self.aci = exact_aci(rgb);
         }
     }
 

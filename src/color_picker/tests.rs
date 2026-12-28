@@ -207,9 +207,10 @@ fn reopening_an_aci_pick_keeps_its_index_and_applies() {
     let mut h = Harness::new(default_size());
     let mut picker = ColorPicker::new(SLATE);
     picker.page = PickerTab::Aci;
-    picker.edit_aci(1);
+    // 10 is pure red too, so exact matching would pick 1 instead.
+    picker.edit_aci(10);
     picker.set_start(red);
-    assert_eq!(picker.aci, Some(1), "reopen keeps the ACI index for red");
+    assert_eq!(picker.aci, Some(10), "reopen keeps the ACI index for red");
 
     let mut results = Vec::new();
     let mut show = |ui: &mut Ui| results.extend(picker.show(ui));
@@ -217,6 +218,30 @@ fn reopening_an_aci_pick_keeps_its_index_and_applies() {
     h.frame(Vec::new(), &mut show);
     click_text(&mut h, "Apply", &mut show);
     assert_eq!(results, [PickerResult::Picked(red)]);
+}
+
+#[test]
+fn a_color_changed_another_way_drops_the_stale_aci_index() {
+    let blue = Color32::from_rgb(0, 0, 255);
+    for path in ["rgb", "hsv"] {
+        let mut h = Harness::new(default_size());
+        let mut picker = ColorPicker::new(SLATE);
+        picker.page = PickerTab::Aci;
+        picker.edit_aci(1);
+        match path {
+            "rgb" => picker.edit_rgb([0, 0, 255]),
+            _ => picker.hsv = Hsv::from_rgb(rgb_as_f32([0, 0, 255])),
+        }
+        picker.page = PickerTab::Aci;
+
+        let mut results = Vec::new();
+        let mut show = |ui: &mut Ui| results.extend(picker.show(ui));
+        h.frame(Vec::new(), &mut show);
+        h.frame(Vec::new(), &mut show);
+        click_text(&mut h, "Apply", &mut show);
+        assert_eq!(results, [PickerResult::Picked(blue)], "{path} edit");
+        assert_eq!(picker.aci, Some(5), "{path} edit: blue is ACI 5 exactly");
+    }
 }
 
 #[test]
