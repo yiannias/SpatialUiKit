@@ -47,6 +47,7 @@ pub mod message_box;
 pub mod mini_ribbon;
 pub mod modal;
 pub mod motion;
+pub mod nav_tree;
 pub mod navigation;
 pub mod number_slider;
 pub mod off_on_switch;
