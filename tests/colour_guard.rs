@@ -50,6 +50,11 @@ const ALLOWED: &[(&str, usize)] = &[
     // The dock tabs' bar shade, hover lift and pane edge, computed from the
     // caller's surface colour (3 from_rgb, plus black or white for contrast).
     ("connected_tabs.rs", 5),
+    // Color editor data: draft RGB and alpha, fixed gradient endpoints and
+    // contrast markers, and the crayon palette and its barrel shading.
+    ("color_picker/mod.rs", 2),
+    ("color_picker/controls.rs", 3),
+    ("color_picker/crayon_box.rs", 2),
 ];
 
 const CONSTRUCTORS: &[&str] = &[

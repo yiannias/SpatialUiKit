@@ -27,8 +27,8 @@ wgpu = { version = "30", optional = true }
 blur = ["dep:egui-wgpu", "dep:wgpu"]
 
 [target.'cfg(windows)'.dependencies]
-# regional_time: the user's own date/time patterns (GetLocaleInfoEx).
-windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+# regional_time reads date/time patterns; the color picker reads clipboard text.
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_DataExchange", "Win32_System_Memory"] }
 
 [dev-dependencies]
 eframe = { version = "0.37", features = ["wgpu"] }
