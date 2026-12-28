@@ -20,6 +20,7 @@ pub mod dropdown;
 pub mod floating_backdrop;
 pub mod floating_surface;
 pub mod folding_group;
+pub mod fps_counter;
 pub mod followed;
 pub mod font_picker;
 pub mod fonts;

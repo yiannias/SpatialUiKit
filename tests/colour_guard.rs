@@ -42,6 +42,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("cursor_card.rs", 5), // the card's four fixed colours (it sits on the drawing), 1 measuring
     ("menu.rs", 3),        // MenuColor (caller-chosen) and measuring
     ("search.rs", 2),      // black/white ink picked for contrast on a caller colour
+    ("fps_counter.rs", 2), // the diagnostics amber, fixed so it is found at a glance
     // SSP's default ribbon style (SDB passes its palette's colours instead).
     ("ribbon.rs", 3),
     // The help bubble's fill at its opacity and its outline shade: computed

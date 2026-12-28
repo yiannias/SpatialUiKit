@@ -37,6 +37,7 @@ use std::time::Instant;
 mod bottom_line;
 mod collapse_pill;
 mod edges;
+pub mod placement;
 pub use bottom_line::*;
 pub use collapse_pill::*;
 pub use edges::*;
@@ -844,6 +845,19 @@ pub fn context_menu(
     on_reset: impl FnOnce(),
     on_hide: impl FnOnce(),
 ) {
+    context_menu_with(response, opacity, show_history, |_| {}, on_reset, on_hide);
+}
+
+/// [`context_menu`] with the app's own `rows` above Reset position (the named
+/// places in [`placement::PANEL_PLACES`], say).
+pub fn context_menu_with(
+    response: &egui::Response,
+    opacity: &mut f32,
+    show_history: &mut bool,
+    rows: impl FnOnce(&mut egui::Ui),
+    on_reset: impl FnOnce(),
+    on_hide: impl FnOnce(),
+) {
     response.context_menu(|ui| {
         ui.add(
             egui::Slider::new(opacity, 0.25..=1.0)
@@ -851,6 +865,7 @@ pub fn context_menu(
                 .show_value(false),
         );
         ui.checkbox(show_history, "Show history");
+        rows(ui);
         if ui.button("Reset position").clicked() {
             on_reset();
             ui.close();
