@@ -121,4 +121,130 @@ mod tests {
         assert_eq!(t.find(&["", "Arc"], None), Some(1));
         assert!(!t.feed(" ", 2.0), "a space is not a search");
     }
+
+    #[test]
+    fn buffer_and_reset_normal_cases() {
+        let mut t = TypeFind::default();
+        assert_eq!(t.buffer(), "");
+        t.feed("a", 1.0);
+        assert_eq!(t.buffer(), "a");
+        t.reset();
+        assert_eq!(t.buffer(), "", "reset clears the prefix");
+        assert_eq!(t.find(&ROWS, None), None, "cleared prefix finds nothing");
+    }
+
+    #[test]
+    fn feed_normal_cases() {
+        let mut t = TypeFind::default();
+        assert!(t.feed("A", 1.0));
+        assert_eq!(t.buffer(), "A");
+        assert!(t.feed("1", 1.1), "digits count as alphanumeric");
+        assert_eq!(t.buffer(), "A1");
+        assert!(!t.feed(" !?", 1.2), "punctuation and spaces are ignored");
+        assert_eq!(t.buffer(), "A1", "ignored chars do not extend the buffer");
+    }
+
+    #[test]
+    fn feed_empty_input() {
+        let mut t = TypeFind::default();
+        assert!(!t.feed("", 1.0));
+        assert_eq!(t.buffer(), "");
+        assert!(!t.feed("", f64::NAN), "empty input stays false even with NaN time");
+    }
+
+    #[test]
+    fn feed_huge_input() {
+        let mut t = TypeFind::default();
+        let huge = "a".repeat(100_000);
+        assert!(t.feed(&huge, 1.0));
+        assert_eq!(t.buffer().chars().count(), 100_000);
+        // All the same letter means cycling mode, so it matches rows starting with 'a'.
+        // The point is: huge input must not panic or hang.
+        assert_eq!(t.find(&ROWS, None), Some(0));
+    }
+
+    #[test]
+    fn feed_nan_time_does_not_panic() {
+        let mut t = TypeFind::default();
+        // NaN comparisons are false, so the pause check does not clear.
+        assert!(t.feed("a", f64::NAN));
+        assert_eq!(t.buffer(), "a");
+        // A later finite time also cannot be "after a pause" relative to NaN.
+        assert!(t.feed("b", 2.0));
+        assert_eq!(t.buffer(), "ab");
+        // Feeding with NaN again still appends.
+        assert!(t.feed("c", f64::NAN));
+        assert_eq!(t.buffer(), "abc");
+    }
+
+    #[test]
+    fn feed_and_find_non_ascii() {
+        let mut t = TypeFind::default();
+        assert!(t.feed("é", 1.0), "accented letter is alphanumeric");
+        assert_eq!(t.buffer(), "é");
+        // Case-insensitive match across Unicode lowercase mapping.
+        assert_eq!(t.find(&["Éclair", "Apple"], None), Some(0));
+
+        let mut t = TypeFind::default();
+        t.feed("ä", 1.0);
+        assert_eq!(t.find(&["Ärger", "Base"], None), Some(0));
+
+        let mut t = TypeFind::default();
+        t.feed("中", 1.0);
+        assert_eq!(t.find(&["中国", "日本"], None), Some(0), "CJK matches");
+
+        let mut t = TypeFind::default();
+        assert!(!t.feed("😀", 1.0), "emoji is not alphanumeric");
+        assert_eq!(t.buffer(), "");
+    }
+
+    #[test]
+    fn find_empty_and_no_match() {
+        let t = TypeFind::default();
+        assert_eq!(t.find(&[], None), None, "empty list");
+        assert_eq!(t.find(&ROWS, None), None, "empty buffer");
+
+        let mut t = TypeFind::default();
+        t.feed("q", 1.0);
+        assert_eq!(t.find(&[], None), None, "empty list with buffer");
+        assert_eq!(t.find(&ROWS, None), None, "no row starts with q");
+    }
+
+    #[test]
+    fn find_from_out_of_bounds_non_cycling() {
+        let mut t = TypeFind::default();
+        t.feed("b", 1.0);
+        t.feed("e", 1.1); // prefix "be", not cycling
+        // `from` beyond the list length: modulo keeps the search in range.
+        assert_eq!(t.find(&ROWS, Some(100)), Some(1), "Beam is the only 'be' match");
+    }
+
+    #[test]
+    fn find_non_ascii_case_folding() {
+        let mut t = TypeFind::default();
+        t.feed("i", 1.0);
+        // Lowercasing 'İ' (U+0130) yields 'i' + a combining mark in Unicode;
+        // the query is lowercased the same way, so matching stays consistent.
+        assert_eq!(t.find(&["İstanbul", "Izmir"], None), Some(0));
+        assert_eq!(t.find(&["Izmir", "İstanbul"], None), Some(0));
+    }
+
+    #[test]
+    #[ignore = "real bug: cycling with from=usize::MAX overflows (f + 1) in debug"]
+    fn find_from_usize_max_cycling_overflows() {
+        let mut t = TypeFind::default();
+        t.feed("b", 1.0); // single char => cycling mode
+        // Should not panic; but currently overflows on `f + 1` in debug.
+        let _ = t.find(&ROWS, Some(usize::MAX));
+    }
+
+    #[test]
+    #[ignore = "real bug: from=usize::MAX overflows (start + k) in debug for non-empty lists"]
+    fn find_from_usize_max_non_cycling_overflows() {
+        let mut t = TypeFind::default();
+        t.feed("b", 1.0);
+        t.feed("e", 1.1); // prefix "be", not cycling
+        // Should not panic; but currently overflows on `start + k` in debug.
+        let _ = t.find(&ROWS, Some(usize::MAX));
+    }
 }
