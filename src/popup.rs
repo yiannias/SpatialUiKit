@@ -45,13 +45,23 @@ fn state_id(key: Id) -> Id {
 /// popup closes itself on that Escape. Expires after one frame.
 pub fn popup_owns_escape(ctx: &Context) -> bool {
     let now = ctx.cumulative_frame_nr();
-    ctx.memory(|m| m.data.get_temp::<u64>(Id::unique("sdb_popup_open_stamp")))
+    // Take the id before the lock: `open_stamp_id` reads the viewport id,
+    // which takes the same lock again.
+    let id = open_stamp_id(ctx);
+    ctx.memory(|m| m.data.get_temp::<u64>(id))
         .is_some_and(|stamp| stamp.saturating_add(1) >= now)
+}
+
+/// The stamp is per viewport: each window has its own frame count, so one
+/// window's popup must not claim Escape for another window.
+fn open_stamp_id(ctx: &Context) -> Id {
+    Id::unique(("sdb_popup_open_stamp", ctx.viewport_id()))
 }
 
 fn stamp_open(ctx: &Context) {
     let now = ctx.cumulative_frame_nr();
-    ctx.memory_mut(|m| m.data.insert_temp(Id::unique("sdb_popup_open_stamp"), now));
+    let id = open_stamp_id(ctx);
+    ctx.memory_mut(|m| m.data.insert_temp(id, now));
 }
 
 /// Call once per frame the popup is drawn, with the rectangle it occupies.
@@ -247,6 +257,57 @@ mod tests {
             reason = dismissal(ctx, Id::unique(KEY), rect());
         });
         assert_eq!(reason, None);
+    }
+
+    /// The Escape stamp is per viewport: a popup open in the main window must
+    /// not make a second window's Escape look owned. The second window's frame
+    /// count restarts near zero, so a shared stamp would read as "current".
+    #[test]
+    fn a_popup_in_one_viewport_does_not_own_escape_in_another() {
+        use egui::ViewportId;
+        let ctx = Context::default();
+        let main = ViewportId::ROOT;
+        let picker = ViewportId::from_hash_of("picker_window");
+
+        // Main window: a popup stays open over several frames, so its frame
+        // count runs well ahead of the picker's.
+        let raw = |vp: ViewportId, time: f64, events: Vec<Event>| RawInput {
+            viewport_id: vp,
+            viewports: [(vp, Default::default())].into_iter().collect(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let run = |ctx: &Context, vp: ViewportId, time: f64, events: Vec<Event>| {
+            ctx.run_ui(raw(vp, time, events), |ui| {
+                dismissal(ui.ctx(), Id::unique(KEY), rect());
+            })
+            .drop_without_applying_deltas();
+        };
+        for i in 0..10 {
+            run(&ctx, main, 1.0 + i as f64, vec![]);
+        }
+        assert!(ctx.cumulative_frame_nr_for(main) >= 10);
+
+        // Picker window, first frame: it must not see the main window's popup.
+        let mut owned_in_picker = true;
+        ctx.run_ui(
+            raw(picker, 20.0, vec![]),
+            |ui| owned_in_picker = popup_owns_escape(ui.ctx()),
+        )
+        .drop_without_applying_deltas();
+        assert!(!owned_in_picker, "main window's popup must not own picker Escape");
+
+        // Picker window: its own popup closes on Escape.
+        run(&ctx, picker, 21.0, vec![]);
+        let mut esc = None;
+        ctx.run_ui(
+            raw(picker, 22.0, escape()),
+            |ui| esc = dismissal(ui.ctx(), Id::unique(KEY), rect()),
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(esc, Some(CloseReason::Escape));
     }
 
     /// A dialog that dismisses itself still gets focus back on close.
