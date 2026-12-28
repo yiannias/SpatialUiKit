@@ -1000,4 +1000,85 @@ mod tests {
         assert_eq!(shades_for(5), [0, 1, 2, 3, 4]);
         assert_eq!(shades_for(6), [0, 1, 2, 3, 4, 5]);
     }
+
+    /// The crayon's outline is pinned to the proportions measured from the
+    /// source drawing (docs/design/crayon.svg at body width 28.06): tip 31.22
+    /// tall, tip base 21.73, flat top 3.55.
+    #[test]
+    fn crayon_outline_follows_the_measured_proportions() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(28.06, 100.0));
+        let points = crayon_outline(rect);
+        assert_eq!(points.len(), 8);
+        let cx = 14.03;
+        let expected = [
+            egui::pos2(cx - 3.55 / 2.0, 0.0),
+            egui::pos2(cx + 3.55 / 2.0, 0.0),
+            egui::pos2(cx + 21.73 / 2.0, 31.22),
+            egui::pos2(28.06, 31.22),
+            egui::pos2(28.06, 100.0),
+            egui::pos2(0.0, 100.0),
+            egui::pos2(0.0, 31.22),
+            egui::pos2(cx - 21.73 / 2.0, 31.22),
+        ];
+        for (got, want) in points.iter().zip(expected) {
+            assert!(
+                (got.x - want.x).abs() < 1e-3 && (got.y - want.y).abs() < 1e-3,
+                "outline point {got:?} should be {want:?}"
+            );
+        }
+    }
+
+    /// A zero-size or reversed rect must give finite points, never NaN.
+    #[test]
+    fn crayon_outline_stays_finite_for_zero_and_reversed_rects() {
+        let zero = crayon_outline(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::Vec2::ZERO,
+        ));
+        assert_eq!(zero, vec![egui::Pos2::ZERO; 8]);
+        let reversed = crayon_outline(egui::Rect::from_min_max(
+            egui::pos2(10.0, 10.0),
+            egui::pos2(0.0, 0.0),
+        ));
+        assert_eq!(reversed.len(), 8);
+        assert!(
+            reversed.iter().all(|p| p.x.is_finite() && p.y.is_finite()),
+            "{reversed:?}"
+        );
+    }
+
+    /// Clicks on the lip, the sides, or above the box miss. A point in a
+    /// front-row crayon's body hits that crayon, not the one behind it.
+    #[test]
+    fn crayon_hit_ignores_the_lip_and_the_sides_and_finds_the_front_crayon() {
+        let layout = layout(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(318.0, 288.0)),
+            1.0,
+        );
+        let front = layout.cells.len() - 1;
+        let index = (0..=front)
+            .rev()
+            .find(|&i| {
+                let c = layout.cells[i].rect.center();
+                layout.cells[i].row + 1 == layout.rows
+                    && c.x > layout.inside.left()
+                    && c.x < layout.inside.right()
+            })
+            .expect("a front-row crayon inside the box");
+        let centre = layout.cells[index].rect.center();
+        assert_eq!(hit(&layout, centre), Some(index));
+        assert_eq!(hit(&layout, egui::pos2(centre.x, layout.lip.top())), None);
+        assert_eq!(
+            hit(&layout, egui::pos2(layout.inside.right(), centre.y)),
+            None
+        );
+        assert_eq!(
+            hit(&layout, egui::pos2(layout.inside.left() - 0.5, centre.y)),
+            None
+        );
+        assert_eq!(
+            hit(&layout, egui::pos2(centre.x, layout.inside.top() - 1.0)),
+            None
+        );
+    }
 }
