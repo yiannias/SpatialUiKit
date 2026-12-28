@@ -10,6 +10,7 @@ pub mod choice_toggle;
 pub mod chooser;
 pub mod color_picker;
 pub mod columns;
+pub mod command_search;
 pub mod command_status_panel;
 pub mod connected_tabs;
 pub mod cursor_card;
