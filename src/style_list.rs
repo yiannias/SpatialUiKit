@@ -636,7 +636,9 @@ fn rename_focus_stamp_id(ctx: &egui::Context) -> egui::Id {
 /// frame.
 pub fn rename_editor_owns_escape(ctx: &egui::Context) -> bool {
     let now = ctx.cumulative_frame_nr();
-    ctx.memory(|m| m.data.get_temp::<u64>(rename_focus_stamp_id(ctx)))
+    // Build the id before `memory`: it reads the context, which that call holds locked.
+    let id = rename_focus_stamp_id(ctx);
+    ctx.memory(|m| m.data.get_temp::<u64>(id))
         .is_some_and(|stamp| stamp.saturating_add(1) >= now)
 }
 
@@ -1382,9 +1384,10 @@ impl<'a> StyleList<'a> {
                     });
                 });
             crate::layers::keep_above(ui.ctx(), parent_layer, area.response.layer_id);
-            let over_extension = ui.data(|data| {
-                data.get_temp::<u64>(row_menu_extension_id(ui.ctx(), key))
-            }) == Some(frame_nr);
+            // Build the id before `data`: it reads the context, which that call holds locked.
+            let extension_id = row_menu_extension_id(ui.ctx(), key);
+            let over_extension =
+                ui.data(|data| data.get_temp::<u64>(extension_id)) == Some(frame_nr);
             let outside = !over_extension && ui.input(|i| {
                 i.pointer.any_pressed()
                     && i.pointer

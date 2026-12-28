@@ -1842,6 +1842,7 @@ mod lock_tests {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 for _ in 0..50 {
                     let _ = dropdown_owns_escape(ui.ctx());
+                    let _ = crate::style_list::rename_editor_owns_escape(ui.ctx());
                 }
                 mark_open(ui.ctx());
                 assert!(dropdown_owns_escape(ui.ctx()));
