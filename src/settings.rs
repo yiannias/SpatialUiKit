@@ -29,6 +29,11 @@
 //! rows. Not modeled here yet -- build repeated `Path` fields under a
 //! `Group` in the meantime.
 
+/// Cumulative detail levels and temporary search reveals.
+pub mod levels;
+/// Page-order search hits and section counts for the settings tree.
+pub mod search;
+
 /// Reads a field's current value out of the app's context each frame.
 pub type ReadFn<Ctx, T> = Box<dyn Fn(&Ctx) -> T + Send + Sync>;
 
