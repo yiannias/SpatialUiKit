@@ -216,11 +216,24 @@ fn paint_keycap(ui: &mut egui::Ui, label: &str, compact: bool) {
 /// Renders the content-only command-search palette body inside its card frame
 /// and returns any events triggered this frame. The host supplies the window
 /// shell, dispatches the returned [`Event`] values, and provides `paint_icon`
-/// so command ids and icon lookups stay out of the kit.
+/// so command ids and icon lookups stay out of the kit. Use
+/// [`render_contents_with_opener_hint`] to advertise how the host opens it.
 pub fn render_contents(
     ui: &mut egui::Ui,
     state: &mut CommandSearchState,
     entries: &[CommandEntry],
+    paint_icon: impl Fn(&egui::Painter, egui::Rect, &str, egui::Color32),
+) -> Vec<Event> {
+    render_contents_with_opener_hint(ui, state, entries, None, paint_icon)
+}
+
+/// Renders the palette with the host's opener hint in the footer. Pass `None`
+/// to omit the hint while keeping the palette's move, run, and close keys.
+pub fn render_contents_with_opener_hint(
+    ui: &mut egui::Ui,
+    state: &mut CommandSearchState,
+    entries: &[CommandEntry],
+    opener_hint: Option<&str>,
     paint_icon: impl Fn(&egui::Painter, egui::Rect, &str, egui::Color32),
 ) -> Vec<Event> {
     let mut events = Vec::new();
@@ -232,15 +245,61 @@ pub fn render_contents(
         .corner_radius(8)
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
-            render_contents_body(ui, state, entries, &paint_icon, &mut events)
+            render_contents_body(ui, state, entries, opener_hint, &paint_icon, &mut events)
         });
     events
+}
+
+// Match SDB's quiet section role against the active panel fill.
+fn heading_ink(ui: &egui::Ui) -> egui::Color32 {
+    use crate::os_style::contrast_ratio;
+
+    const MIN_CONTRAST: f32 = 4.5;
+    let background = ui.visuals().panel_fill.to_opaque();
+    let colors = crate::interface_tokens::theme_colors(ui);
+    let strong = colors
+        .map_or_else(|| ui.visuals().text_color(), |c| c.text_strong)
+        .to_opaque();
+    let muted = colors
+        .map_or_else(|| ui.visuals().weak_text_color(), |c| c.text_muted)
+        .to_opaque();
+    let strong_ratio = contrast_ratio(strong, background);
+    let muted_ratio = contrast_ratio(muted, background);
+    if muted_ratio >= MIN_CONTRAST && muted_ratio < strong_ratio {
+        return muted;
+    }
+
+    let strong = if strong_ratio >= MIN_CONTRAST {
+        strong
+    } else {
+        let dark = strong.gamma_multiply(0.0).to_opaque();
+        let light = crate::interface_tokens::InterfaceColors::DARK.text_strong;
+        let target = if contrast_ratio(dark, background) >= contrast_ratio(light, background) {
+            dark
+        } else {
+            light
+        };
+        crate::os_style::ensure_contrast(strong, background, target, MIN_CONTRAST)
+    };
+
+    let mut low = 0.0;
+    let mut high = 1.0;
+    for _ in 0..16 {
+        let middle = (low + high) * 0.5;
+        if contrast_ratio(strong.lerp_to_gamma(background, middle), background) >= MIN_CONTRAST {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    strong.lerp_to_gamma(background, low)
 }
 
 fn render_contents_body(
     ui: &mut egui::Ui,
     state: &mut CommandSearchState,
     entries: &[CommandEntry],
+    opener_hint: Option<&str>,
     paint_icon: &dyn Fn(&egui::Painter, egui::Rect, &str, egui::Color32),
     events: &mut Vec<Event>,
 ) {
@@ -280,7 +339,12 @@ fn render_contents_body(
             if results.len() == 1 { "" } else { "ES" }
         )
     };
-    ui.label(crate::theme::section_label_job(ui, &heading));
+    let mut job = crate::theme::section_label_job(ui, &heading);
+    let ink = heading_ink(ui);
+    for section in &mut job.sections {
+        section.format.color = ink;
+    }
+    ui.label(job);
     ui.add_space(4.0);
 
     let mut run: Option<String> = None;
@@ -452,14 +516,13 @@ fn render_contents_body(
                     );
                 }
 
-                if response.hovered() {
-                    state.selected = index;
-                }
                 if response.clicked() {
                     state.selected = index;
                     if activation(entry) == RowActivation::Run {
                         run = Some(entry.id.clone());
                     }
+                } else if response.hovered() {
+                    state.selected = index;
                 }
             },
         );
@@ -480,13 +543,11 @@ fn render_contents_body(
                 .small()
                 .color(tokens.text_muted),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new("Shift+F1")
-                    .small()
-                    .color(tokens.text_muted),
-            );
-        });
+        if let Some(hint) = opener_hint {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(hint).small().color(tokens.text_muted));
+            });
+        }
     });
 
     let nav: Vec<usize> = (0..results.len()).collect();
@@ -1016,8 +1077,15 @@ mod tests {
         let state = std::cell::RefCell::new(CommandSearchState::default());
         state.borrow_mut().open();
         let mut harness = Harness::new();
+        let opener_hint = std::cell::Cell::new(Some("Ctrl+K"));
         let mut show = |ui: &mut egui::Ui| {
-            let _ = render_contents(ui, &mut state.borrow_mut(), &entries, fake_icon);
+            let _ = render_contents_with_opener_hint(
+                ui,
+                &mut state.borrow_mut(),
+                &entries,
+                opener_hint.get(),
+                fake_icon,
+            );
         };
         harness.settle(2, &mut show);
         let texts: Vec<String> = painted_texts(&harness.frame(Vec::new(), &mut show))
@@ -1026,16 +1094,24 @@ mod tests {
             .collect();
         for want in [
             "RECENT", "SV", "SA", "Ctrl+S", "↑↓", "move", "Enter", "run", "Esc", "close",
-            "Shift+F1",
+            "Ctrl+K",
         ] {
             assert!(texts.iter().any(|t| t == want), "{want:?}: {texts:?}");
         }
         assert!(!texts.iter().any(|t| t == "OPEN"));
+        assert!(!texts.iter().any(|t| t == "Shift+F1"));
 
+        opener_hint.set(None);
         state.borrow_mut().query = "SAVE".into();
         let output = harness.frame(Vec::new(), &mut show);
         let texts: Vec<String> = painted_texts(&output).into_iter().map(|(t, _)| t).collect();
         assert!(texts.iter().any(|t| t == "2 MATCHES"), "{texts:?}");
+        for unwanted in ["Ctrl+K", "Shift+F1"] {
+            assert!(!texts.iter().any(|t| t == unwanted), "{texts:?}");
+        }
+        for key in ["↑↓", "Enter", "Esc"] {
+            assert!(texts.iter().any(|t| t == key), "{texts:?}");
+        }
 
         let mut jobs = Vec::new();
         fn visit(shape: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::text::LayoutJob>>) {
@@ -1076,6 +1152,21 @@ mod tests {
             .map(|(t, _)| t)
             .collect();
         assert!(texts.iter().any(|t| t == "1 MATCH"), "{texts:?}");
+    }
+
+    #[test]
+    fn opening_focuses_the_search_field() {
+        let entries = registry();
+        let mut state = CommandSearchState::default();
+        state.open();
+        let mut harness = Harness::new();
+        let mut show = |ui: &mut egui::Ui| {
+            let _ = render_contents(ui, &mut state, &entries, fake_icon);
+        };
+        harness.frame(Vec::new(), &mut show);
+        harness.frame(vec![egui::Event::Text("line".into())], &mut show);
+        assert!(!state.focus_pending);
+        assert_eq!(state.query, "line", "typing on open goes to search");
     }
 
     #[test]
@@ -1186,7 +1277,17 @@ mod tests {
 
         let lock = text_center(&output, "Lock");
         events.borrow_mut().clear();
-        harness.click(lock, &mut show);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: lock,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        harness.frame(vec![egui::Event::PointerMoved(lock)], &mut show);
+        harness.frame(vec![button(true)], &mut show);
+        // Clear any selection made by hover and inspect the release frame itself.
+        state.borrow_mut().selected = 0;
+        harness.frame(vec![button(false)], &mut show);
         assert_eq!(state.borrow().selected, 1);
         assert!(events.borrow().is_empty());
 
@@ -1241,10 +1342,12 @@ mod tests {
         for clipped in &output.shapes {
             walk_rects(&clipped.shape, &mut rects);
         }
-        let window_fill = harness.ctx.global_style().visuals.window_fill();
-        assert!(rects
-            .iter()
-            .any(|r| r.fill == window_fill && r.corner_radius == egui::CornerRadius::same(8)));
+        let style = harness.ctx.global_style();
+        assert!(rects.iter().any(|r| {
+            r.fill == style.visuals.window_fill()
+                && r.corner_radius == egui::CornerRadius::same(8)
+                && r.stroke == egui::Stroke::new(1.0, style.visuals.window_stroke().color)
+        }));
         assert!(rects.iter().any(|r| {
             r.fill == tokens.chip_hover
                 && r.stroke.color == egui::Color32::TRANSPARENT
@@ -1267,7 +1370,6 @@ mod tests {
         let texts: Vec<String> = painted_texts(&output).into_iter().map(|(t, _)| t).collect();
         assert!(texts.iter().any(|t| t == "RECENT"));
         assert!(texts.iter().any(|t| t == "Ctrl+S"));
-        assert!(texts.iter().any(|t| t == "Shift+F1"));
 
         let meshes = harness.ctx.tessellate(output.shapes, 1.0);
         assert!(
@@ -1277,5 +1379,52 @@ mod tests {
             }),
             "dark 100% offscreen frame must produce tessellated triangles"
         );
+    }
+
+    #[test]
+    fn offscreen_headings_correct_low_contrast_theme_ink() {
+        use crate::os_style::contrast_ratio;
+
+        fn painted_ink(shape: &egui::Shape, heading: &str) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| painted_ink(s, heading)),
+                egui::Shape::Text(text) if text.galley.text() == heading => {
+                    let ink = text.galley.job.sections.first()?.format.color;
+                    let ink = if ink == egui::Color32::PLACEHOLDER {
+                        text.fallback_color
+                    } else {
+                        ink
+                    };
+                    Some(text.override_text_color.unwrap_or(ink))
+                }
+                _ => None,
+            }
+        }
+
+        let entries = registry();
+        let mut state = CommandSearchState::default();
+        state.open();
+        let mut harness = Harness::new();
+        harness.apply_dark_100();
+        let panel = harness.ctx.global_style().visuals.panel_fill;
+        let mut colors = crate::interface_tokens::interface_colors(&harness.ctx);
+        colors.text_muted = panel;
+        crate::interface_tokens::set_interface_colors(&harness.ctx, Some(colors));
+        let strong_ratio = contrast_ratio(colors.text_strong, panel);
+        assert!(strong_ratio > 4.5);
+
+        for (query, heading) in [("", "RECENT"), ("circle", "1 MATCH")] {
+            state.query = query.into();
+            let output = harness.frame(Vec::new(), &mut |ui| {
+                let _ = render_contents(ui, &mut state, &entries, fake_icon);
+            });
+            let ink = output
+                .shapes
+                .iter()
+                .find_map(|shape| painted_ink(&shape.shape, heading))
+                .unwrap_or_else(|| panic!("{heading} was not painted"));
+            let ratio = contrast_ratio(ink, panel);
+            assert!(ratio >= 4.5 && ratio < strong_ratio, "{heading}: {ratio}:1");
+        }
     }
 }
