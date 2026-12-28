@@ -841,3 +841,173 @@ fn typed_values_parse() {
 }
 
 mod host;
+
+/// The outline of the page frame under the tabs.
+fn frame_outline(output: &FullOutput) -> Rect {
+    shapes(output)
+        .into_iter()
+        .find_map(|shape| match shape {
+            Shape::Rect(r)
+                if r.corner_radius.nw == manager_window::FRAME_RADIUS as u8
+                    && r.stroke.width > 0.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("picker page outline")
+}
+
+/// The top edge of every swatch-sized rectangle: the Recent and Saved slots.
+fn swatch_tops(output: &FullOutput) -> Vec<f32> {
+    shapes(output)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if r.rect.size() == crate::swatch::SWATCH_SIZE => Some(r.rect.top()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The highest of `tops` at or below `y`.
+fn first_top_below(tops: &[f32], y: f32) -> f32 {
+    tops.iter()
+        .copied()
+        .filter(|top| *top >= y)
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// The rows under the tabs keep the original page's spacing: the item
+/// spacing egui puts between rows, the 6 point page gap before the value row
+/// and before Recent Colors, 2 points above each strip's swatches, and 10
+/// points from Recent Colors to Saved Colors. Each caption is as tall as its
+/// own label, so no height is assumed.
+#[test]
+fn rows_below_the_tabs_follow_the_original_spacing() {
+    let mut h = Harness::new(egui::vec2(480.0, 637.0));
+    let mut picker = ColorPicker::new(SLATE);
+    let options = PickerOptions::default()
+        .status("Linked -- ACI 5")
+        .linked(true)
+        .recent(&[])
+        .saved(&[]);
+    let mut show = |ui: &mut Ui| {
+        picker.show_with(ui, &options);
+    };
+    h.frame(Vec::new(), &mut show);
+    let output = h.frame(Vec::new(), &mut show);
+    let space = h.ctx.global_style().spacing.item_spacing.y;
+
+    let status = text_rect(&output, "Linked -- ACI 5");
+    let tab = text_rect(&output, "RGB");
+    let tab_height = tab.height() + 12.0;
+    let tab_top = tab.center().y - tab_height / 2.0;
+    assert!(
+        (tab_top - (status.bottom() + space)).abs() < 0.5,
+        "tabs at {tab_top} below {status:?}"
+    );
+
+    let frame = frame_outline(&output);
+    assert!(
+        (frame.top() - (tab_top + tab_height + space)).abs() < 0.5,
+        "frame at {frame:?} under the tabs at {tab_top}"
+    );
+
+    let value = h
+        .ctx
+        .read_response(picker.id.with("RGB"))
+        .expect("RGB field")
+        .rect;
+    assert!(
+        (value.top() - (frame.bottom() + space + ROW_GAP)).abs() < 0.5,
+        "value row at {value:?} under {frame:?}"
+    );
+    assert!(
+        (value.height() - crate::spacing::ROW_CONTROL_HEIGHT).abs() < 0.5,
+        "value row is {value:?}"
+    );
+
+    let recent = text_rect(&output, "Recent Colors");
+    assert!(
+        (recent.top() - (value.bottom() + space + ROW_GAP)).abs() < 0.5,
+        "Recent Colors at {recent:?} under {value:?}"
+    );
+    let tops = swatch_tops(&output);
+    let recent_top = first_top_below(&tops, recent.bottom());
+    assert!(
+        (recent_top - (recent.bottom() + space + 2.0)).abs() < 0.5,
+        "Recent swatches at {recent_top} under {recent:?}"
+    );
+
+    let saved = text_rect(&output, "Saved Colors");
+    let recent_bottom = recent_top + crate::swatch::SWATCH_SIZE.y;
+    assert!(
+        (saved.top() - (recent_bottom + space + STRIP_GAP)).abs() < 0.5,
+        "Saved Colors at {saved:?} under the Recent row ending {recent_bottom}"
+    );
+    let saved_top = first_top_below(&tops, saved.bottom());
+    assert!(
+        (saved_top - (saved.bottom() + space + 2.0)).abs() < 0.5,
+        "Saved swatches at {saved_top} under {saved:?}"
+    );
+}
+
+/// At 125% in the default full window, the page fits the width and needs no
+/// scroll area, the Recent row keeps all nine slots, and nothing runs past the
+/// right edge. The tab row keeps its size at every zoom, as the original did.
+#[test]
+fn the_default_full_window_at_125_percent_fits_without_a_scroll() {
+    let [width, height] = DEFAULT_FULL_WINDOW_SIZE;
+    let size = egui::vec2(width, height);
+    let mut h = Harness::new(size);
+    let mut picker = ColorPicker::new(SLATE);
+    picker.set_zoom(1.25);
+    let recent = [AZURE, SLATE, AZURE, SLATE, AZURE, SLATE, AZURE, SLATE, AZURE];
+    let saved = [SavedColor {
+        color: SLATE,
+        pinned: false,
+    }; 12];
+    let options = PickerOptions::default()
+        .status("Linked -- ACI 5")
+        .linked(true)
+        .recent(&recent)
+        .saved(&saved);
+    let mut show = |ui: &mut Ui| {
+        picker.show_with(ui, &options);
+    };
+    h.frame(Vec::new(), &mut show);
+    let output = h.frame(Vec::new(), &mut show);
+
+    let spacing = h.ctx.global_style().spacing.item_spacing.y * 1.25;
+    let content = egui::vec2(width, height - manager_window::FOOTER_HEIGHT * 1.25);
+    assert!(body_fits(content, 1.25, true, spacing), "{content:?}");
+
+    for (label, rect) in texts(&output) {
+        assert!(
+            rect.right() <= width + 0.5,
+            "{label:?} runs past the right edge: {rect:?}"
+        );
+    }
+    let slot_size = crate::swatch::SWATCH_SIZE * 1.25;
+    let slots: Vec<Rect> = shapes(&output)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if (r.rect.size() - slot_size).length() < 0.5 => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        slots.iter().all(|rect| rect.right() <= width + 0.5),
+        "a swatch runs past the right edge: {slots:?}"
+    );
+    // Each swatch paints more than one rectangle, so count distinct left edges.
+    let first_row = slots.iter().map(|rect| rect.top()).fold(f32::INFINITY, f32::min);
+    let mut lefts: Vec<f32> = slots
+        .iter()
+        .filter(|rect| (rect.top() - first_row).abs() < 0.5)
+        .map(|rect| rect.left())
+        .collect();
+    lefts.sort_by(f32::total_cmp);
+    lefts.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    assert_eq!(lefts.len(), 9, "Recent Colors keeps nine slots");
+}

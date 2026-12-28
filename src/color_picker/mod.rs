@@ -93,6 +93,30 @@ pub fn full_min_window_size() -> Vec2 {
     min_window_size_with_recent() + egui::vec2(0.0, STATUS_ROW_H + SAVED_EXTRA_HEIGHT)
 }
 
+/// The smallest the page frame gets, at 100% text scale, in points.
+fn min_page_height() -> f32 {
+    2.0 * FRAME_MARGIN + PREV_NEW_H + PAGE_GAP + MIN_PICK_AREA_H
+}
+
+/// Whether the page fits `content` without a scroll area. It needs the
+/// width of the reflowed layout, and the height down to the value row. The
+/// strips under the value row may run under the footer at a window of this
+/// size, as the original page did at its default size; the body scrolls
+/// only when the value row would be cut off. `spacing` is the live
+/// vertical item spacing.
+fn body_fits(content: Vec2, scale: f32, reserves_status: bool, spacing: f32) -> bool {
+    let status = if reserves_status {
+        STATUS_ROW_H * scale
+    } else {
+        0.0
+    };
+    let mut needed = (min_window_size().y - manager_window::FOOTER_HEIGHT) * scale + status;
+    if content.x < min_window_size().x * scale {
+        needed += fields::VALUE_ROW_H * scale + spacing;
+    }
+    content.x >= MIN_REFLOW_WIDTH * scale && content.y >= needed
+}
+
 /// The result the host receives when the user finishes editing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -425,32 +449,32 @@ impl ColorPicker {
         if !content.is_positive() {
             return;
         }
+        let spacing = ui.spacing().item_spacing.y;
+        if body_fits(content.size(), scale, options.reserves_status(), spacing) {
+            self.show_body(ui, content, options);
+            return;
+        }
+
+        // The whole page, strips included, is the height the body scrolls to.
         let mut height = (min_window_size().y - manager_window::FOOTER_HEIGHT) * scale;
-        let mut min_width = MIN_REFLOW_WIDTH * scale;
         if options.reserves_status() {
             height += STATUS_ROW_H * scale;
         }
         if options.recent.is_some() {
-            let strip = strips::recent_size(ui, scale);
-            height += strip.y + ROW_GAP * scale;
-            min_width = min_width.max(strip.x + 2.0 * manager_window::MARGIN * scale);
+            height += strips::recent_size(ui, scale).y + ROW_GAP * scale;
         }
         if options.saved.is_some() {
             height += strips::saved_height(ui, scale) + STRIP_GAP * scale;
         }
         // At narrower widths the value row can use two lines.
-        let wrap_height = fields::VALUE_ROW_H * scale + ui.spacing().item_spacing.y;
-        let min_height = |width| {
+        let wrap_height = fields::VALUE_ROW_H * scale + spacing;
+        let min_height = |width: f32| {
             if width < min_window_size().x * scale {
                 height + wrap_height
             } else {
                 height
             }
         };
-        if content.width() >= min_width && content.height() >= min_height(content.width()) {
-            self.show_body(ui, content, options);
-            return;
-        }
 
         let mut area = ui.new_child(UiBuilder::new().max_rect(content));
         area.set_clip_rect(ui.clip_rect().intersect(content));
@@ -466,7 +490,7 @@ impl ColorPicker {
                 // Size the content against the remaining space.
                 ui.set_style(plain);
                 let viewport = viewport.size();
-                let width = viewport.x.max(min_width);
+                let width = viewport.x.max(MIN_REFLOW_WIDTH * scale);
                 let size = egui::vec2(width, viewport.y.max(min_height(width)));
                 let canvas = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
                 ui.allocate_rect(canvas, egui::Sense::hover());
@@ -552,30 +576,46 @@ impl ColorPicker {
         let row = |top: f32, height: f32| {
             Rect::from_min_size(Pos2::new(left, top), egui::vec2(width, height))
         };
+        // Each row sits one item spacing below the row above it, and the
+        // original's 6 point gaps are added on top, so every place below
+        // follows the original page's own spacing.
+        let gap = body.spacing().item_spacing.y;
+        let row_gap = ROW_GAP * scale;
 
         let mut top = area.top();
         if let Some(status) = options.status {
             body.label(RichText::new(status).small().weak());
-            top = body.min_rect().bottom() + body.spacing().item_spacing.y;
+            top = body.min_rect().bottom() + gap;
         }
-        let mut strip = body.new_child(UiBuilder::new().max_rect(row(top, TAB_STRIP_H * scale)));
-        let tabs = show_tabs(&mut strip, &mut self.page, scale);
-        top += TAB_STRIP_H * scale;
+        // The tabs keep their size at every zoom, and start at the top of
+        // the body. The page starts one spacing below the tabs.
+        let (tabs, tab_height) = show_tabs(&mut body, Pos2::new(left, top), &mut self.page);
+        top += tab_height + gap;
 
-        // Everything under the page has a fixed height, so the value row and
-        // the strips stay put as the tabs switch. Only the Crayon tab has a
-        // name line; on the others the page takes that height too.
+        // The page's height comes from the fixed budget, the same one the
+        // original used: everything under the page is a constant height, so
+        // the page does not move as the tabs switch. The rows under it are
+        // placed from their real heights below.
         let values = fields::ValueRow::new(&body, width, scale);
-        let recent_height = options.recent.map(|_| strips::recent_size(&body, scale).y);
-        let saved_height = options.saved.map(|_| strips::saved_height(&body, scale));
-        let strip_gap = |first: bool| if first { ROW_GAP } else { STRIP_GAP } * scale;
-        let mut below = 2.0 * ROW_GAP * scale + values.height;
-        if let Some(height) = recent_height {
+        let value_height = values.height;
+        let recent_budget = options.recent.map(|_| strips::recent_size(&body, scale).y);
+        let saved_budget = options.saved.map(|_| strips::saved_height(&body, scale));
+        let strip_gap = |first: bool| if first { row_gap } else { STRIP_GAP * scale };
+        // A wrapped value row is two lines, and the budget counts both.
+        let value_budget = if values.wraps() {
+            value_height
+        } else {
+            fields::VALUE_ROW_H * scale
+        };
+        let mut below = 2.0 * row_gap + value_budget;
+        if let Some(height) = recent_budget {
             below += strip_gap(true) + height;
         }
-        if let Some(height) = saved_height {
-            below += strip_gap(recent_height.is_none()) + height;
+        if let Some(height) = saved_budget {
+            below += strip_gap(recent_budget.is_none()) + height;
         }
+        // Only the Crayon tab has a name line; on the others the page takes
+        // that height too, so the value row stays put as the tabs switch.
         let name_height = if self.page == PickerTab::Crayon {
             NAME_ROW_H * scale
         } else {
@@ -586,8 +626,10 @@ impl ColorPicker {
         } else {
             0.0
         };
-        let height = area.height() - status - TAB_STRIP_H * scale - below - name_height;
-        let frame = row(top, height.max(0.0));
+        let page_height = (area.height() - status - TAB_STRIP_H * scale - below
+            - NAME_ROW_H * scale)
+            .max(min_page_height() * scale);
+        let frame = row(top, (page_height + NAME_ROW_H * scale - name_height).max(0.0));
         if frame.is_positive() {
             paint_page_frame(&body, frame, tabs, scale);
         }
@@ -595,7 +637,7 @@ impl ColorPicker {
         if inner.width() > 0.0 && inner.height() > PREV_NEW_H * scale {
             let mut page = body.new_child(UiBuilder::new().max_rect(inner));
             page.set_clip_rect(page.clip_rect().intersect(inner));
-            fields::previous_new(&mut page, self, scale);
+            fields::previous_new(&mut page, self, scale, options.clipboard);
             page.add_space(
                 if self.page == PickerTab::Crayon {
                     6.0
@@ -605,7 +647,7 @@ impl ColorPicker {
             );
             self.show_controls(&mut page, scale);
         }
-        top = frame.bottom() + ROW_GAP * scale;
+        top = frame.bottom() + gap + row_gap;
 
         if self.page == PickerTab::Crayon {
             fields::crayon_name(&mut body, row(top, name_height), rgb_color(self.rgb()));
@@ -617,23 +659,27 @@ impl ColorPicker {
         } else {
             exact_aci(rgb)
         };
-        let mut line = body.new_child(UiBuilder::new().max_rect(row(top, values.height)));
-        top += values.height;
+        let mut line = body.new_child(UiBuilder::new().max_rect(row(top, value_height)));
         match values.show(&mut line, self.value_id, rgb, index) {
             Some(fields::ValueEdit::Rgb(rgb)) => self.edit_rgb(rgb),
             Some(fields::ValueEdit::Aci(index)) => self.edit_aci(index),
             None => {}
         }
-        if let (Some(colors), Some(height)) = (options.recent, recent_height) {
-            top += strip_gap(true);
+        top += value_height + gap + row_gap;
+
+        if let Some(colors) = options.recent {
+            let height = strips::recent_flow(&body, scale);
             let mut strip = body.new_child(UiBuilder::new().max_rect(row(top, height)));
-            top += height;
             if let Some(rgb) = strips::recent(&mut strip, colors, scale) {
                 self.edit_rgb(rgb);
             }
+            top += height;
         }
-        if let (Some(colors), Some(height)) = (options.saved, saved_height) {
-            top += strip_gap(recent_height.is_none());
+        if let Some(colors) = options.saved {
+            if options.recent.is_some() {
+                top += STRIP_GAP * scale;
+            }
+            let height = strips::saved_flow(&body, scale);
             let mut strip = body.new_child(UiBuilder::new().max_rect(row(top, height)));
             let used = strips::saved(&mut strip, colors, self.rgb(), scale);
             if let Some(rgb) = used.picked {
@@ -730,10 +776,14 @@ fn rgb01_to_u8(rgb: [f32; 3]) -> [u8; 3] {
     rgb.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-/// Fixed notebook tabs use the kit's connected-tab shape. Reserve the full
-/// strip so its lower edge can meet the page, independent of UI spacing.
-fn show_tabs(ui: &mut Ui, page: &mut PickerTab, scale: f32) -> Rect {
-    let origin = ui.min_rect().min;
+/// The notebook tabs, as the original drew them: the default font, 10 by 6
+/// points of padding, 2 points between tabs, and a 6 point top corner. None
+/// of it scales with the window's zoom, so the tab row keeps its size, and
+/// the tabs start at `origin`, the top of the body. Returns the open tab's
+/// rectangle and the height of the row.
+fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> (Rect, f32) {
+    const PAD: Vec2 = Vec2::new(10.0, 6.0);
+    const SPACING: f32 = 2.0;
     let mut x = origin.x;
     let tabs = [
         (PickerTab::Rgb, "RGB"),
@@ -744,15 +794,11 @@ fn show_tabs(ui: &mut Ui, page: &mut PickerTab, scale: f32) -> Rect {
     .map(|(tab, label)| {
         let galley = ui.painter().layout_no_wrap(
             label.to_owned(),
-            egui::FontId::proportional(egui::FontId::default().size * scale),
+            egui::FontId::default(),
             ui.visuals().text_color(),
         );
-        let width = galley.size().x + 20.0 * scale;
-        let height = galley.size().y + 12.0 * scale;
-        let rect = Rect::from_min_size(
-            Pos2::new(x, origin.y + TAB_STRIP_H * scale - height),
-            egui::vec2(width, height),
-        );
+        let size = galley.size() + PAD * 2.0;
+        let rect = Rect::from_min_size(Pos2::new(x, origin.y), size);
         let response = ui.interact(
             rect,
             ui.scope_id().with(("tab", label)),
@@ -761,14 +807,15 @@ fn show_tabs(ui: &mut Ui, page: &mut PickerTab, scale: f32) -> Rect {
         if response.clicked() {
             *page = tab;
         }
-        x += width + 2.0 * scale;
+        x += size.x + SPACING;
         (tab, label, response, galley)
     });
+    let height = tabs[0].2.rect.height();
 
     let mut active = Rect::NOTHING;
     let visuals = ui.visuals();
     let mut corners = crate::connected_tabs::TAB_CORNER_RADIUS;
-    corners.nw = (6.0 * scale).round() as u8;
+    corners.nw = 6;
     corners.ne = corners.nw;
     for (tab, label, response, galley) in tabs {
         let rect = response.rect;
@@ -800,7 +847,7 @@ fn show_tabs(ui: &mut Ui, page: &mut PickerTab, scale: f32) -> Rect {
         ui.painter()
             .galley(rect.center() - galley.size() / 2.0, galley, ink);
     }
-    active
+    (active, height)
 }
 
 fn paint_page_frame(ui: &Ui, rect: Rect, active_tab: Rect, scale: f32) {

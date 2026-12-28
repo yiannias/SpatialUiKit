@@ -662,3 +662,41 @@ fn set_start_from_channels_keeps_rgb_at_zero_alpha() {
     picker.pick(picker.rgb(), &mut out);
     assert_eq!(out.rgba, Some([47, 120, 208, 0]));
 }
+
+fn host_clipboard() -> Option<String> {
+    Some("12, 34, 56".to_owned())
+}
+
+fn empty_clipboard() -> Option<String> {
+    None
+}
+
+/// The host's clipboard reader feeds Paste RGB Values, ahead of the built-in
+/// reader. A reader with no text pastes nothing.
+#[test]
+fn the_clipboard_hook_feeds_paste_rgb_values() {
+    for (reader, expected) in [
+        (host_clipboard as fn() -> Option<String>, [12, 34, 56]),
+        (empty_clipboard, [47, 120, 208]),
+    ] {
+        let mut h = Harness::new(default_size());
+        let mut picker = ColorPicker::new(SLATE);
+        picker.edit_rgb(color_rgb(AZURE));
+        let outputs = Default::default();
+        let mut show = run(
+            &mut picker,
+            PickerOptions::default().clipboard(reader),
+            &outputs,
+        );
+        h.frame(Vec::new(), &mut show);
+        let output = h.frame(Vec::new(), &mut show);
+        let new = filled_rect(&output, AZURE, 240.0).center();
+        h.click(new, PointerButton::Secondary, &mut show);
+        click_text(&mut h, "Paste RGB Values", &mut show);
+        click_text(&mut h, "Apply", &mut show);
+        assert_eq!(
+            results(&outputs),
+            [PickerResult::Picked(rgba_color(expected, 255))]
+        );
+    }
+}

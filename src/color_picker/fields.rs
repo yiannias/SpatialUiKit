@@ -29,7 +29,15 @@ pub(super) fn restart_values(ui: &Ui, old: Id, fresh: Id) {
     }
 }
 
-pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
+/// The host's clipboard reader, when it gave one.
+pub(super) type ClipboardText = fn() -> Option<String>;
+
+pub(super) fn previous_new(
+    ui: &mut Ui,
+    picker: &mut ColorPicker,
+    scale: f32,
+    clipboard_text: Option<ClipboardText>,
+) {
     let width = ui.available_width();
     let gap = PREV_NEW_GAP * scale;
     let box_width = ((width - gap) * 0.5).max(40.0);
@@ -95,7 +103,12 @@ pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
         menu(&response, |ui| {
             copy_row(ui, "Copy RGB Values", &text);
             if is_new && menu_rows::menu_row(ui, None, "Paste RGB Values", "").clicked() {
-                if let Some(clipboard) = clipboard::read_text() {
+                // The host's reader takes the place of the built-in one.
+                let text = match clipboard_text {
+                    Some(read) => read(),
+                    None => clipboard::read_text(),
+                };
+                if let Some(clipboard) = text {
                     edited = parse_rgb(&clipboard);
                 } else {
                     // New can still receive a host-delivered Paste event.
@@ -172,6 +185,11 @@ pub(super) struct ValueRow {
 }
 
 impl ValueRow {
+    /// Whether ACI sits on a line of its own, which makes the row two lines tall.
+    pub(super) fn wraps(&self) -> bool {
+        self.wrap_aci
+    }
+
     pub(super) fn new(ui: &Ui, width: f32, scale: f32) -> Self {
         let mut field_widths = TEXT_WIDTHS.map(|width| width * scale);
         let label_widths = LABELS.map(|label| {
@@ -198,10 +216,10 @@ impl ValueRow {
             field_widths[0] *= fraction;
             field_widths[1] *= fraction;
         }
-        let line_height = (VALUE_ROW_H * scale).max(crate::spacing::row_control_height(
-            ui,
-            &crate::spacing::row_text_font(ui),
-        ));
+        // The row is as tall as its controls, as the original row was. The
+        // page's fixed budget still counts VALUE_ROW_H; see `show_body`.
+        let line_height =
+            crate::spacing::row_control_height(ui, &crate::spacing::row_text_font(ui));
         Self {
             field_widths,
             wrap_aci,

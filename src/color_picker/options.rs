@@ -54,6 +54,7 @@ pub struct PickerOptions<'a> {
     pub(super) contextual: Option<Contextual<'a>>,
     pub(super) recent: Option<&'a [Color32]>,
     pub(super) saved: Option<&'a [SavedColor]>,
+    pub(super) clipboard: Option<super::fields::ClipboardText>,
 }
 
 impl<'a> PickerOptions<'a> {
@@ -85,6 +86,15 @@ impl<'a> PickerOptions<'a> {
     /// Saved Colors, in the order to show them. An empty list shows empty slots.
     pub fn saved(mut self, colors: &'a [SavedColor]) -> Self {
         self.saved = Some(colors);
+        self
+    }
+
+    /// The host's clipboard reader for Paste RGB Values, which takes the
+    /// place of the built-in reader (only Windows has one). A reader that
+    /// returns `None` pastes nothing. Without this, the menu row reads the
+    /// clipboard as it always has.
+    pub fn clipboard(mut self, read: fn() -> Option<String>) -> Self {
+        self.clipboard = Some(read);
         self
     }
 
