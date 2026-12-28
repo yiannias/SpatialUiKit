@@ -18,6 +18,7 @@ pub mod dialogs;
 pub mod dock_cards;
 pub mod dock;
 pub mod dropdown;
+pub mod file_window;
 pub mod floating_backdrop;
 pub mod floating_surface;
 pub mod folding_group;
