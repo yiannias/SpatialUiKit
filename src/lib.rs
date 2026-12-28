@@ -14,6 +14,7 @@ pub mod command_status_panel;
 pub mod connected_tabs;
 pub mod cursor_card;
 pub mod default_frame;
+pub mod dialogs;
 pub mod dock_cards;
 pub mod dock;
 pub mod dropdown;
