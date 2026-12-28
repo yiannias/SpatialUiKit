@@ -94,8 +94,9 @@ fn open_key() -> Id {
     Id::unique("spatial_ui_kit_help_bubble_open")
 }
 
-fn last_shown_key() -> Id {
-    Id::unique("spatial_ui_kit_help_bubble_last_shown")
+/// Per viewport: a bubble's pass number means nothing in another window.
+fn last_shown_key(ctx: &Context) -> Id {
+    Id::unique(("spatial_ui_kit_help_bubble_last_shown", ctx.viewport_id()))
 }
 
 /// When a bubble was last drawn: egui's time and its pass number.
@@ -129,7 +130,8 @@ fn just_shown(ctx: &Context, then: Shown) -> bool {
 /// ([`just_shown`]), so a move from one row to the next shows at once.
 fn hover_wait(ctx: &Context) -> f32 {
     let delay = ctx.global_style().interaction.tooltip_delay;
-    let last = ctx.data(|d| d.get_temp::<Shown>(last_shown_key()));
+    let key = last_shown_key(ctx);
+    let last = ctx.data(|d| d.get_temp::<Shown>(key));
     if last.is_some_and(|t| just_shown(ctx, t)) {
         return 0.0;
     }
@@ -1048,7 +1050,8 @@ pub(super) fn draw_hover(
     }
     let now = ctx.input(|i| i.time);
     let shown = shown_now(ctx);
-    ctx.data_mut(|d| d.insert_temp(last_shown_key(), shown));
+    let key = last_shown_key(ctx);
+    ctx.data_mut(|d| d.insert_temp(key, shown));
     let opened = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(hover_opened_key(id), || now));
     let clock = clock_at(ctx, opened);
     let m = measure(ctx, text, diagram_units);
@@ -2350,5 +2353,34 @@ mod tests {
             lean_limit(NUB_LENGTH_UNITS * unit, half) > unit,
             "room to lean"
         );
+    }
+
+    /// The last-shown stamp is per viewport: a bubble drawn in the main window
+    /// must not look "just shown" in a second window, whose pass count differs.
+    #[test]
+    fn the_last_shown_stamp_is_per_viewport() {
+        use egui::ViewportId;
+        let ctx = Context::default();
+        let main = ViewportId::ROOT;
+        let picker = ViewportId::from_hash_of("picker_window");
+        let raw = |vp: ViewportId| RawInput {
+            viewport_id: vp,
+            viewports: [(vp, Default::default())].into_iter().collect(),
+            time: Some(1.0),
+            ..Default::default()
+        };
+        ctx.run_ui(raw(main), |ui| {
+            let key = last_shown_key(ui.ctx());
+            ui.ctx().data_mut(|d| d.insert_temp(key, Shown { time: 1.0, pass: 1 }));
+        })
+        .drop_without_applying_deltas();
+
+        let mut seen_in_picker = true;
+        ctx.run_ui(raw(picker), |ui| {
+            let key = last_shown_key(ui.ctx());
+            seen_in_picker = ui.ctx().data(|d| d.get_temp::<Shown>(key)).is_some();
+        })
+        .drop_without_applying_deltas();
+        assert!(!seen_in_picker, "the main window's bubble stamp must not reach the picker");
     }
 }

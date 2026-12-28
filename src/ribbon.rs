@@ -4075,8 +4075,10 @@ struct FlyoutLatch {
     drawn_pass: u64,
 }
 
-fn flyout_latch_id() -> egui::Id {
-    egui::Id::unique("spatial_ui_kit::ribbon::flyout_latch")
+/// Per viewport: each window has its own frame count, so a latch in one window
+/// must not hold Escape or freeze the sliding ribbon in another.
+fn flyout_latch_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique(("spatial_ui_kit::ribbon::flyout_latch", ctx.viewport_id()))
 }
 
 /// True while [`draw_flyout_column`] draws its items, so [`is_holding`] reads
@@ -4100,7 +4102,8 @@ fn flyout_swallow_id(key: &str) -> egui::Id {
 /// pass or this one.
 fn latched_key(ctx: &egui::Context) -> Option<&'static str> {
     let now = ctx.cumulative_pass_nr();
-    ctx.data(|d| d.get_temp::<FlyoutLatch>(flyout_latch_id()))
+    let id = flyout_latch_id(ctx);
+    ctx.data(|d| d.get_temp::<FlyoutLatch>(id))
         .filter(|latch| latch.drawn_pass + 1 >= now)
         .map(|latch| latch.key)
 }
@@ -4108,12 +4111,13 @@ fn latched_key(ctx: &egui::Context) -> Option<&'static str> {
 /// Latches `key`'s pull-down open (replacing any other), or clears the latch.
 fn set_latch(ctx: &egui::Context, key: Option<&'static str>) {
     let pass = ctx.cumulative_pass_nr();
+    let id = flyout_latch_id(ctx);
     ctx.data_mut(|d| match key {
         Some(key) => {
-            d.insert_temp(flyout_latch_id(), FlyoutLatch { key, drawn_pass: pass });
+            d.insert_temp(id, FlyoutLatch { key, drawn_pass: pass });
         }
         None => {
-            d.remove::<FlyoutLatch>(flyout_latch_id());
+            d.remove::<FlyoutLatch>(id);
         }
     });
 }
@@ -4290,6 +4294,35 @@ mod latched_flyout_tests {
         let fired = hold_and_release(ctx, host, 0.1, c);
         assert!(fired.is_empty(), "a hold must not fire anything: {fired:?}");
         fired
+    }
+
+    /// The latch is per viewport: a pull-down latched in the main window, whose
+    /// frame count runs far ahead, must not look latched in a second window.
+    #[test]
+    fn a_latched_pulldown_in_one_viewport_is_not_latched_in_another() {
+        use egui::ViewportId;
+        let ctx = egui::Context::default();
+        let host = RecHost::default();
+        open_by_hold(&ctx, &host);
+        assert!(flyout_latched(&ctx), "main window: the pull-down is latched");
+        for i in 0..50 {
+            frame(&ctx, &host, 1.0 + i as f64 * 0.01, vec![]);
+        }
+        assert!(flyout_latched(&ctx), "main window: still latched after many frames");
+
+        let picker = ViewportId::from_hash_of("picker_window");
+        let mut latched_in_picker = true;
+        ctx.run_ui(
+            egui::RawInput {
+                viewport_id: picker,
+                viewports: [(picker, Default::default())].into_iter().collect(),
+                time: Some(5.0),
+                ..Default::default()
+            },
+            |ui| latched_in_picker = flyout_latched(ui.ctx()),
+        )
+        .drop_without_applying_deltas();
+        assert!(!latched_in_picker, "the main window's latch must not show in the picker window");
     }
 
     #[test]
