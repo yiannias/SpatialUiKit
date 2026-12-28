@@ -6,9 +6,17 @@ use crate::tooltips::ResponseTooltipExt;
 use crate::{menu_rows, swatch, value_field};
 
 use super::{
-    clipboard, color_rgb, crayon_box, rgb_color, ColorPicker, PREV_NEW_BOX_H, PREV_NEW_GAP,
-    PREV_NEW_H,
+    clipboard, color_rgb, crayon_box, rgb_color, ColorPicker, PREV_NEW_BOX_H, PREV_NEW_GAP, PREV_NEW_H,
 };
+
+const NEW_LABEL: &str = "New";
+
+pub(super) fn takes_apply_shortcut(picker: Id, focused: Id) -> bool {
+    focused == picker.with(NEW_LABEL)
+        || LABELS
+            .into_iter()
+            .any(|label| focused == picker.with(label))
+}
 
 pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
     let width = ui.available_width();
@@ -17,7 +25,7 @@ pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
     let (row, _) =
         ui.allocate_exact_size(egui::vec2(width, PREV_NEW_H * scale), egui::Sense::hover());
     let mut edited = None;
-    for (i, (label, rgb)) in [("Previous", color_rgb(picker.start)), ("New", picker.rgb())]
+    for (i, (label, rgb)) in [("Previous", color_rgb(picker.start)), (NEW_LABEL, picker.rgb())]
         .into_iter()
         .enumerate()
     {
@@ -27,7 +35,7 @@ pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
             egui::pos2(x, row.bottom() - PREV_NEW_BOX_H * scale),
             egui::vec2(box_width, PREV_NEW_BOX_H * scale),
         );
-        let id = picker.id.with(("preview", i));
+        let id = picker.id.with(label);
         let response = ui.interact(rect, id, egui::Sense::click());
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
@@ -54,10 +62,7 @@ pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
                 });
                 if pasted.is_some() {
                     edited = pasted;
-                    picker.paste_pending = false;
                 }
-            } else {
-                picker.paste_pending = false;
             }
         } else if response.clicked() {
             edited = Some(rgb);
@@ -74,24 +79,18 @@ pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
             if is_new && menu_rows::menu_row(ui, None, "Paste RGB Values", "").clicked() {
                 if let Some(clipboard) = clipboard::read_text() {
                     edited = parse_rgb(&clipboard);
-                    picker.paste_pending = false;
                 } else {
-                    picker.paste_pending = true;
+                    // New can still receive a host-delivered Paste event.
                     response.request_focus();
                 }
                 ui.close();
             }
         });
-        let caption = if is_new && picker.paste_pending {
-            "New (Use Paste Shortcut)"
-        } else {
-            label
-        };
         ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
             egui::pos2(x, row.top()),
             rect.right_top(),
         )))
-        .add(egui::Label::new(RichText::new(caption).small().weak()).truncate());
+        .add(egui::Label::new(RichText::new(label).small().weak()).truncate());
     }
     if let Some(rgb) = edited {
         picker.edit_rgb(rgb);
@@ -116,13 +115,27 @@ fn copy_row(ui: &mut Ui, label: &str, text: &str) {
     }
 }
 
-/// The first three whole numbers in the same forms accepted by the reference
-/// picker, such as "47, 120, 208" or "rgb(47,120,208)".
+/// Exactly three byte values, such as "47, 120, 208" or "rgb(47,120,208)".
 pub(super) fn parse_rgb(text: &str) -> Option<[u8; 3]> {
-    let mut numbers = text
-        .split(|c: char| !c.is_ascii_digit())
-        .filter_map(|s| s.parse::<u8>().ok());
-    Some([numbers.next()?, numbers.next()?, numbers.next()?])
+    let text = text.trim();
+    let channels = match text.split_once('(') {
+        Some((prefix, rest))
+            if prefix.trim().is_empty() || prefix.trim().eq_ignore_ascii_case("rgb") =>
+        {
+            rest.strip_suffix(')')?
+        }
+        Some(_) => return None,
+        None => text,
+    };
+    let mut numbers = channels
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty());
+    let rgb = [
+        numbers.next()?.parse().ok()?,
+        numbers.next()?.parse().ok()?,
+        numbers.next()?.parse().ok()?,
+    ];
+    numbers.next().is_none().then_some(rgb)
 }
 
 pub(super) fn parse_hex(text: &str) -> Option<[u8; 3]> {
@@ -140,6 +153,7 @@ pub(super) fn hex_text([red, green, blue]: [u8; 3]) -> String {
 pub(super) enum ValueEdit {
     Rgb([u8; 3]),
     Aci(u8),
+    Rejected,
 }
 
 pub(super) const VALUE_ROW_H: f32 = 24.0;
@@ -217,9 +231,10 @@ impl ValueRow {
                 index.map(|_| "Copy ACI Number"),
                 "AutoCAD color index, 1 to 255\nTwo dashes indicate a color between palette entries",
             )
-            .and_then(|typed| typed.trim().parse::<u8>().ok())
-            .filter(|&index| index != 0)
-            .map(ValueEdit::Aci)
+            .map(|typed| match typed.trim().parse::<u8>() {
+                Ok(index @ 1..=255) => ValueEdit::Aci(index),
+                _ => ValueEdit::Rejected,
+            })
         };
         let edit = ui
             .horizontal(|ui| {
@@ -233,8 +248,7 @@ impl ValueRow {
                     "Red, green, and blue, each 0 to 255\nRight-click to copy",
                 )
                 .as_deref()
-                .and_then(parse_rgb)
-                .map(ValueEdit::Rgb);
+                .map(|typed| parse_rgb(typed).map_or(ValueEdit::Rejected, ValueEdit::Rgb));
                 ui.add_space(self.gap);
                 let hex = field(
                     ui,
@@ -246,8 +260,7 @@ impl ValueRow {
                     "The color as a hex code\nRight-click to copy",
                 )
                 .as_deref()
-                .and_then(parse_hex)
-                .map(ValueEdit::Rgb);
+                .map(|typed| parse_hex(typed).map_or(ValueEdit::Rejected, ValueEdit::Rgb));
                 let aci = if self.wrap_aci {
                     None
                 } else {

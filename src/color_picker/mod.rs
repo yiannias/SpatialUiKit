@@ -13,9 +13,9 @@ mod tests;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use egui::{Color32, Id, Key, Pos2, Rect, Ui, UiBuilder, Vec2};
+use egui::{Color32, Id, Key, Pos2, Rect, ScrollArea, Ui, UiBuilder, Vec2};
 
-use crate::manager_window::{self, BodyState, Footer, ManagerWindow};
+use crate::manager_window::{self, BodyState, Footer, ManagerOutput, ManagerWindow};
 use crate::theme::current_text_scale;
 use controls::Hsv;
 
@@ -30,8 +30,12 @@ const PAGE_GAP: f32 = 8.0;
 const NAME_ROW_H: f32 = 20.0;
 const MIN_PICK_AREA_H: f32 = 150.0;
 const ROW_GAP: f32 = 6.0;
+// At this width the ACI value can wrap to its own line, and the tabs, page
+// controls, and footer buttons still fit.
+const MIN_REFLOW_WIDTH: f32 = 384.0;
 
 /// Minimum content size at 100% text scale, in points.
+/// The host multiplies this size by its text scale when sizing the window.
 pub fn min_window_size() -> Vec2 {
     let height = manager_window::MARGIN
         + TAB_STRIP_H
@@ -50,7 +54,8 @@ pub fn min_window_size() -> Vec2 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PickerResult {
-    /// The edited RGB color, with the starting color's alpha.
+    /// The edited RGB color. Zero starting alpha is treated as opaque.
+    /// Partial alpha rounds the stored RGB channels during premultiplication.
     Picked(Color32),
     /// The user discarded the edit.
     Cancelled,
@@ -72,13 +77,18 @@ pub struct ColorPicker {
     hsv: Hsv,
     aci: Option<u8>,
     zoom: f32,
-    paste_pending: bool,
 }
 
 impl ColorPicker {
-    /// Starts an edit with the RGB and alpha of `start`.
+    /// Starts an edit with the RGB and alpha of `start`, treating zero alpha
+    /// as opaque.
     pub fn new(start: Color32) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let start = if start.a() == 0 {
+            rgb_color([start.r(), start.g(), start.b()])
+        } else {
+            start
+        };
         Self {
             id: Id::unique((
                 "spatial_ui_kit_color_picker",
@@ -89,15 +99,15 @@ impl ColorPicker {
             hsv: Hsv::from_rgb(rgb_as_f32(color_rgb(start))),
             aci: None,
             zoom: 1.0,
-            paste_pending: false,
         }
     }
 
     /// Fills the host's available window or panel content area.
     ///
-    /// Returns a result on Apply, Cancel, Enter, or Escape. An open menu or
-    /// dropdown gets Escape first. Keep this picker between frames and create
-    /// a new one to start another edit.
+    /// Enter applies with no focused control, or with New, a valid value
+    /// field, or Apply focused. An open menu or dropdown gets Escape first.
+    /// Keep this picker between frames and create a new one to start another
+    /// edit.
     pub fn show(&mut self, ui: &mut Ui) -> Option<PickerResult> {
         let available = ui.available_rect_before_wrap();
         let [width, height] = DEFAULT_WINDOW_SIZE;
@@ -124,34 +134,23 @@ impl ColorPicker {
             .layout(egui::Layout::top_down(egui::Align::Min));
         ui.scope_builder(builder, |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(window));
-            // Capture Enter before drawing the value fields. They handle
-            // Enter to finish typing, then the picker applies the new value.
+            // Check focus before a value field handles Enter and loses focus.
             let (enter, escape) = self.shortcuts(ui, window);
-            let output = ManagerWindow::new(self.id, self.zoom)
-                .footer(Footer {
-                    close: "Cancel",
-                    ask_on_close: false,
-                    ..Footer::default()
-                })
-                .show(ui, |ui, body| {
-                    let content = Rect::from_min_max(window.min, body.parts().footer.right_top());
-                    self.show_body(ui, content);
-                    BodyState {
-                        ready: true,
-                        ..BodyState::default()
-                    }
-                });
+            let (output, rejected) = self.show_layout(ui, window);
             if let Some(zoom) = output.zoom {
                 self.zoom = zoom;
+                // The scroll limits depend on the manager's live zoom.
+                ui.ctx().request_repaint();
             }
             if enter || escape {
                 let key = if escape { Key::Escape } else { Key::Enter };
                 ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
             }
-            if escape || (!enter && output.close) {
+            if escape || output.close {
                 Some(PickerResult::Cancelled)
             } else {
-                (enter || output.primary).then(|| PickerResult::Picked(self.picked_color()))
+                (output.primary || (enter && !rejected))
+                    .then(|| PickerResult::Picked(self.picked_color()))
             }
         })
         .inner
@@ -166,11 +165,15 @@ impl ColorPicker {
         let frame = ctx.cumulative_frame_nr();
         let owner = ui.data(|data| data.get_temp::<(Id, u64)>(key));
         let focused = ui.memory(|memory| memory.focused());
-        let focus_here = focused
-            .and_then(|id| ctx.read_response(id))
-            .is_some_and(|response| {
-                response.layer_id == ui.layer_id() && rect.contains(response.rect.center())
-            });
+        let apply_target = |id| fields::takes_apply_shortcut(self.id, id);
+        let focus_here = focused.is_some_and(|id| {
+            apply_target(id)
+                || ctx.read_response(id).is_some_and(|response| {
+                    response.layer_id == ui.layer_id()
+                        && response.interact_rect.is_positive()
+                        && rect.intersects(response.interact_rect)
+                })
+        });
         let clicked_here = ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed());
         // A viewport can have more than one picker. Use focus or the last
         // click to route shortcuts, including when Escape has cleared focus.
@@ -203,11 +206,78 @@ impl ColorPicker {
                     )
                 })
             };
-            (pressed(Key::Enter), pressed(Key::Escape))
+            (
+                focused.is_none_or(apply_target) && pressed(Key::Enter),
+                pressed(Key::Escape),
+            )
         })
     }
 
-    fn show_body(&mut self, ui: &mut Ui, content: Rect) {
+    fn show_layout(&mut self, ui: &mut Ui, window: Rect) -> (ManagerOutput, bool) {
+        let scale = current_text_scale(ui) * self.zoom;
+        let minimum = min_window_size() * scale;
+        let size = window.size();
+        // At narrower widths the value row can use two lines.
+        let wrap_height = fields::VALUE_ROW_H * scale + ui.spacing().item_spacing.y * self.zoom;
+        let min_width = MIN_REFLOW_WIDTH * scale;
+        let min_height = |width| {
+            if width < minimum.x {
+                minimum.y + wrap_height
+            } else {
+                minimum.y
+            }
+        };
+        if size.x >= min_width && size.y >= min_height(size.x) {
+            return self.show_contents(ui, window);
+        }
+
+        let plain = ui.style().clone();
+        manager_window::scroll_style(ui, scale);
+        ScrollArea::both()
+            .id_salt(self.id.with("scroll"))
+            .auto_shrink(false)
+            .min_scrolled_width(0.0)
+            .min_scrolled_height(0.0)
+            .show_viewport(ui, |ui, viewport| {
+                // The solid scrollbars take space away from the viewport.
+                // Size the content against the remaining space.
+                ui.set_style(plain);
+                let viewport = viewport.size();
+                let width = viewport.x.max(min_width);
+                let size = egui::vec2(width, viewport.y.max(min_height(width)));
+                let canvas = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
+                self.show_contents(ui, canvas)
+            })
+            .inner
+    }
+
+    fn show_contents(&mut self, ui: &mut Ui, canvas: Rect) -> (ManagerOutput, bool) {
+        let mut rejected = false;
+        let output = ui
+            .scope_builder(UiBuilder::new().max_rect(canvas), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(canvas));
+                ManagerWindow::new(self.id, self.zoom)
+                    .footer(Footer {
+                        close: "Cancel",
+                        ask_on_close: false,
+                        ..Footer::default()
+                    })
+                    .show(ui, |ui, body| {
+                        let content =
+                            Rect::from_min_max(canvas.min, body.parts().footer.right_top());
+                        rejected = self.show_body(ui, content);
+                        BodyState {
+                            ready: true,
+                            ..BodyState::default()
+                        }
+                    })
+            })
+            .inner;
+        (output, rejected)
+    }
+
+    // Returns whether a completed value edit was rejected.
+    fn show_body(&mut self, ui: &mut Ui, content: Rect) -> bool {
         let scale = current_text_scale(ui);
         let margin = manager_window::MARGIN * scale;
         let left = content.left() + margin;
@@ -215,7 +285,7 @@ impl ColorPicker {
         let top = content.top() + margin;
         let bottom = content.bottom() - ROW_GAP * scale;
         if right <= left || bottom <= top {
-            return;
+            return false;
         }
 
         let previous = (self.page, self.hsv, self.aci);
@@ -267,15 +337,19 @@ impl ColorPicker {
             Pos2::new(left, value_top),
             Pos2::new(right, bottom),
         )));
-        if let Some(edit) = values.show(&mut row, self.id, rgb, self.aci_index(rgb)) {
+        let edit = values.show(&mut row, self.id, rgb, self.aci_index(rgb));
+        let rejected = matches!(edit, Some(fields::ValueEdit::Rejected));
+        if let Some(edit) = edit {
             match edit {
                 fields::ValueEdit::Rgb(rgb) => self.edit_rgb(rgb),
                 fields::ValueEdit::Aci(index) => self.edit_aci(index),
+                fields::ValueEdit::Rejected => {}
             }
         }
         if previous != (self.page, self.hsv, self.aci) {
             ui.ctx().request_repaint();
         }
+        rejected
     }
 
     fn show_controls(&mut self, ui: &mut Ui, scale: f32) {
