@@ -35,8 +35,8 @@ pub use navigation::{
 };
 pub use state::{Activation, FileWindowState, ListingRequest, Mode, ReadRequest, Selection};
 pub use view::{
-    render_contents, Browser, FileWindowEvent, FileWindowHost, FileWindowOutput, Place, PlaceGroup,
-    Preview, PreviewImage,
+    render_contents, Browser, FileWindowEvent, FileWindowHost, FileWindowOutput, FooterAction,
+    Place, PlaceGroup, Preview, PreviewImage,
 };
 
 #[cfg(test)]

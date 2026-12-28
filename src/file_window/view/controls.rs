@@ -354,31 +354,18 @@ pub(super) fn footer<H: FileWindowHost>(
 
     let options = Rect::from_min_size(p.preview.left_bottom(), vec2(p.preview.width(), 48.0 * z));
     host.options(ui, options, z);
-    let group = Rect::from_min_size(
-        pos2(p.preview.right() - 272.0 * z, options.bottom()),
-        vec2(248.0, 34.0) * z,
+    let strip = Rect::from_min_max(
+        pos2(p.preview.left(), mid - 26.0 * z),
+        pos2(p.preview.right(), mid + 26.0 * z),
     );
-    let sk = SketchFrame {
-        origin: p.bounds.min,
-        scale: z,
-    };
-    let action = sketch::footer_row(
-        ui,
-        &sk,
-        group,
-        8.0,
-        &["Cancel", host.primary_label()],
-        &[ButtonKind::Normal, ButtonKind::Primary],
-        &[true, true],
-    );
-    match action {
-        Some(0) => out.events.push(FileWindowEvent::Cancel),
-        Some(1) => match state.target(host.known_extensions()) {
+    match host.footer_actions(ui, strip, z) {
+        Some(FooterAction::Cancel) => out.events.push(FileWindowEvent::Cancel),
+        Some(FooterAction::Primary) => match state.target(host.known_extensions()) {
             Err(error) => state.error = Some(error.to_string()),
             Ok(path) if state.is_save() => out.events.push(FileWindowEvent::Save(path)),
             Ok(path) => out.events.push(FileWindowEvent::Open(path)),
         },
-        _ => {}
+        None => {}
     }
     let hint = if state.is_save() {
         Some("A name that is already in this folder asks before replacing it.")
@@ -396,5 +383,34 @@ pub(super) fn footer<H: FileWindowHost>(
             FontId::proportional(11.0 * z),
             weak,
         );
+    }
+}
+
+pub(super) fn default_actions(
+    ui: &mut Ui,
+    strip: Rect,
+    zoom: f32,
+    primary: &str,
+) -> Option<FooterAction> {
+    let group = Rect::from_min_size(
+        strip.right_bottom() - vec2(272.0, 46.0) * zoom,
+        vec2(248.0, 34.0) * zoom,
+    );
+    let sk = SketchFrame {
+        origin: strip.min,
+        scale: zoom,
+    };
+    match sketch::footer_row(
+        ui,
+        &sk,
+        group,
+        8.0,
+        &["Cancel", primary],
+        &[ButtonKind::Normal, ButtonKind::Primary],
+        &[true, true],
+    ) {
+        Some(0) => Some(FooterAction::Cancel),
+        Some(1) => Some(FooterAction::Primary),
+        _ => None,
     }
 }

@@ -378,3 +378,62 @@ fn row_menu_dispatches_the_target_path() {
         assert_eq!(rig.press(label).events, [event(path)]);
     }
 }
+
+#[test]
+fn host_footer_supplies_intent_and_browser_validates_the_path() {
+    struct CustomFooter(FooterAction);
+    impl FileWindowHost for CustomFooter {
+        type Kind = u8;
+        type Metadata = String;
+        type Thumbnail = ();
+        fn icon(&self, _: &Ui, _: Rect, _: &str, _: Color32) {}
+        fn primary_label(&self) -> &str {
+            "Export"
+        }
+        fn kind_label(&self, _: &u8) -> &str {
+            "Document"
+        }
+        fn modified(&self, _: SystemTime) -> String {
+            String::new()
+        }
+        fn preview<'a>(&'a self, _: &'a Browser<Self>) -> Preview<'a> {
+            Preview::Empty("No preview")
+        }
+        fn footer_actions(&self, _: &mut Ui, strip: Rect, zoom: f32) -> Option<FooterAction> {
+            assert_eq!(zoom, 1.0);
+            assert_eq!(strip.height(), 52.0);
+            assert_eq!(strip.right(), 1176.0);
+            assert_eq!(strip.center().y, 696.0);
+            Some(self.0)
+        }
+    }
+    let mut rig = Rig::new(true);
+    let mut submit = |action, name: &str| {
+        rig.state.file_name = name.into();
+        rig.state.error = None;
+        let mut output = FileWindowOutput::default();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, rig.size)),
+            ..Default::default()
+        };
+        let frame = crate::layout_output(rig.ctx.run_ui(input, |ui| {
+            output = render_contents(ui, &mut rig.state, &mut CustomFooter(action), 1.0);
+        }));
+        assert!(text(&frame, "Cancel").is_none() && text(&frame, "Export").is_none());
+        (output.events, rig.state.error.clone())
+    };
+    let (events, error) = submit(FooterAction::Primary, "bad?");
+    assert!(events.is_empty() && error.is_some());
+    assert_eq!(
+        submit(FooterAction::Cancel, "bad?"),
+        (vec![FileWindowEvent::Cancel], None)
+    );
+    let (events, error) = submit(FooterAction::Primary, "Sheet");
+    assert_eq!(error, None);
+    assert_eq!(
+        events,
+        [FileWindowEvent::Save(
+            rig.state.history().current().join("Sheet.one")
+        )]
+    );
+}

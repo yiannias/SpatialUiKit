@@ -74,6 +74,15 @@ pub type Browser<H> = FileWindowState<
     <H as FileWindowHost>::Thumbnail,
 >;
 
+/// Button intent before the browser validates a filename or constructs a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FooterAction {
+    /// Close without submitting the name.
+    Cancel,
+    /// Submit the name using the current mode and file type.
+    Primary,
+}
+
 /// Application data and styling for a browser. Complete reads on the state
 /// before rendering and dispatch the returned requests once after the frame.
 pub trait FileWindowHost: Sized {
@@ -130,6 +139,12 @@ pub trait FileWindowHost: Sized {
     fn leading_row(&mut self, _ui: &mut Ui, _state: &mut Browser<Self>, _zoom: f32) {}
     /// Place mode-specific controls above the primary and Cancel actions.
     fn options(&mut self, _ui: &mut Ui, _area: Rect, _zoom: f32) {}
+    /// Draw Cancel and the primary button in the strip below the preview.
+    /// Override to reuse the application's footer. Return only the clicked
+    /// action so validation and event delivery stay with the browser.
+    fn footer_actions(&self, ui: &mut Ui, strip: Rect, zoom: f32) -> Option<FooterAction> {
+        controls::default_actions(ui, strip, zoom, self.primary_label())
+    }
     /// Optional explanatory line for a non-save picker.
     fn footer_hint(&self) -> Option<&str> {
         None
