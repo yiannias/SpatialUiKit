@@ -429,7 +429,10 @@ pub fn dropdown_owns_escape(ctx: &egui::Context) -> bool {
         return true;
     }
     let now = ctx.cumulative_frame_nr();
-    ctx.memory(|m| m.data.get_temp::<u64>(open_stamp_id(ctx)))
+    // Take the id before the lock: `open_stamp_id` reads the viewport id,
+    // which takes the same lock again.
+    let id = open_stamp_id(ctx);
+    ctx.memory(|m| m.data.get_temp::<u64>(id))
         .is_some_and(|stamp| stamp.saturating_add(1) >= now)
 }
 
@@ -1810,4 +1813,43 @@ mod tests;
 /// The chevron colour: the theme's muted text tier on the dark well, else the text colour.
 fn arrow_color(ui: &Ui, text: Color32) -> Color32 {
     crate::interface_tokens::theme_colors(ui).map_or(text, |c| c.text_muted)
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// `dropdown_owns_escape` runs inside frames while another thread keeps
+    /// asking for repaints on the same context, which takes the context's
+    /// write lock. Before the fix it re-entered the read lock through
+    /// `viewport_id` while holding it, so this could hang or panic.
+    #[test]
+    fn owns_escape_does_not_reenter_the_context_lock() {
+        let ctx = egui::Context::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let repaint = {
+            let ctx = ctx.clone();
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    ctx.request_repaint();
+                }
+            })
+        };
+        for _ in 0..200 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for _ in 0..50 {
+                    let _ = dropdown_owns_escape(ui.ctx());
+                }
+                mark_open(ui.ctx());
+                assert!(dropdown_owns_escape(ui.ctx()));
+            });
+            // Nothing applies the texture changes here, and TexturesDelta panics on drop if not cleared.
+            out.textures_delta.clear();
+        }
+        stop.store(true, Ordering::Relaxed);
+        repaint.join().expect("repaint thread panicked");
+    }
 }
