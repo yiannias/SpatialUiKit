@@ -589,7 +589,7 @@ impl ColorPicker {
         }
         // The tabs keep their size at every zoom, and start at the top of
         // the body. The page starts one spacing below the tabs.
-        let (tabs, tab_height) = show_tabs(&mut body, Pos2::new(left, top), &mut self.page);
+        let tab_height = show_tabs(&mut body, Pos2::new(left, top), &mut self.page);
         top += tab_height + gap;
 
         // The page's height comes from the fixed budget, the same one the
@@ -631,7 +631,7 @@ impl ColorPicker {
             .max(min_page_height() * scale);
         let frame = row(top, (page_height + NAME_ROW_H * scale - name_height).max(0.0));
         if frame.is_positive() {
-            paint_page_frame(&body, frame, tabs, scale);
+            paint_page_frame(&body, frame, scale);
         }
         let inner = frame.shrink(FRAME_MARGIN * scale);
         if inner.width() > 0.0 && inner.height() > PREV_NEW_H * scale {
@@ -779,9 +779,8 @@ fn rgb01_to_u8(rgb: [f32; 3]) -> [u8; 3] {
 /// The notebook tabs, as the original drew them: the default font, 10 by 6
 /// points of padding, 2 points between tabs, and a 6 point top corner. None
 /// of it scales with the window's zoom, so the tab row keeps its size, and
-/// the tabs start at `origin`, the top of the body. Returns the open tab's
-/// rectangle and the height of the row.
-fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> (Rect, f32) {
+/// the tabs start at `origin`, the top of the body. Returns the height of the row.
+fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> f32 {
     const PAD: Vec2 = Vec2::new(10.0, 6.0);
     const SPACING: f32 = 2.0;
     let mut x = origin.x;
@@ -812,7 +811,6 @@ fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> (Rect, f32) {
     });
     let height = tabs[0].2.rect.height();
 
-    let mut active = Rect::NOTHING;
     let visuals = ui.visuals();
     let mut corners = crate::connected_tabs::TAB_CORNER_RADIUS;
     corners.nw = 6;
@@ -824,7 +822,6 @@ fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> (Rect, f32) {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
         });
         let (fill, stroke, ink) = if selected {
-            active = rect;
             (
                 visuals.extreme_bg_color,
                 visuals.window_stroke(),
@@ -844,27 +841,26 @@ fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> (Rect, f32) {
         };
         ui.painter()
             .rect(rect, corners, fill, stroke, egui::StrokeKind::Outside);
+        // The open tab shows no line where it joins the page: its own fill
+        // covers its bottom edge, as the original attached tab did.
+        if selected {
+            let seam = Rect::from_min_max(
+                Pos2::new(rect.left() + 1.0, rect.bottom() - 1.0),
+                Pos2::new(rect.right() - 1.0, rect.bottom() + 2.0),
+            );
+            ui.painter().rect_filled(seam, 0.0, fill);
+        }
         ui.painter()
             .galley(rect.center() - galley.size() / 2.0, galley, ink);
     }
-    (active, height)
+    height
 }
 
-fn paint_page_frame(ui: &Ui, rect: Rect, active_tab: Rect, scale: f32) {
+fn paint_page_frame(ui: &Ui, rect: Rect, scale: f32) {
     ui.painter().rect_stroke(
         rect,
         manager_window::FRAME_RADIUS * scale,
         egui::Stroke::new(1.0, crate::sketch::control_line(ui)),
         egui::StrokeKind::Inside,
     );
-    if active_tab.is_positive() {
-        ui.painter().rect_filled(
-            Rect::from_min_max(
-                Pos2::new(active_tab.left() + 1.0, rect.top() - 1.0),
-                Pos2::new(active_tab.right() - 1.0, rect.top() + 1.0),
-            ),
-            0.0,
-            ui.visuals().panel_fill,
-        );
-    }
 }

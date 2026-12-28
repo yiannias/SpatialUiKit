@@ -323,6 +323,12 @@ fn field(
 }
 
 pub(super) fn crayon_name(ui: &mut Ui, rect: Rect, color: Color32) {
+    // As the original: the row is its height less the spacing under it, and
+    // the text is centered in that.
+    let rect = Rect::from_min_size(
+        rect.min,
+        egui::vec2(rect.width(), (rect.height() - ui.spacing().item_spacing.y).max(1.0)),
+    );
     let mut line = ui.new_child(
         UiBuilder::new()
             .max_rect(rect)

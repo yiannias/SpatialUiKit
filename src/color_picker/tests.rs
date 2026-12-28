@@ -1011,3 +1011,54 @@ fn the_default_full_window_at_125_percent_fits_without_a_scroll() {
     lefts.dedup_by(|a, b| (*a - *b).abs() < 0.5);
     assert_eq!(lefts.len(), 9, "Recent Colors keeps nine slots");
 }
+
+/// The open tab's own fill covers its bottom edge where it joins the page, so
+/// no line shows there, as in the original attached tab.
+#[test]
+fn the_open_tab_has_no_line_where_it_joins_the_page() {
+    let mut h = Harness::new(egui::vec2(480.0, 637.0));
+    let mut picker = ColorPicker::new(SLATE);
+    let mut show = |ui: &mut Ui| {
+        picker.show(ui);
+    };
+    h.frame(Vec::new(), &mut show);
+    let output = h.frame(Vec::new(), &mut show);
+    let tab = text_rect(&output, "RGB");
+    let tab_bottom = tab.center().y + (tab.height() + 12.0) / 2.0;
+    let fill = h.ctx.global_style().visuals.extreme_bg_color;
+    let seam = shapes(&output)
+        .into_iter()
+        .find_map(|shape| match shape {
+            Shape::Rect(r) if r.fill == fill && r.rect.height() <= 3.0 => Some(r.rect),
+            _ => None,
+        })
+        .expect("a seam in the open tab's fill");
+    assert!(
+        (seam.bottom() - (tab_bottom + 2.0)).abs() < 0.5,
+        "seam {seam:?} against the tab bottom {tab_bottom}"
+    );
+}
+
+/// The Crayon name line is centered in its row less the spacing under it, as
+/// the original's name row was, so the text does not sit a point low.
+#[test]
+fn the_crayon_name_is_centered_in_its_row_above_the_values() {
+    let mut h = Harness::new(egui::vec2(480.0, 637.0));
+    let mut picker = ColorPicker::new(SLATE);
+    picker.preset(PickerTab::Crayon, SLATE);
+    let mut show = |ui: &mut Ui| {
+        picker.show(ui);
+    };
+    h.frame(Vec::new(), &mut show);
+    let output = h.frame(Vec::new(), &mut show);
+    let space = h.ctx.global_style().spacing.item_spacing.y;
+    let frame = frame_outline(&output);
+    let name = text_rect(&output, "Slate");
+    let row_top = frame.bottom() + space + ROW_GAP;
+    let centre = row_top + (NAME_ROW_H - space) / 2.0;
+    assert!(
+        (name.center().y - centre).abs() < 0.5,
+        "name centred at {} not {centre}",
+        name.center().y
+    );
+}
