@@ -326,8 +326,13 @@ pub fn render_paper_sizes_window(
     floating_editor(ctx, dialog, persisted_scale, host, false)
 }
 
+fn editor_bounds_id(ui: &egui::Ui, native: bool) -> egui::Id {
+    egui::Id::unique(("paper_sizes_editor_bounds", ui.ctx().viewport_id(), native))
+}
+
 pub(super) fn pointer_over_editor(ui: &egui::Ui) -> bool {
-    let id = egui::Id::unique(("sdb_tab_zoom_rect", PAPER_SIZES_ZOOM_KEY));
+    // Only an embedded editor in this viewport can cover Print.
+    let id = editor_bounds_id(ui, false);
     let previous = ui.data(|d| d.get_temp::<egui::Rect>(id));
     ui.input(|i| {
         i.pointer
@@ -410,9 +415,9 @@ fn editor_contents(
             }
             ui.add_space(12.0);
             let region = ui.available_rect_before_wrap();
-            // The host checks the previous pass's window bounds and zoom claim.
+            // Window bounds use viewport-local coordinates.
             let key = PAPER_SIZES_ZOOM_KEY;
-            let bounds = egui::Id::unique(("sdb_tab_zoom_rect", key));
+            let bounds = editor_bounds_id(ui, native);
             let previous = ui
                 .data(|d| d.get_temp::<egui::Rect>(bounds))
                 .unwrap_or(egui::Rect::NOTHING);
