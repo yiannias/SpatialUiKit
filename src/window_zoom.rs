@@ -40,8 +40,18 @@ fn next(base: f32, steps: i32, wheel: f32) -> f32 {
 /// saved zoom is `saved`. Returns the zoom to draw at; when it differs from
 /// `saved` the host saves it.
 pub fn input(ui: &mut Ui, id: Id, region: Rect, saved: f32) -> f32 {
+    input_with_ids(ui, region, saved, id.with("zoom"), id.with("zoom_hold"))
+}
+
+/// Let migrated windows keep their original in-memory zoom and wheel state.
+pub(crate) fn input_with_ids(
+    ui: &mut Ui,
+    region: Rect,
+    saved: f32,
+    last_id: Id,
+    hold_id: Id,
+) -> f32 {
     let saved = if saved > 0.0 { saved } else { 1.0 };
-    let (last_id, hold_id) = (id.with("zoom"), id.with("zoom_hold"));
     // The save reaches us a few frames later; build on our own latest until
     // the saved value itself changes.
     let (seen, latest) = ui

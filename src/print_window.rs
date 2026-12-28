@@ -3,7 +3,8 @@
 
 mod paper_sizes;
 pub use paper_sizes::{
-    default_enabled_names, paper_size_label, size_group, PaperSize, PrintSizeChoice,
+    default_enabled_names, paper_size_label, paper_sizes_contents, render_paper_sizes_window,
+    size_group, PaperSize, PrintSizeChoice, PAPER_SIZES_ZOOM_KEY,
 };
 
 /// Minimum printable stroke width, also used when line weights are off.
@@ -622,3 +623,23 @@ pub fn scale_choices(dialog: &PrintDialog, imperial: bool) -> Vec<ScaleChoice> {
 
 #[cfg(test)]
 mod tests;
+
+/// Host services used by print controls. All lengths cross this boundary in millimeters.
+pub trait PrintHost {
+    /// Use the document's precision and optional unit suffix for paper dimensions.
+    fn length_text(&self, mm: f64, suffix: bool) -> String;
+    /// Accept the same unit expressions as the host's length fields.
+    fn parse_length(&self, text: &str) -> Option<f64>;
+    /// Unit shown beside custom size fields.
+    fn unit_word(&self) -> &'static str;
+    /// Resolve the host's heading face at the requested size.
+    fn heading_font(&self, ui: &egui::Ui, size: f32) -> egui::FontId;
+    /// Color for text actions in the paper list.
+    fn accent(&self, ui: &egui::Ui) -> egui::Color32 {
+        crate::interface_tokens::interface_colors(ui.ctx()).highlight
+    }
+    /// Hosts can distinguish the close control from text actions.
+    fn tool_accent(&self, ui: &egui::Ui) -> egui::Color32 {
+        self.accent(ui)
+    }
+}

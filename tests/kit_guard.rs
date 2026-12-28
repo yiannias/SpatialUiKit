@@ -98,6 +98,11 @@ const RULES: &[Rule] = &[
             ),
             ("menu.rs", 1, "stays: a menu row"),
             (
+                "print_window/paper_sizes.rs",
+                2,
+                "stays: picking standard and custom paper sizes",
+            ),
+            (
                 "settings.rs",
                 1,
                 "follow-up: Settings toggles for an app that has not turned on switches \

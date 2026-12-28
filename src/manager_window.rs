@@ -540,7 +540,7 @@ struct Pressed {
 
 /// A 120 x 34 button at the text scale filling `rect`, with the footer's
 /// 2 point frame (which scales with the window's zoom only).
-fn footer_button(
+pub(crate) fn footer_button(
     ui: &mut Ui,
     rect: Rect,
     zoom: f32,

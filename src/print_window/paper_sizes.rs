@@ -1,5 +1,6 @@
 //! Paper dimensions and picker labels in the order used by the print window.
-use super::PrintDialog;
+use super::{PrintDialog, PrintHost};
+use crate::manager_window as manager;
 
 /// Physical sheet dimensions before the orientation choice is applied.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -280,3 +281,382 @@ impl PrintDialog {
         self.notice = None;
     }
 }
+
+/// Stable settings key for the paper editor's independent zoom.
+pub const PAPER_SIZES_ZOOM_KEY: &str = "paper_sizes";
+
+/// Show a floating editor. The caller keeps the returned zoom when it changes.
+pub fn render_paper_sizes_window(
+    ctx: &egui::Context,
+    dialog: &mut PrintDialog,
+    persisted_scale: f32,
+    host: &dyn PrintHost,
+) -> Option<f32> {
+    let mut changed = None;
+    egui::Window::new("Paper Sizes")
+        .order(crate::layers::Layer::Floating.order())
+        .title_bar(false)
+        .default_pos([20.0, 20.0])
+        .fixed_size([720.0, 766.0])
+        .show(ctx, |ui| {
+            changed = paper_sizes_contents(ui, dialog, persisted_scale, host, false);
+        });
+    changed
+}
+
+/// Draw inside a host window. A native title bar replaces the 40 point heading.
+/// Closing either way clears the dialog's editing flag.
+pub fn paper_sizes_contents(
+    ui: &mut egui::Ui,
+    dialog: &mut PrintDialog,
+    persisted_scale: f32,
+    host: &dyn PrintHost,
+    native: bool,
+) -> Option<f32> {
+    let mut changed_scale = None;
+    let mut close_requested = false;
+    let height = if native { 726.0 } else { 766.0 };
+    ui.set_min_height(height);
+    let panel_fill = ui.visuals().window_fill();
+    egui::Frame::new()
+        .fill(panel_fill)
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 16,
+            top: 12,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            if !native {
+                ui.horizontal(|ui| {
+                    ui.label(bold_heading(ui, "Paper Sizes", host.heading_font(ui, 20.0)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::icon_button::IconButton::letter(
+                            egui::RichText::new("×").size(18.0),
+                            egui::vec2(24.0, 28.0),
+                            host.tool_accent(ui),
+                        )
+                        .show(ui)
+                        .clicked()
+                        {
+                            close_requested = true;
+                        }
+                    });
+                });
+                ui.separator();
+            }
+            ui.add_space(12.0);
+            let region = ui.available_rect_before_wrap();
+            // The host checks the previous pass's window bounds and zoom claim.
+            let key = PAPER_SIZES_ZOOM_KEY;
+            let bounds = egui::Id::unique(("sdb_tab_zoom_rect", key));
+            let previous = ui
+                .data(|d| d.get_temp::<egui::Rect>(bounds))
+                .unwrap_or(egui::Rect::NOTHING);
+            if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| previous.contains(p))) {
+                let pass = ui.ctx().cumulative_pass_nr();
+                ui.data_mut(|d| {
+                    d.insert_temp(egui::Id::unique("sdb_region_zoom_claimed_pass"), pass)
+                });
+            }
+            let saved = if persisted_scale > 0.0 {
+                persisted_scale
+            } else {
+                1.0
+            };
+            let scale = crate::window_zoom::input_with_ids(
+                ui,
+                previous,
+                saved,
+                egui::Id::unique(("sdb_tab_zoom_latest", key)),
+                egui::Id::unique(("sdb_tab_zoom_normal_hold", key)),
+            );
+            changed_scale = (scale != saved).then_some(scale);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(region), |ui| {
+                crate::window_zoom::apply(ui, scale);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                // The shared search field (TASK-192), like every other search.
+                ui.push_id("print_paper_search", |ui| {
+                    crate::search::render_field(
+                        ui,
+                        &mut dialog.sizes_filter,
+                        crate::search::SearchFieldOptions {
+                            hint: "Search paper sizes",
+                            height: ui.spacing().interact_size.y + 8.0,
+                            count: crate::search::SearchCount::Hidden,
+                        },
+                    )
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Checked sizes appear in the Print window's Paper size list.",
+                    )
+                    .size(13.0),
+                );
+                ui.add_space(12.0);
+                ui.spacing_mut().item_spacing.y = 10.0;
+                let scroll = &mut ui.spacing_mut().scroll;
+                *scroll = egui::style::ScrollStyle::solid();
+                scroll.bar_width = manager::SCROLL_BAR;
+                scroll.dormant_background_opacity = 1.0;
+                scroll.dormant_handle_opacity = 1.0;
+                scroll.active_background_opacity = 1.0;
+                scroll.active_handle_opacity = 1.0;
+                egui::ScrollArea::vertical()
+                    .max_height(450.0)
+                    .show(ui, |ui| standard_size_groups(ui, dialog, host));
+                ui.separator();
+                custom_size_row(ui, dialog, host);
+                ui.separator();
+                ui.add_space((ui.available_height() - manager::FOOTER_HEIGHT).max(0.0));
+                let footer = ui
+                    .allocate_exact_size(
+                        egui::vec2(ui.available_width(), manager::FOOTER_HEIGHT),
+                        egui::Sense::hover(),
+                    )
+                    .0;
+                let size = manager::FOOTER_BUTTON;
+                let bottom_right = footer.right_bottom()
+                    - egui::vec2(manager::MARGIN, manager::FOOTER_BUTTON_BOTTOM);
+                let done = egui::Rect::from_min_max(bottom_right - size, bottom_right);
+                let restore = done.translate(egui::vec2(-size.x - manager::FOOTER_BUTTON_GAP, 0.0));
+                if manager::footer_button(ui, restore, 1., 1., "Restore Defaults", false, true)
+                    .clicked()
+                {
+                    dialog.enabled_standard = default_enabled_names();
+                }
+                if manager::footer_button(ui, done, 1., 1., "Done", true, true).clicked() {
+                    dialog.editing_sizes = false;
+                }
+            });
+            let rect = ui.max_rect();
+            ui.data_mut(|d| d.insert_temp(bounds, rect));
+            ui.painter().text(
+                region.left_bottom() + egui::vec2(32., -4.),
+                egui::Align2::LEFT_BOTTOM,
+                manager::zoom_text(scale),
+                egui::FontId::proportional(11. * crate::theme::current_text_scale(ui)),
+                ui.visuals().weak_text_color(),
+            );
+        });
+    if close_requested {
+        dialog.editing_sizes = false;
+    }
+    changed_scale
+}
+
+fn bold_heading(ui: &egui::Ui, text: &str, font: egui::FontId) -> egui::RichText {
+    egui::RichText::new(text)
+        .font(font)
+        .color(ui.visuals().strong_text_color())
+}
+
+/// The standard sizes grouped by family; each group is collapsible and its
+/// header counts the checked sizes (`N of M shown`) against the search.
+fn standard_size_groups(ui: &mut egui::Ui, dialog: &mut PrintDialog, host: &dyn PrintHost) {
+    let needle = dialog.sizes_filter.trim().to_lowercase();
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for size in dialog.sizes.iter().filter(|size| size.standard) {
+        let group = size_group(&size.name);
+        match groups.iter_mut().find(|(name, _)| *name == group) {
+            Some((_, names)) => names.push(size.name.clone()),
+            None => groups.push((group, vec![size.name.clone()])),
+        }
+    }
+    for (group, names) in groups {
+        let matching: Vec<String> = names
+            .iter()
+            .filter(|name| needle.is_empty() || name.to_lowercase().contains(&needle))
+            .cloned()
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
+        let checked = names
+            .iter()
+            .filter(|name| dialog.enabled_standard.iter().any(|n| n == *name))
+            .count();
+        let expanded = !group.starts_with("ISO");
+        let heading_size = ui.text_style_height(&egui::TextStyle::Body) * 1.02;
+        let heading_font = host.heading_font(ui, heading_size);
+        let id = format!("paper_size_group.{group}");
+        let key = egui::Id::unique(("sdb_disclosure_section", id.as_str()));
+        let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(expanded);
+        let (toggle, _) = crate::folding_group::header_styled(
+            ui,
+            &group,
+            Some(&format!("{checked} of {} shown", names.len())),
+            false,
+            open,
+            crate::folding_group::TitleStyle::HeadingFont(heading_font),
+        );
+        if toggle {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(key, open));
+            ui.ctx().request_repaint();
+        }
+        if open {
+            ui.scope(|ui| {
+                ui.visuals_mut().indent_has_left_vline = false;
+                ui.push_id((id.as_str(), "body"), |ui| {
+                    ui.indent(("paper_size_group_rows", &group), |ui| {
+                        for name in matching {
+                            let mut enabled = dialog.enabled_standard.iter().any(|n| *n == name);
+                            let size = dialog.sizes.iter().find(|size| size.name == name);
+                            let label = size.map_or_else(
+                                || name.clone(),
+                                |size| {
+                                    let (name, suffix) = size
+                                        .name
+                                        .strip_suffix(" (Letter)")
+                                        .map_or((size.name.as_str(), ""), |name| {
+                                            (name, " (Letter)")
+                                        });
+                                    format!("{name}  ·  {}{suffix}", format_size_label(size, host))
+                                },
+                            );
+                            if ui.checkbox(&mut enabled, label).changed() {
+                                if enabled {
+                                    dialog.enabled_standard.push(name);
+                                } else {
+                                    dialog.enabled_standard.retain(|n| *n != name);
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+        }
+        if expanded {
+            // The approved Paper Sizes mock has six extra pixels after each
+            // expanded standards group; the compact default disclosure gap
+            // alone makes the lower groups and Custom sizes drift upward.
+            ui.add_space(6.0);
+        }
+    }
+    // The reference leaves one final standard-group gap before Custom sizes.
+    ui.add_space(10.0);
+}
+
+/// The add row for the user's own sizes (name, width, height, Add).
+fn custom_size_row(ui: &mut egui::Ui, dialog: &mut PrintDialog, host: &dyn PrintHost) {
+    let unit_label = host.unit_word();
+    let heading_size = ui.text_style_height(&egui::TextStyle::Body);
+    ui.label(bold_heading(
+        ui,
+        "Custom sizes",
+        host.heading_font(ui, heading_size),
+    ));
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.indent("paper_custom_size_rows", |ui| {
+        let custom_indices: Vec<usize> = dialog
+            .sizes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, size)| (!size.standard).then_some(i))
+            .collect();
+        for index in custom_indices {
+            let size = dialog.sizes[index].clone();
+            let mut remove = false;
+            ui.horizontal(|ui| {
+                let mut enabled = dialog.enabled_custom.iter().any(|name| name == &size.name);
+                if ui.checkbox(&mut enabled, "").changed() {
+                    if enabled {
+                        dialog.enabled_custom.push(size.name.clone());
+                    } else {
+                        dialog.enabled_custom.retain(|name| name != &size.name);
+                    }
+                }
+                ui.label(format!(
+                    "{}  ·  {}",
+                    size.name,
+                    format_size_label(&size, host)
+                ));
+                ui.add_space(
+                    (ui.available_width() - 48.0 - 64.0 - 2.0 * ui.spacing().item_spacing.x)
+                        .max(0.0),
+                );
+                let edit = egui::Button::new(egui::RichText::new("Edit").color(host.accent(ui)))
+                    .frame(false);
+                if ui.add_sized([48.0, 28.0], edit).clicked() {
+                    dialog.custom_name = size.name.clone();
+                    dialog.custom_width_mm = host.length_text(size.width_mm, true);
+                    dialog.custom_height_mm = host.length_text(size.height_mm, true);
+                    dialog.editing_custom_index = Some(index);
+                }
+                let remove_button =
+                    egui::Button::new(egui::RichText::new("Remove").color(host.accent(ui)))
+                        .frame(false);
+                if ui.add_sized([64.0, 28.0], remove_button).clicked() {
+                    remove = true;
+                }
+            });
+            if remove {
+                dialog.sizes.remove(index);
+                dialog.enabled_custom.retain(|name| name != &size.name);
+                dialog.editing_custom_index = None;
+                break;
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.add(
+                crate::value_field::ValueField::singleline(&mut dialog.custom_name).with(|edit| {
+                    edit.id(egui::Id::unique("print_custom_name"))
+                        .desired_width(230.0)
+                        .hint_text("Name")
+                }),
+            );
+            ui.add(
+                crate::value_field::ValueField::singleline(&mut dialog.custom_width_mm).with(
+                    |edit| {
+                        edit.id(egui::Id::unique("print_custom_width"))
+                            .desired_width(110.0)
+                            .hint_text(if unit_label.is_empty() {
+                                "Width".to_string()
+                            } else {
+                                format!("Width ({unit_label})")
+                            })
+                    },
+                ),
+            );
+            ui.add(
+                crate::value_field::ValueField::singleline(&mut dialog.custom_height_mm).with(
+                    |edit| {
+                        edit.id(egui::Id::unique("print_custom_height"))
+                            .desired_width(110.0)
+                            .hint_text(if unit_label.is_empty() {
+                                "Height".to_string()
+                            } else {
+                                format!("Height ({unit_label})")
+                            })
+                    },
+                ),
+            );
+            if !unit_label.is_empty() {
+                ui.label(unit_label);
+            }
+            let editing = dialog.editing_custom_index.is_some();
+            if ui
+                .add_sized(
+                    [90.0, 30.0],
+                    egui::Button::new(if editing { "Save" } else { "Add" }),
+                )
+                .clicked()
+            {
+                let width = host.parse_length(dialog.custom_width_mm.trim());
+                let height = host.parse_length(dialog.custom_height_mm.trim());
+                dialog.save_custom_size(width, height);
+            }
+        });
+    });
+}
+
+fn format_size_label(size: &PrintSizeChoice, host: &dyn PrintHost) -> String {
+    let width = host.length_text(size.width_mm, false);
+    let height = host.length_text(size.height_mm, true);
+    format!("{width} × {height}")
+}
+
+#[cfg(test)]
+mod tests;
