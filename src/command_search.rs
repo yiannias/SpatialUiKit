@@ -11,6 +11,8 @@
 //!
 //! Matching is ASCII-only and stable: equal-ranked rows keep registry order.
 
+use crate::tooltips::ResponseTooltipExt;
+
 /// One runnable row, built by the host from its authoritative command registry
 /// plus the user's effective bindings, so the palette never duplicates them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +184,332 @@ pub fn search<'a>(
     }
     scored.sort_by_key(|(score, index, _)| (*score, *index));
     scored.into_iter().map(|(_, _, entry)| entry).collect()
+}
+
+fn paint_keycap(ui: &mut egui::Ui, label: &str, compact: bool) {
+    let tokens = crate::interface_tokens::interface_colors(ui.ctx());
+    let font = egui::FontId::monospace(ui.text_style_height(&egui::TextStyle::Small));
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, tokens.text_strong);
+    let pad = if compact {
+        egui::vec2(5.0, 2.0)
+    } else {
+        egui::vec2(7.0, 3.0)
+    };
+    let size = galley.size() + pad * 2.0;
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().rect_filled(rect, 3.0, tokens.well);
+    ui.painter().rect_stroke(
+        rect,
+        3.0,
+        egui::Stroke::new(1.0, tokens.outline),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        tokens.text_strong,
+    );
+}
+
+/// Renders the content-only command-search palette body inside its card frame
+/// and returns any events triggered this frame. The host supplies the window
+/// shell, dispatches the returned [`Event`] values, and provides `paint_icon`
+/// so command ids and icon lookups stay out of the kit.
+pub fn render_contents(
+    ui: &mut egui::Ui,
+    state: &mut CommandSearchState,
+    entries: &[CommandEntry],
+    paint_icon: impl Fn(&egui::Painter, egui::Rect, &str, egui::Color32),
+) -> Vec<Event> {
+    let mut events = Vec::new();
+    let window_fill = ui.visuals().window_fill();
+    let window_stroke = ui.visuals().window_stroke();
+    egui::Frame::new()
+        .fill(window_fill)
+        .stroke(egui::Stroke::new(1.0, window_stroke.color))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            render_contents_body(ui, state, entries, &paint_icon, &mut events)
+        });
+    events
+}
+
+fn render_contents_body(
+    ui: &mut egui::Ui,
+    state: &mut CommandSearchState,
+    entries: &[CommandEntry],
+    paint_icon: &dyn Fn(&egui::Painter, egui::Rect, &str, egui::Color32),
+    events: &mut Vec<Event>,
+) {
+    ui.set_min_width(560.0);
+    let field = ui
+        .push_id("find_commands_search", |ui| {
+            crate::search::render_field(
+                ui,
+                &mut state.query,
+                crate::search::SearchFieldOptions {
+                    hint: "Search tools and commands",
+                    height: 30.0,
+                    count: crate::search::SearchCount::Hidden,
+                },
+            )
+        })
+        .inner;
+    if field.changed {
+        state.selected = 0;
+    }
+    let results = search(entries, &state.query, &state.recents);
+    if state.selected >= results.len() {
+        state.selected = results.len().saturating_sub(1);
+    }
+    if state.focus_pending {
+        field.text.request_focus();
+        state.focus_pending = false;
+    }
+    ui.add_space(10.0);
+    let tokens = crate::interface_tokens::interface_colors(ui.ctx());
+    let heading = if state.query.trim().is_empty() {
+        "RECENT".to_owned()
+    } else {
+        format!(
+            "{} MATCH{}",
+            results.len(),
+            if results.len() == 1 { "" } else { "ES" }
+        )
+    };
+    ui.label(crate::theme::section_label_job(ui, &heading));
+    ui.add_space(4.0);
+
+    let mut run: Option<String> = None;
+    let mut close = false;
+    // Read arrow, page, and home/end keys once so highlight and scroll stay in sync.
+    let nav_keys = crate::list_nav::consume_keys(ui);
+    if results.is_empty() {
+        ui.add_space(20.0);
+        ui.vertical_centered(|ui| {
+            ui.label(format!("No command matches \"{}\".", state.query.trim()));
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Try fewer letters, or open Commands & Shortcuts to see every command.",
+                )
+                .weak(),
+            );
+            ui.add_space(4.0);
+            if ui
+                .link(egui::RichText::new("Commands & Shortcuts…").color(tokens.primary))
+                .clicked()
+            {
+                events.push(Event::OpenCommandsAndShortcuts);
+            }
+        });
+        ui.add_space(20.0);
+    } else {
+        let old_item_spacing_y = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let scroll_selected = field.changed || nav_keys.any();
+        crate::virtual_list::show(
+            ui,
+            "find-commands-results",
+            results.len(),
+            Some(results.len().min(8) as f32 * 34.0),
+            scroll_selected.then_some(state.selected),
+            |ui, index| {
+                let entry = &results[index];
+                let selected = index == state.selected;
+                let width = ui.available_width();
+                let row_height = 34.0;
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::click());
+                let response = if entry.available {
+                    response
+                } else {
+                    response.hover_hint(
+                        entry
+                            .unavailable_reason
+                            .clone()
+                            .unwrap_or_else(|| "Not available right now.".to_string()),
+                    )
+                };
+                let tokens = crate::interface_tokens::interface_colors(ui.ctx());
+                let fill = if selected {
+                    tokens.chip_hover
+                } else if response.hovered() {
+                    tokens.row_hover
+                } else {
+                    ui.visuals().panel_fill
+                };
+                ui.painter().rect_filled(rect, 3.0, fill);
+                if selected {
+                    ui.painter().rect_stroke(
+                        rect,
+                        3.0,
+                        egui::Stroke::new(1.0, tokens.highlight),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+
+                let icon_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.left() + 17.0, rect.center().y),
+                    egui::vec2(18.0, 18.0),
+                );
+                let icon_color = if entry.available {
+                    tokens.text_strong
+                } else {
+                    tokens.text_disabled
+                };
+                paint_icon(ui.painter(), icon_rect, &entry.id, icon_color);
+
+                let shortcut_right = rect.right() - 10.0;
+                let category_left = rect.right() - 205.0;
+                let label_left = rect.left() + 34.0;
+                let name_width = (category_left - label_left - 8.0).max(30.0);
+                let name_color = if entry.available {
+                    tokens.text_strong
+                } else {
+                    tokens.text_disabled
+                };
+                let name_font =
+                    egui::FontId::proportional(ui.text_style_height(&egui::TextStyle::Button));
+                let mut name_job = crate::search::marked_job(
+                    &entry.name,
+                    &state.query,
+                    None,
+                    name_font,
+                    name_color,
+                    tokens.highlight,
+                );
+                name_job.wrap.max_width = name_width;
+                name_job.wrap.max_rows = 1;
+                name_job.wrap.overflow_character = Some('…');
+                let name_galley = ui.painter().layout_job(name_job);
+                let name_pos = egui::pos2(label_left, rect.center().y - name_galley.size().y / 2.0);
+                ui.painter()
+                    .galley(name_pos, name_galley.clone(), name_color);
+                if let Some(alias) = entry
+                    .aliases
+                    .iter()
+                    .find(|alias| !alias.eq_ignore_ascii_case(&entry.name))
+                {
+                    let alias = alias.to_ascii_uppercase();
+                    let alias_font =
+                        egui::FontId::proportional(ui.text_style_height(&egui::TextStyle::Small));
+                    let alias_galley =
+                        ui.painter()
+                            .layout_no_wrap(alias, alias_font, tokens.text_muted);
+                    let alias_left = name_pos.x + name_galley.size().x + 7.0;
+                    if alias_left + alias_galley.size().x < category_left - 6.0 {
+                        ui.painter().galley(
+                            egui::pos2(alias_left, rect.center().y - alias_galley.size().y / 2.0),
+                            alias_galley,
+                            tokens.text_muted,
+                        );
+                    }
+                }
+
+                let category_font =
+                    egui::FontId::proportional(ui.text_style_height(&egui::TextStyle::Small));
+                let category = ui.painter().layout_no_wrap(
+                    entry.category.clone(),
+                    category_font,
+                    tokens.text_muted,
+                );
+                ui.painter().galley(
+                    egui::pos2(
+                        category_left + 8.0,
+                        rect.center().y - category.size().y / 2.0,
+                    ),
+                    category,
+                    tokens.text_muted,
+                );
+                if let Some(shortcut) = &entry.shortcut {
+                    let font =
+                        egui::FontId::monospace(ui.text_style_height(&egui::TextStyle::Small));
+                    let galley =
+                        ui.painter()
+                            .layout_no_wrap(shortcut.clone(), font, tokens.text_strong);
+                    let chip = egui::Rect::from_min_size(
+                        egui::pos2(
+                            shortcut_right - galley.size().x - 14.0,
+                            rect.center().y - galley.size().y / 2.0 - 3.0,
+                        ),
+                        galley.size() + egui::vec2(10.0, 6.0),
+                    );
+                    ui.painter().rect_filled(chip, 3.0, tokens.well);
+                    ui.painter().rect_stroke(
+                        chip,
+                        3.0,
+                        egui::Stroke::new(1.0, tokens.outline),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().galley(
+                        chip.center() - galley.size() / 2.0,
+                        galley,
+                        tokens.text_strong,
+                    );
+                }
+
+                if response.hovered() {
+                    state.selected = index;
+                }
+                if response.clicked() {
+                    state.selected = index;
+                    if activation(entry) == RowActivation::Run {
+                        run = Some(entry.id.clone());
+                    }
+                }
+            },
+        );
+        ui.spacing_mut().item_spacing.y = old_item_spacing_y;
+    }
+
+    ui.add_space(5.0);
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        paint_keycap(ui, "↑↓", true);
+        ui.label(egui::RichText::new("move").small().color(tokens.text_muted));
+        paint_keycap(ui, "Enter", true);
+        ui.label(egui::RichText::new("run").small().color(tokens.text_muted));
+        paint_keycap(ui, "Esc", true);
+        ui.label(
+            egui::RichText::new("close")
+                .small()
+                .color(tokens.text_muted),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new("Shift+F1")
+                    .small()
+                    .color(tokens.text_muted),
+            );
+        });
+    });
+
+    let nav: Vec<usize> = (0..results.len()).collect();
+    let page = results.len().min(8) as isize;
+    if let Some(next) = crate::list_nav::apply(&nav, Some(state.selected), nav_keys, page) {
+        state.selected = next;
+    }
+    if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+        if let Some(entry) = results.get(state.selected) {
+            if activation(entry) == RowActivation::Run {
+                run = Some(entry.id.clone());
+            }
+        }
+    }
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        close = true;
+    }
+    if let Some(id) = run {
+        events.push(Event::Run(id));
+    }
+    if close {
+        events.push(Event::Close);
+    }
 }
 
 #[cfg(test)]
@@ -555,6 +883,399 @@ mod tests {
         assert!(
             ids(&entries, "ラインx", &[]).is_empty(),
             "no non-ASCII folding"
+        );
+    }
+
+    struct Harness {
+        ctx: egui::Context,
+        frame: u32,
+        screen: egui::Vec2,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            Self {
+                ctx,
+                frame: 0,
+                screen: egui::vec2(640.0, 480.0),
+            }
+        }
+
+        fn apply_dark_100(&self) {
+            let palette = crate::theme::ThemePalette::dark();
+            let interface = palette.interface_colors();
+            let visuals = crate::os_style::platform_visuals_with(
+                palette.base,
+                egui::Color32::TRANSPARENT,
+                interface.as_ref(),
+            );
+            self.ctx.set_visuals(visuals);
+            crate::interface_tokens::set_interface_colors(&self.ctx, interface);
+            crate::theme::apply_interface_scale(&self.ctx, crate::theme::InterfaceScale::new(100));
+            crate::theme::apply_text_scale(&self.ctx, crate::theme::TextScale::new(100));
+        }
+
+        fn frame(
+            &mut self,
+            events: Vec<egui::Event>,
+            ui_fn: &mut dyn FnMut(&mut egui::Ui),
+        ) -> egui::FullOutput {
+            self.frame += 1;
+            crate::layout_output(self.ctx.run_ui(
+                egui::RawInput {
+                    time: Some(self.frame as f64 / 60.0),
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
+                    ..Default::default()
+                },
+                ui_fn,
+            ))
+        }
+
+        fn settle(&mut self, n: u32, ui_fn: &mut dyn FnMut(&mut egui::Ui)) {
+            for _ in 0..n {
+                self.frame(Vec::new(), ui_fn);
+            }
+        }
+
+        fn click(&mut self, pos: egui::Pos2, ui_fn: &mut dyn FnMut(&mut egui::Ui)) {
+            self.frame(vec![egui::Event::PointerMoved(pos)], ui_fn);
+            for pressed in [true, false] {
+                self.frame(
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ui_fn,
+                );
+            }
+            self.settle(2, ui_fn);
+        }
+
+        fn key(&mut self, key: egui::Key, ui_fn: &mut dyn FnMut(&mut egui::Ui)) {
+            for pressed in [true, false] {
+                self.frame(
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ui_fn,
+                );
+            }
+            self.settle(2, ui_fn);
+        }
+    }
+
+    fn painted_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(text) => out.push((
+                    text.galley.text().to_owned(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn text_center(output: &egui::FullOutput, want: &str) -> egui::Pos2 {
+        painted_texts(output)
+            .into_iter()
+            .find(|(text, _)| text == want)
+            .unwrap_or_else(|| panic!("{want:?} was not painted"))
+            .1
+            .center()
+    }
+
+    fn fake_icon(painter: &egui::Painter, rect: egui::Rect, id: &str, color: egui::Color32) {
+        let _ = id;
+        painter.rect_filled(rect.shrink(3.0), 2.0, color);
+    }
+
+    #[test]
+    fn render_shows_heading_marks_aliases_shortcuts_and_footer() {
+        let mut entries = vec![
+            entry("file.open", "Open", "File", "Open a drawing", &["OPEN"]),
+            entry("file.save", "Save Save", "File", "Save current", &["SV"]),
+            entry("file.save_as", "Save As", "File", "Save a copy", &["SA"]),
+        ];
+        entries[1].shortcut = Some("Ctrl+S".into());
+        let state = std::cell::RefCell::new(CommandSearchState::default());
+        state.borrow_mut().open();
+        let mut harness = Harness::new();
+        let mut show = |ui: &mut egui::Ui| {
+            let _ = render_contents(ui, &mut state.borrow_mut(), &entries, fake_icon);
+        };
+        harness.settle(2, &mut show);
+        let texts: Vec<String> = painted_texts(&harness.frame(Vec::new(), &mut show))
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        for want in [
+            "RECENT", "SV", "SA", "Ctrl+S", "↑↓", "move", "Enter", "run", "Esc", "close",
+            "Shift+F1",
+        ] {
+            assert!(texts.iter().any(|t| t == want), "{want:?}: {texts:?}");
+        }
+        assert!(!texts.iter().any(|t| t == "OPEN"));
+
+        state.borrow_mut().query = "SAVE".into();
+        let output = harness.frame(Vec::new(), &mut show);
+        let texts: Vec<String> = painted_texts(&output).into_iter().map(|(t, _)| t).collect();
+        assert!(texts.iter().any(|t| t == "2 MATCHES"), "{texts:?}");
+
+        let mut jobs = Vec::new();
+        fn visit(shape: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::text::LayoutJob>>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, out)),
+                egui::Shape::Text(text) if text.galley.job.text.contains("Save Save") => {
+                    out.push(text.galley.job.clone());
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            visit(&clipped.shape, &mut jobs);
+        }
+        let job = jobs
+            .iter()
+            .find(|job| {
+                job.sections
+                    .iter()
+                    .filter(|s| s.format.underline.width > 0.0)
+                    .count()
+                    == 2
+            })
+            .expect("both SAVE occurrences are marked");
+        assert_eq!(
+            job.sections
+                .iter()
+                .filter(|s| s.format.background != egui::Color32::TRANSPARENT)
+                .count(),
+            2
+        );
+        let first_font = &job.sections[0].format.font_id;
+        assert!(job.sections.iter().all(|s| s.format.font_id == *first_font));
+
+        state.borrow_mut().query = "save as".into();
+        let texts: Vec<String> = painted_texts(&harness.frame(Vec::new(), &mut show))
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        assert!(texts.iter().any(|t| t == "1 MATCH"), "{texts:?}");
+    }
+
+    #[test]
+    fn key_set_click_enter_and_escape_drive_events() {
+        let entries = registry();
+        let state = std::cell::RefCell::new(CommandSearchState::default());
+        state.borrow_mut().open();
+        state.borrow_mut().focus_pending = false;
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut harness = Harness::new();
+        let mut show = |ui: &mut egui::Ui| {
+            let emitted = render_contents(ui, &mut state.borrow_mut(), &entries, fake_icon);
+            events.borrow_mut().extend(emitted);
+        };
+        harness.settle(2, &mut show);
+        let last = entries.len() - 1;
+        harness.key(egui::Key::End, &mut show);
+        assert_eq!(state.borrow().selected, last);
+        harness.key(egui::Key::Home, &mut show);
+        assert_eq!(state.borrow().selected, 0);
+        harness.key(egui::Key::PageDown, &mut show);
+        assert_eq!(state.borrow().selected, last);
+        harness.key(egui::Key::PageUp, &mut show);
+        assert_eq!(state.borrow().selected, 0);
+        harness.key(egui::Key::ArrowDown, &mut show);
+        assert_eq!(state.borrow().selected, 1);
+        harness.key(egui::Key::ArrowUp, &mut show);
+        assert_eq!(state.borrow().selected, 0);
+        harness.key(egui::Key::ArrowDown, &mut show);
+        events.borrow_mut().clear();
+        harness.key(egui::Key::Enter, &mut show);
+        assert_eq!(*events.borrow(), vec![Event::Run("copy".into())]);
+
+        let frame = harness.frame(Vec::new(), &mut show);
+        let circle = text_center(&frame, "Circle");
+        events.borrow_mut().clear();
+        harness.click(circle, &mut show);
+        assert_eq!(*events.borrow(), vec![Event::Run("circle".into())]);
+
+        events.borrow_mut().clear();
+        harness.key(egui::Key::Escape, &mut show);
+        assert_eq!(*events.borrow(), vec![Event::Close]);
+    }
+
+    #[test]
+    fn empty_state_shows_message_and_opens_commands_and_shortcuts() {
+        let entries = registry();
+        let state = std::cell::RefCell::new(CommandSearchState::default());
+        state.borrow_mut().open();
+        state.borrow_mut().query = "xqz".into();
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut harness = Harness::new();
+        let mut show = |ui: &mut egui::Ui| {
+            let emitted = render_contents(ui, &mut state.borrow_mut(), &entries, fake_icon);
+            events.borrow_mut().extend(emitted);
+        };
+        harness.settle(2, &mut show);
+        let output = harness.frame(Vec::new(), &mut show);
+        let texts: Vec<String> = painted_texts(&output).into_iter().map(|(t, _)| t).collect();
+        assert!(texts.iter().any(|t| t == "0 MATCHES"), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t == "No command matches \"xqz\"."),
+            "{texts:?}"
+        );
+        let link = text_center(&output, "Commands & Shortcuts…");
+        events.borrow_mut().clear();
+        harness.click(link, &mut show);
+        assert_eq!(*events.borrow(), vec![Event::OpenCommandsAndShortcuts]);
+    }
+
+    #[test]
+    fn unavailable_row_selects_is_muted_and_never_runs() {
+        let mut unavailable = entry("entity.lock", "Lock", "Modify", "Lock objects", &[]);
+        unavailable.available = false;
+        unavailable.unavailable_reason = Some("Finish or cancel the current command first".into());
+        let entries = vec![
+            entry("line", "Line", "Draw", "Draw segments", &[]),
+            unavailable,
+        ];
+        let state = std::cell::RefCell::new(CommandSearchState::default());
+        state.borrow_mut().open();
+        let events = std::cell::RefCell::new(Vec::new());
+        let painted_icons = std::cell::RefCell::new(Vec::new());
+        let mut harness = Harness::new();
+        harness.apply_dark_100();
+        let tokens = crate::interface_tokens::interface_colors(&harness.ctx);
+        let mut show = |ui: &mut egui::Ui| {
+            let emitted = render_contents(
+                ui,
+                &mut state.borrow_mut(),
+                &entries,
+                |painter, rect, id, color| {
+                    painted_icons.borrow_mut().push((id.to_owned(), color));
+                    fake_icon(painter, rect, id, color);
+                },
+            );
+            events.borrow_mut().extend(emitted);
+        };
+        harness.settle(2, &mut show);
+        painted_icons.borrow_mut().clear();
+        let output = harness.frame(Vec::new(), &mut show);
+        assert!(painted_icons
+            .borrow()
+            .contains(&("line".into(), tokens.text_strong)));
+        assert!(painted_icons
+            .borrow()
+            .contains(&("entity.lock".into(), tokens.text_disabled)));
+
+        let lock = text_center(&output, "Lock");
+        events.borrow_mut().clear();
+        harness.click(lock, &mut show);
+        assert_eq!(state.borrow().selected, 1);
+        assert!(events.borrow().is_empty());
+
+        harness.key(egui::Key::Enter, &mut show);
+        assert!(events.borrow().is_empty());
+    }
+
+    #[test]
+    fn dark_100_offscreen_picture_checks_palette_and_tessellates() {
+        let mut entries = vec![
+            {
+                let mut e = entry("file.save", "Save", "File", "Save drawing", &["S"]);
+                e.shortcut = Some("Ctrl+S".into());
+                e
+            },
+            {
+                let mut e = entry("entity.lock", "Lock", "Modify", "Lock objects", &[]);
+                e.available = false;
+                e.unavailable_reason = Some("Finish active command".into());
+                e
+            },
+        ];
+        for i in 0..8 {
+            entries.push(entry(
+                &format!("cmd.{i}"),
+                &format!("Command {i}"),
+                "Draw",
+                "Test row",
+                &[],
+            ));
+        }
+        let mut state = CommandSearchState::default();
+        state.open();
+        state.note_run("file.save");
+        let mut harness = Harness::new();
+        harness.apply_dark_100();
+        let tokens = crate::interface_tokens::interface_colors(&harness.ctx);
+        let mut show = |ui: &mut egui::Ui| {
+            let _ = render_contents(ui, &mut state, &entries, fake_icon);
+        };
+        harness.settle(3, &mut show);
+        let output = harness.frame(Vec::new(), &mut show);
+
+        let mut rects = Vec::new();
+        fn walk_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk_rects(s, out)),
+                egui::Shape::Rect(rect) => out.push(rect.clone()),
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            walk_rects(&clipped.shape, &mut rects);
+        }
+        let window_fill = harness.ctx.global_style().visuals.window_fill();
+        assert!(rects
+            .iter()
+            .any(|r| r.fill == window_fill && r.corner_radius == egui::CornerRadius::same(8)));
+        assert!(rects.iter().any(|r| {
+            r.fill == tokens.chip_hover
+                && r.stroke.color == egui::Color32::TRANSPARENT
+                && (r.rect.height() - 34.0).abs() < 0.5
+        }));
+        assert!(rects.iter().any(|r| {
+            r.stroke.color == tokens.highlight
+                && (r.stroke.width - 1.0).abs() < 0.01
+                && (r.rect.height() - 34.0).abs() < 0.5
+        }));
+        assert!(rects.iter().any(|fill_rect| {
+            fill_rect.fill == tokens.well
+                && rects.iter().any(|stroke_rect| {
+                    stroke_rect.stroke.color == tokens.outline
+                        && (stroke_rect.stroke.width - 1.0).abs() < 0.01
+                        && (stroke_rect.rect.center() - fill_rect.rect.center()).length() < 0.5
+                })
+        }));
+
+        let texts: Vec<String> = painted_texts(&output).into_iter().map(|(t, _)| t).collect();
+        assert!(texts.iter().any(|t| t == "RECENT"));
+        assert!(texts.iter().any(|t| t == "Ctrl+S"));
+        assert!(texts.iter().any(|t| t == "Shift+F1"));
+
+        let meshes = harness.ctx.tessellate(output.shapes, 1.0);
+        assert!(
+            meshes.iter().any(|m| match &m.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => !mesh.indices.is_empty(),
+                _ => false,
+            }),
+            "dark 100% offscreen frame must produce tessellated triangles"
         );
     }
 }
