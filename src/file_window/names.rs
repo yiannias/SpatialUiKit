@@ -13,7 +13,7 @@ pub struct FileType {
     pub extensions: String,
 }
 
-// Drawing, backup, interchange, image, and support formats recognized by Save As.
+// File suffixes recognized by Save As.
 const SAVE_SUFFIXES: &[&str] = &[
     "bak", "bmp", "csv", "ctb", "dwg", "dws", "dwt", "dxf", "gif", "jpeg", "jpg", "json", "lin",
     "pat", "pdf", "png", "sds", "stb", "sv$", "svg", "tif", "tiff", "txt", "webp",

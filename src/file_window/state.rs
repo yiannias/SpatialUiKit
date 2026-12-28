@@ -293,13 +293,43 @@ impl<K: Ord, P, T> FileWindowState<K, P, T> {
         let Some(row) = self.entries.get(index) else {
             return Selection::default();
         };
-        if self.selected() == Some(row.path.as_path()) {
+        self.select_target(
+            row.path.clone(),
+            (!row.is_dir).then(|| row.name.clone()),
+            preview,
+            thumbnail,
+        )
+    }
+
+    /// Select supplied metadata even if the entry is absent from the listing.
+    /// Folders preserve the name field and never start preview work.
+    pub fn select_entry(
+        &mut self,
+        entry: &DirectoryEntry<K>,
+        preview: bool,
+        thumbnail: bool,
+    ) -> Selection {
+        self.select_target(
+            entry.path.clone(),
+            (!entry.is_dir).then(|| entry.name.clone()),
+            preview,
+            thumbnail,
+        )
+    }
+
+    fn select_target(
+        &mut self,
+        path: PathBuf,
+        file_name: Option<String>,
+        preview: bool,
+        thumbnail: bool,
+    ) -> Selection {
+        if self.selected() == Some(path.as_path()) {
             return Selection::default();
         }
-        let path = row.path.clone();
-        let file = !row.is_dir;
-        if file {
-            self.file_name.clone_from(&row.name);
+        let file = file_name.is_some();
+        if let Some(name) = file_name {
+            self.file_name = name;
         }
         self.selected = Some(path.clone());
         self.preview = None;

@@ -18,9 +18,6 @@
 //! assert!(browser.finish_listing(&current, Ok(vec![])));
 //! assert!(!browser.loading());
 //! ```
-//!
-//! Behavioral reference: SpatialDrawingBoard's file window and filename tests.
-//! No application crates or operating-system services are needed.
 
 mod listing;
 mod names;

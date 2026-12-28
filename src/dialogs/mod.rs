@@ -1,7 +1,4 @@
 //! Questions for an owner-provided window or modal card.
-//!
-//! Behavior reference: the file-window extraction plan and the offscreen
-//! contracts in SpatialDrawingBoard's window_confirm and prompt modules.
 //! The host retains the owner, window lifetime, wording, and action dispatch.
 
 use crate::tooltips::ResponseTooltipExt;

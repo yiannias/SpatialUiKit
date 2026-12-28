@@ -1,6 +1,5 @@
-//! Browser presentation. Measurements and behavior follow the Open and Save As
-//! design and offscreen contracts in SpatialDrawingBoard. The owner supplies
-//! product-specific content and handles the returned work after drawing.
+//! Browser presentation. The host supplies content and handles requests
+//! returned after rendering.
 
 use super::{Activation, DirectoryEntry, FileWindowState, ListingRequest, ReadRequest};
 use crate::{sketch, window_zoom};
