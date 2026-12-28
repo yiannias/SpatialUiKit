@@ -1277,3 +1277,67 @@ fn the_full_minimum_at_125_percent_has_no_horizontal_bar() {
         "a sideways wheel moved the page: {before:?} to {after:?}"
     );
 }
+
+/// The Crayon box's count lip, the band under the box, sits inside the page
+/// and above the footer at the review's cases: the box shrinks to fit
+/// rather than being cut off top and bottom.
+#[test]
+fn the_crayon_box_fits_its_page_near_the_pick_floor() {
+    let cases = [
+        (DEFAULT_FULL_WINDOW_SIZE, 1.25f32),
+        (DEFAULT_FULL_WINDOW_SIZE, 1.5),
+        ([480.0, 447.0], 1.0),
+    ];
+    for ([w, h], zoom) in cases {
+        let size = egui::vec2(w, h);
+        let mut h_ = Harness::new(size);
+        let mut picker = ColorPicker::new(SLATE);
+        picker.preset(PickerTab::Crayon, SLATE);
+        picker.set_zoom(zoom);
+        let recent = [AZURE; 9];
+        let saved = [SavedColor { color: SLATE, pinned: false }; 20];
+        let options = PickerOptions::default()
+            .status("Linked -- ACI 5")
+            .recent(&recent)
+            .saved(&saved);
+        let mut show = |ui: &mut Ui| {
+            picker.show_with(ui, &options);
+        };
+        h_.frame(Vec::new(), &mut show);
+        let output = h_.frame(Vec::new(), &mut show);
+        let case = format!("{w} x {h} at {zoom}");
+        let page = shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(r) if r.rect.width() > 400.0 && r.stroke.width > 0.0 => Some(r.rect),
+                _ => None,
+            })
+            .expect("picker page outline");
+        let footer_top = size.y - manager_window::FOOTER_HEIGHT * zoom;
+        let (_, count) = texts(&output)
+            .into_iter()
+            .find(|(text, _)| text.ends_with(" crayons"))
+            .unwrap_or_else(|| panic!("{case}: no crayon count"));
+        // The lip is the framed band that holds the count text.
+        let lip = shapes(&output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(r)
+                    if r.stroke.width > 0.0 && r.rect.contains(count.center()) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+            .unwrap_or_else(|| panic!("{case}: no lip around the count"));
+        assert!(
+            lip.top() >= page.top() && lip.bottom() <= page.bottom(),
+            "{case}: the lip {lip:?} is outside the page {page:?}"
+        );
+        assert!(
+            lip.bottom() <= footer_top + 0.5,
+            "{case}: the lip {lip:?} runs under the footer at {footer_top}"
+        );
+    }
+}

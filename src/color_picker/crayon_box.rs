@@ -446,12 +446,25 @@ const MIN_LAYOUT_SCALE: f32 = 0.01;
 /// families show (up to sixteen) and the height how many shades (up to six);
 /// it is worked out afresh for every size, and crayons never get bigger.
 /// `scale` is the UI's text scale, including window zoom.
+/// The largest scale, at most `scale`, at which the smallest box (two rows and
+/// two columns) fits `avail`. A box that already fits keeps `scale` exactly, so
+/// only an area too small for two rows shrinks the box: it never clips.
+fn fit_scale(avail: egui::Rect, scale: f32) -> f32 {
+    // Both sizes are linear in the scale, so each limit is a plain division.
+    let min_w = BOX_CW * (BOX_COL_PITCH * 1.5 + 1.0);
+    let min_h = BOX_CW * (BOX_ROW_PITCH + BOX_FRONT_SHOW) + BOX_LIP + BOX_HEADROOM;
+    let limit_w = avail.width().max(0.0) / min_w;
+    let limit_h = avail.height().max(0.0) / min_h;
+    scale.min(limit_w).min(limit_h)
+}
+
 fn layout(avail: egui::Rect, scale: f32) -> BoxLayout {
     let scale = if scale.is_finite() {
         scale.max(MIN_LAYOUT_SCALE)
     } else {
         MIN_LAYOUT_SCALE
     };
+    let scale = fit_scale(avail, scale).max(MIN_LAYOUT_SCALE);
     let cw = BOX_CW * scale;
     let px = cw * BOX_COL_PITCH;
     let pitch = cw * BOX_ROW_PITCH;
@@ -770,6 +783,11 @@ mod tests {
         };
         for (w, h) in [(318.0, 288.0), (678.0, 333.0), (2000.0, 3000.0)] {
             for scale in [0.25, 0.5, 1.0, 1.25, 2.0, 3.0] {
+                // A box too big for its area now shrinks to fit: the counts
+                // are pinned only where the box fits at its own scale.
+                if fit_scale(area(w, h), scale) < scale {
+                    continue;
+                }
                 let layout = layout(area(w, h), scale);
                 let (cols, rows) = before(area(w, h), scale);
                 assert_eq!(layout.rows, rows, "{w} x {h} at {scale}");
