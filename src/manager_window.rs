@@ -893,6 +893,16 @@ impl ManagerBody {
         )
     }
 
+    /// The band occupied by the list title, for optional heading controls.
+    pub fn list_heading_rect(&self) -> Rect {
+        let area = self.parts.list;
+        let y = area.top() - (FRAME_TOP - HEADING_Y) * self.scale;
+        Rect::from_center_size(
+            Pos2::new(area.center().x, y),
+            Vec2::new(area.width(), LIST_TEXT * self.scale),
+        )
+    }
+
     /// The left column with a [`StyleList`] in it: the frame, heading, search
     /// and view switch (see [`Self::list_frame`]), then the list's rows or
     /// thumbnails in the room the frame leaves, then `buttons` (see

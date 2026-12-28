@@ -161,6 +161,11 @@ pub fn chevron(painter: &Painter, rect: Rect, dir: Dir, color: Color32) {
     f.path(&chevron_points(dir), color);
 }
 
+pub(crate) fn chevron_vertices(painter: &Painter, rect: Rect, dir: Dir) -> [Pos2; 3] {
+    let frame = Frame::new(painter, rect);
+    chevron_points(dir).map(|(x, y)| frame.at(x, y))
+}
+
 /// The corner points of a side arrow whose stroke centreline fills `ink`
 /// exactly: the apex is at the middle of the edge the arrow points to.
 pub fn side_arrow_points(ink: Rect, dir: Dir) -> [Pos2; 3] {
