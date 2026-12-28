@@ -1,5 +1,5 @@
 //! Paper dimensions and picker labels in the order used by the print window.
-use super::{PrintDialog, PrintHost};
+use super::{bold_heading, PrintDialog, PrintHost};
 use crate::manager_window as manager;
 
 /// Physical sheet dimensions before the orientation choice is applied.
@@ -396,13 +396,7 @@ pub fn paper_sizes_contents(
                 );
                 ui.add_space(12.0);
                 ui.spacing_mut().item_spacing.y = 10.0;
-                let scroll = &mut ui.spacing_mut().scroll;
-                *scroll = egui::style::ScrollStyle::solid();
-                scroll.bar_width = manager::SCROLL_BAR;
-                scroll.dormant_background_opacity = 1.0;
-                scroll.dormant_handle_opacity = 1.0;
-                scroll.active_background_opacity = 1.0;
-                scroll.active_handle_opacity = 1.0;
+                super::solid_scroll_style(ui);
                 egui::ScrollArea::vertical()
                     .max_height(450.0)
                     .show(ui, |ui| standard_size_groups(ui, dialog, host));
@@ -444,12 +438,6 @@ pub fn paper_sizes_contents(
         dialog.editing_sizes = false;
     }
     changed_scale
-}
-
-fn bold_heading(ui: &egui::Ui, text: &str, font: egui::FontId) -> egui::RichText {
-    egui::RichText::new(text)
-        .font(font)
-        .color(ui.visuals().strong_text_color())
 }
 
 /// The standard sizes grouped by family; each group is collapsible and its

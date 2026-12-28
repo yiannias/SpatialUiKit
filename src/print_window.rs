@@ -643,3 +643,25 @@ pub trait PrintHost {
         self.accent(ui)
     }
 }
+
+mod window;
+pub use window::{
+    render_window, render_window_header, AreaOptions, MainPrintHost, PrintOutcome,
+    PRINT_TAB_ZOOM_KEY,
+};
+
+fn bold_heading(ui: &egui::Ui, text: &str, font: egui::FontId) -> egui::RichText {
+    egui::RichText::new(text)
+        .font(font)
+        .color(ui.visuals().strong_text_color())
+}
+
+fn solid_scroll_style(ui: &mut egui::Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    *scroll = egui::style::ScrollStyle::solid();
+    scroll.bar_width = crate::manager_window::SCROLL_BAR;
+    scroll.dormant_background_opacity = 1.0;
+    scroll.dormant_handle_opacity = 1.0;
+    scroll.active_background_opacity = 1.0;
+    scroll.active_handle_opacity = 1.0;
+}
