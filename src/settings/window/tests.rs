@@ -326,3 +326,120 @@ fn footer_returns_file_reset_apply_and_close_requests() {
         ]
     );
 }
+
+#[test]
+fn default_page_finds_a_nested_page_in_the_requested_folder() {
+    struct Nested;
+    impl SettingsHost for Nested {
+        fn browse_path(&self, _: &mut Ui, _: &str) -> Option<String> {
+            None
+        }
+    }
+    impl SettingsWindowHost<String, ()> for Nested {
+        fn tree(&self, _: &Ui, _: &()) -> Vec<Node> {
+            vec![Node::section(
+                "tools",
+                "Tools",
+                vec![Node::section(
+                    "user.tool_options",
+                    "Options",
+                    vec![Node::section(
+                        "commands.edit",
+                        "Edit",
+                        vec![Node::section(
+                            "round",
+                            "Round",
+                            vec![Field::static_text("radius", "Corner radius", |_| {
+                                "25".into()
+                            })],
+                        )],
+                    )],
+                )],
+            )]
+        }
+        fn is_folder(&self, id: &str) -> bool {
+            id == "user.tool_options"
+        }
+        fn place_of(&self, _: &[Node], _: &str) -> Option<Place> {
+            Some(Place {
+                topic: "tools",
+                folder: Some("user.tool_options"),
+                page: "round",
+                heading: None,
+            })
+        }
+    }
+    let mut h = Harness::new();
+    let mut show = |ui: &mut Ui| {
+        show_window(ui, &Nested, &(), &mut vec![], WindowInput::default());
+    };
+    h.settle(3, &mut show);
+    let out = h.frame(vec![], &mut show);
+    assert!(visible(&out, "Tools  >  Options  >  Round"));
+    assert!(visible(&out, "Corner radius"));
+    assert!(visible(&out, "25"));
+}
+
+#[test]
+fn heading_uses_the_theme_ink_and_restores_contrast_on_dark_and_light_panels() {
+    use crate::interface_tokens::{set_interface_colors, InterfaceColors};
+    use egui::Color32;
+    for (panel, ink) in [
+        (Color32::BLACK, Color32::BLACK),
+        (Color32::WHITE, Color32::WHITE),
+        (Color32::BLACK, InterfaceColors::DARK.highlight),
+    ] {
+        let mut h = Harness::new();
+        let mut colors = InterfaceColors::DARK;
+        colors.text_strong = ink;
+        set_interface_colors(&h.ctx, Some(colors));
+        let out = h.frame(vec![], &mut |ui| {
+            ui.visuals_mut().panel_fill = panel;
+            ui.visuals_mut().widgets.active.fg_stroke.color = panel;
+            heading(ui, "Heading");
+        });
+        let painted = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Heading" => t
+                    .override_text_color
+                    .or_else(|| t.galley.job.sections.first().map(|s| s.format.color)),
+                _ => None,
+            })
+            .expect("painted heading");
+        assert!(
+            crate::os_style::contrast_ratio(painted, panel) >= 4.5,
+            "{painted:?} on {panel:?}"
+        );
+        if ink != panel {
+            assert_eq!(painted, ink);
+        }
+    }
+}
+
+#[test]
+fn level_switch_track_uses_the_theme_highlight_instead_of_selection_fill() {
+    use crate::interface_tokens::{set_interface_colors, InterfaceColors};
+    let mut h = Harness::new();
+    let colors = InterfaceColors::DARK;
+    set_interface_colors(&h.ctx, Some(colors));
+    let out = h.frame(vec![], &mut |ui| {
+        ui.visuals_mut().selection.bg_fill = colors.switch_off_track;
+        Fake.level_switch(ui, DetailLevel::Developer);
+    });
+    let track = out
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(r) => Some(r.fill),
+            _ => None,
+        })
+        .expect("painted track");
+    assert_eq!(
+        track,
+        colors
+            .switch_off_track
+            .lerp_to_gamma(colors.highlight, 0.62)
+    );
+}

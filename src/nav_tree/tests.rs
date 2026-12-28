@@ -820,19 +820,47 @@ fn a_host_can_claim_the_focus_loss_pass_without_writing_private_memory() {
             repeat: false,
             modifiers,
         };
-        for claimed in [true, false] {
+        for (claim_now, blocked) in [(true, true), (false, true), (false, false)] {
             h.frame_with(
                 vec![Event::PointerMoved(Pos2::new(30.0, 30.0)), event.clone()],
                 modifiers,
                 &mut |ui| {
-                    if claimed {
+                    if claim_now {
                         claim_field_input(ui.ctx());
                     }
                     let scale = region_scale_input(ui, 0.8, Some(ui.clip_rect()), 1.0);
-                    assert_eq!(scale == 0.8, claimed, "{key:?}");
-                    assert_eq!(ui.input(|i| i.key_pressed(key)), claimed);
+                    assert_eq!(scale == 0.8, blocked, "{key:?}");
+                    assert_eq!(ui.input(|i| i.key_pressed(key)), blocked);
                 },
             );
         }
+    }
+}
+
+#[test]
+fn a_late_field_claim_blocks_only_keyboard_events_through_the_next_pass() {
+    let mut h = Harness::new();
+    h.frame(
+        vec![Event::PointerMoved(Pos2::new(30.0, 30.0))],
+        &mut |ui| {
+            region_scale_input(ui, 0.8, Some(ui.clip_rect()), 1.0);
+            claim_field_input(ui.ctx());
+            assert!(!field_claimed(ui.ctx()), "a pointer event is not a key");
+        },
+    );
+    let modifiers = Modifiers::COMMAND;
+    let key = Event::Key {
+        key: Key::Minus,
+        physical_key: Some(Key::Minus),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    for blocked in [true, false] {
+        h.frame_with(vec![key.clone()], modifiers, &mut |ui| {
+            let result = region_scale_input(ui, 0.8, Some(ui.clip_rect()), 1.0);
+            assert_eq!(result, if blocked { 0.8 } else { 0.7 });
+            assert_eq!(ui.input(|i| i.key_pressed(Key::Minus)), blocked);
+        });
     }
 }

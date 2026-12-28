@@ -234,8 +234,8 @@ fn field_claim_id(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique(("spatial_ui_kit_nav_field_claim", ctx.viewport_id()))
 }
 
-/// Call before drawing a zoomable region when a host editor owns this pass's
-/// keys, including the pass in which it gives up focus. Wheel zoom is unaffected.
+/// Claim keyboard events for this pass and the next, so a field drawn after
+/// the navigator can still protect its focus transition. Wheel zoom is unaffected.
 pub fn claim_field_input(ctx: &egui::Context) {
     let pass = ctx.cumulative_pass_nr();
     let id = field_claim_id(ctx);
@@ -246,11 +246,12 @@ pub fn claim_field_input(ctx: &egui::Context) {
 // Only keyboard events are blocked. Wheel zoom still follows the pointer.
 fn field_claimed(ctx: &egui::Context) -> bool {
     let claim = field_claim_id(ctx);
-    if ctx.data(|d| d.get_temp::<u64>(claim)) == Some(ctx.cumulative_pass_nr()) {
-        return true;
-    }
+    let pass = ctx.cumulative_pass_nr();
     let id = egui::Id::unique(("sdb_field_keys_focus", ctx.viewport_id()));
-    let owned = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let owned = ctx.data(|d| {
+        d.get_temp::<u64>(claim).is_some_and(|p| p + 1 >= pass)
+            || d.get_temp::<bool>(id).unwrap_or(false)
+    });
     owned
         && ctx.input(|i| {
             i.events.iter().any(|event| {

@@ -147,12 +147,11 @@ pub trait SettingsWindowHost<A: Clone, C>: SettingsHost + Sized {
     /// Override for a custom accent or a host-specific help tip.
     fn level_switch(&self, ui: &mut Ui, level: DetailLevel) -> DetailLevel {
         let mut chosen = level.index();
-        crate::slide_choice::slide_choice_tinted(
+        crate::slide_choice::slide_choice(
             ui,
             ui.scope_id().with("settings_detail_level"),
             &mut chosen,
             &DetailLevel::ALL.map(DetailLevel::label),
-            ui.visuals().selection.bg_fill,
         );
         DetailLevel::from_index(chosen)
     }
@@ -249,11 +248,24 @@ pub trait SettingsWindowHost<A: Clone, C>: SettingsHost + Sized {
         else {
             return;
         };
-        let Some((_, page, rows)) = sections(pages).find(|(id, _, _)| *id == request.place.page)
-        else {
-            return;
+        let (title, rows) = if let Some(folder_id) = request.place.folder {
+            let Some((_, folder, groups)) = sections(pages).find(|(id, _, _)| *id == folder_id)
+            else {
+                return;
+            };
+            let Some((page, rows)) = nested_page(groups, request.place.page) else {
+                return;
+            };
+            (format!("{topic}  >  {folder}  >  {page}"), rows)
+        } else {
+            let Some((_, page, rows)) =
+                sections(pages).find(|(id, _, _)| *id == request.place.page)
+            else {
+                return;
+            };
+            (format!("{topic}  >  {page}"), rows)
         };
-        let rect = heading(ui, &format!("{topic}  >  {page}"));
+        let rect = heading(ui, &title);
         if request.to_top {
             ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
             ui.scroll_to_rect(rect, Some(egui::Align::TOP));
@@ -273,6 +285,21 @@ fn sections<A, C>(
             children,
         } => Some((*id, *label, children.as_slice())),
         _ => None,
+    })
+}
+
+// Intermediate sections group commands in the navigator. Only the folder
+// and destination page belong in the heading, as in SDB's pages::contents.
+fn nested_page<'a, A, C>(
+    nodes: &'a [SettingsNode<A, C>],
+    want: &str,
+) -> Option<(&'static str, &'a [SettingsNode<A, C>])> {
+    sections(nodes).find_map(|(id, label, children)| {
+        if id == want {
+            Some((label, children))
+        } else {
+            nested_page(children, want)
+        }
     })
 }
 
@@ -315,13 +342,44 @@ fn current<A: Clone, C>(
     })
 }
 
+// Match SDB text_roles::strong_color, including its opaque ink and 12-step
+// search for the smallest adjustment that meets the text contrast floor.
+fn heading_ink(ui: &Ui) -> egui::Color32 {
+    use crate::interface_tokens::{theme_colors, InterfaceColors};
+    use crate::os_style::contrast_ratio;
+    let ink = theme_colors(ui)
+        .map_or_else(|| ui.visuals().text_color(), |c| c.text_strong)
+        .to_opaque();
+    let panel = ui.visuals().panel_fill;
+    if contrast_ratio(ink, panel) >= 4.5 {
+        return ink;
+    }
+    let dark = ink.gamma_multiply(0.0).to_opaque();
+    let light = InterfaceColors::DARK.text_strong.to_opaque();
+    let target = if contrast_ratio(dark, panel) >= contrast_ratio(light, panel) {
+        dark
+    } else {
+        light
+    };
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..12 {
+        let mid = (low + high) * 0.5;
+        if contrast_ratio(ink.lerp_to_gamma(target, mid), panel) >= 4.5 {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    ink.lerp_to_gamma(target, high)
+}
+
 fn heading(ui: &mut Ui, text: &str) -> egui::Rect {
     let s = crate::theme::current_text_scale(ui);
     let label = ui.add(
         egui::Label::new(
             egui::RichText::new(text)
                 .font(egui::FontId::proportional(16.0 * s))
-                .color(ui.visuals().strong_text_color()),
+                .color(heading_ink(ui)),
         )
         .selectable(false),
     );
