@@ -440,12 +440,6 @@ const BOX_HEADROOM: f32 = 12.0;
 /// column and row math divides by it, so it is pinned to this instead.
 const MIN_LAYOUT_SCALE: f32 = 0.01;
 
-/// Lays the box out in `avail`, centered, as one gradient: hue runs left to
-/// right (one family per column, in wheel order), each row is one shade,
-/// lightest at the back and darkest at the front. The width sets how many
-/// families show (up to sixteen) and the height how many shades (up to six);
-/// it is worked out afresh for every size, and crayons never get bigger.
-/// `scale` is the UI's text scale, including window zoom.
 /// The largest scale, at most `scale`, at which the smallest box (two rows and
 /// two columns) fits `avail`. A box that already fits keeps `scale` exactly, so
 /// only an area too small for two rows shrinks the box: it never clips.
@@ -458,6 +452,12 @@ fn fit_scale(avail: egui::Rect, scale: f32) -> f32 {
     scale.min(limit_w).min(limit_h)
 }
 
+/// Lays the box out in `avail`, centered, as one gradient: hue runs left to
+/// right (one family per column, in wheel order), each row is one shade,
+/// lightest at the back and darkest at the front. The width sets how many
+/// families show (up to sixteen) and the height how many shades (up to six);
+/// it is worked out afresh for every size, and crayons never get bigger.
+/// `scale` is the UI's text scale, including window zoom.
 fn layout(avail: egui::Rect, scale: f32) -> BoxLayout {
     let scale = if scale.is_finite() {
         scale.max(MIN_LAYOUT_SCALE)
