@@ -441,7 +441,7 @@ fn inline_picker_keeps_the_alpha_of_a_translucent_color() {
 #[test]
 fn the_full_sizes_match_the_app() {
     assert_eq!(DEFAULT_FULL_WINDOW_SIZE, [480.0, 637.0]);
-    assert_eq!(full_min_window_size(), egui::vec2(480.0, 546.0));
+    assert_eq!(full_min_window_size(), egui::vec2(480.0, 548.0));
 }
 
 #[test]

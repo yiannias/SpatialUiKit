@@ -31,16 +31,17 @@ use controls::Hsv;
 /// Suggested content size at 100% text scale, in points.
 pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [480.0, 489.0];
 /// Suggested size with Recent Colors at 100% text scale, in points.
-/// The extra height leaves the pick area the same size.
+/// The extra height leaves the pick area the same size, and 2 points more
+/// let the Recent strip clear the footer (489 + 47 + 2 = 538).
 pub const DEFAULT_WINDOW_SIZE_WITH_RECENT: [f32; 2] = [
     DEFAULT_WINDOW_SIZE[0],
-    DEFAULT_WINDOW_SIZE[1] + RECENT_EXTRA_HEIGHT,
+    DEFAULT_WINDOW_SIZE[1] + RECENT_EXTRA_HEIGHT + 2.0,
 ];
 /// Suggested size with a status line, Recent Colors, and Saved Colors at 100%
 /// text scale, in points.
 pub const DEFAULT_FULL_WINDOW_SIZE: [f32; 2] = [
     DEFAULT_WINDOW_SIZE[0],
-    DEFAULT_WINDOW_SIZE_WITH_RECENT[1] + STATUS_ROW_H + SAVED_EXTRA_HEIGHT,
+    DEFAULT_WINDOW_SIZE[1] + RECENT_EXTRA_HEIGHT + STATUS_ROW_H + SAVED_EXTRA_HEIGHT,
 ];
 const STATUS_ROW_H: f32 = 20.0;
 const TAB_STRIP_H: f32 = 32.0;
@@ -82,9 +83,11 @@ pub fn min_window_size() -> Vec2 {
 }
 
 /// Minimum content size with Recent Colors at 100% text scale, in points.
+/// It is the plain minimum plus the Recent strip, and 2 points more so the
+/// strip clears the footer (the same 2 points as the suggested size).
 /// The host multiplies this size by its text scale when sizing the window.
 pub fn min_window_size_with_recent() -> Vec2 {
-    min_window_size() + egui::vec2(0.0, RECENT_EXTRA_HEIGHT)
+    min_window_size() + egui::vec2(0.0, RECENT_EXTRA_HEIGHT + 2.0)
 }
 
 /// Minimum content size with a status line, Recent Colors, and Saved Colors at
@@ -93,28 +96,74 @@ pub fn full_min_window_size() -> Vec2 {
     min_window_size_with_recent() + egui::vec2(0.0, STATUS_ROW_H + SAVED_EXTRA_HEIGHT)
 }
 
-/// The smallest the page frame gets, at 100% text scale, in points.
-fn min_page_height() -> f32 {
-    2.0 * FRAME_MARGIN + PREV_NEW_H + PAGE_GAP + MIN_PICK_AREA_H
+/// The pick area's floor at 100% text scale, in points. Before a window
+/// scrolls, the pick area may shrink from its usual minimum to this.
+const PICK_FLOOR_H: f32 = 96.0;
+/// The notebook tab padding at 100%: 10 across and 6 up and down.
+const TAB_PAD: Vec2 = Vec2::new(10.0, 6.0);
+
+/// Where the page's rows sit below the tabs, measured the way `show_body`
+/// lays them out. A window that holds `needed` shows every supplied swatch
+/// above the footer; a shorter one scrolls.
+struct PageRows {
+    /// From the top of the body to the page frame's top edge.
+    top: f32,
+    /// The least the page frame gets, with the Crayon name's room.
+    floor: f32,
+    /// From the frame's bottom edge to the bottom of the last swatch.
+    below: f32,
 }
 
-/// Whether the page fits `content` without a scroll area. It needs the
-/// width of the reflowed layout, and the height down to the value row. The
-/// strips under the value row may run under the footer at a window of this
-/// size, as the original page did at its default size; the body scrolls
-/// only when the value row would be cut off. `spacing` is the live
-/// vertical item spacing.
-fn body_fits(content: Vec2, scale: f32, reserves_status: bool, spacing: f32) -> bool {
-    let status = if reserves_status {
-        STATUS_ROW_H * scale
-    } else {
-        0.0
-    };
-    let mut needed = (min_window_size().y - manager_window::FOOTER_HEIGHT) * scale + status;
-    if content.x < min_window_size().x * scale {
-        needed += fields::VALUE_ROW_H * scale + spacing;
+impl PageRows {
+    fn measure(
+        ui: &Ui,
+        width: f32,
+        scale: f32,
+        options: &PickerOptions<'_>,
+        crayon: bool,
+    ) -> Self {
+        let gap = ui.spacing().item_spacing.y;
+        let row_gap = ROW_GAP * scale;
+        let status = if options.status.is_some() {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            ui.ctx().fonts_mut(|fonts| fonts.row_height(&font)) + gap
+        } else {
+            0.0
+        };
+        // The tabs keep their size at every zoom; see `show_tabs`.
+        let tab = ui
+            .ctx()
+            .fonts_mut(|fonts| fonts.row_height(&egui::FontId::default()))
+            + 2.0 * TAB_PAD.y
+            + gap;
+        let name = if crayon { NAME_ROW_H * scale } else { 0.0 };
+        let value = fields::ValueRow::new(ui, width, scale).height;
+        // The value row's own spacing below it counts only when a strip follows.
+        let mut below = gap + row_gap + name + value;
+        if options.recent.is_some() {
+            below += gap + row_gap + strips::recent_flow(ui, scale);
+        }
+        if options.saved.is_some() {
+            below += if options.recent.is_some() {
+                STRIP_GAP * scale
+            } else {
+                gap + row_gap
+            };
+            below += strips::saved_flow(ui, scale);
+        }
+        let name_spare = NAME_ROW_H * scale - name;
+        Self {
+            top: status + tab,
+            floor: (2.0 * FRAME_MARGIN + PREV_NEW_H + PAGE_GAP + PICK_FLOOR_H) * scale
+                + name_spare,
+            below,
+        }
     }
-    content.x >= MIN_REFLOW_WIDTH * scale && content.y >= needed
+
+    /// The body's height that shows every supplied row, with the frame at its floor.
+    fn needed(&self, margin: f32) -> f32 {
+        margin + self.top + self.floor + self.below
+    }
 }
 
 /// The result the host receives when the user finishes editing.
@@ -449,38 +498,30 @@ impl ColorPicker {
         if !content.is_positive() {
             return;
         }
-        let spacing = ui.spacing().item_spacing.y;
-        if body_fits(content.size(), scale, options.reserves_status(), spacing) {
+        let margin = manager_window::MARGIN * scale;
+        let crayon = self.page == PickerTab::Crayon;
+        let rows = PageRows::measure(ui, content.width() - 2.0 * margin, scale, options, crayon);
+        // Narrower than the reflowed layout scrolls sideways; the default
+        // width never does.
+        if content.width() >= MIN_REFLOW_WIDTH * scale && content.height() >= rows.needed(margin)
+        {
             self.show_body(ui, content, options);
             return;
         }
-
-        // The whole page, strips included, is the height the body scrolls to.
-        let mut height = (min_window_size().y - manager_window::FOOTER_HEIGHT) * scale;
-        if options.reserves_status() {
-            height += STATUS_ROW_H * scale;
-        }
-        if options.recent.is_some() {
-            height += strips::recent_size(ui, scale).y + ROW_GAP * scale;
-        }
-        if options.saved.is_some() {
-            height += strips::saved_height(ui, scale) + STRIP_GAP * scale;
-        }
-        // At narrower widths the value row can use two lines.
-        let wrap_height = fields::VALUE_ROW_H * scale + spacing;
-        let min_height = |width: f32| {
-            if width < min_window_size().x * scale {
-                height + wrap_height
-            } else {
-                height
-            }
-        };
 
         let mut area = ui.new_child(UiBuilder::new().max_rect(content));
         area.set_clip_rect(ui.clip_rect().intersect(content));
         let plain = area.style().clone();
         manager_window::scroll_style(&mut area, scale);
-        ScrollArea::both()
+        // Only a window narrower than the reflow width, measured before any
+        // scrollbar, may scroll sideways. Any other window scrolls vertically.
+        let narrow = content.width() < MIN_REFLOW_WIDTH * scale;
+        let scroll = if narrow {
+            ScrollArea::both()
+        } else {
+            ScrollArea::vertical()
+        };
+        scroll
             .id_salt(self.id.with("scroll"))
             .auto_shrink(false)
             .min_scrolled_width(0.0)
@@ -490,8 +531,21 @@ impl ColorPicker {
                 // Size the content against the remaining space.
                 ui.set_style(plain);
                 let viewport = viewport.size();
-                let width = viewport.x.max(MIN_REFLOW_WIDTH * scale);
-                let size = egui::vec2(width, viewport.y.max(min_height(width)));
+                let width = if narrow {
+                    viewport.x.max(MIN_REFLOW_WIDTH * scale)
+                } else {
+                    viewport.x
+                };
+                // The canvas is as tall as the page needs, so the last row
+                // is reached by scrolling to the bottom.
+                let canvas_rows = PageRows::measure(
+                    ui,
+                    width - 2.0 * margin,
+                    scale,
+                    options,
+                    crayon,
+                );
+                let size = egui::vec2(width, viewport.y.max(canvas_rows.needed(margin)));
                 let canvas = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
                 ui.allocate_rect(canvas, egui::Sense::hover());
                 self.show_body(ui, canvas, options);
@@ -589,7 +643,7 @@ impl ColorPicker {
         }
         // The tabs keep their size at every zoom, and start at the top of
         // the body. The page starts one spacing below the tabs.
-        let tab_height = show_tabs(&mut body, Pos2::new(left, top), &mut self.page);
+        let (active_tab, tab_height) = show_tabs(&mut body, Pos2::new(left, top), &mut self.page);
         top += tab_height + gap;
 
         // The page's height comes from the fixed budget, the same one the
@@ -626,12 +680,23 @@ impl ColorPicker {
         } else {
             0.0
         };
-        let page_height = (area.height() - status - TAB_STRIP_H * scale - below
-            - NAME_ROW_H * scale)
-            .max(min_page_height() * scale);
-        let frame = row(top, (page_height + NAME_ROW_H * scale - name_height).max(0.0));
+        // The budget keeps the tab strip at its 100% size, as the tabs are
+        // drawn at every zoom. The frame gives way to the rows under it only
+        // when they would run under the footer, and never below its floor.
+        let rows = PageRows::measure(
+            &body,
+            width,
+            scale,
+            options,
+            self.page == PickerTab::Crayon,
+        );
+        let page_budget = area.height() - status - TAB_STRIP_H - below - NAME_ROW_H * scale;
+        let budget = page_budget + NAME_ROW_H * scale - name_height;
+        let room = area.bottom() - rows.below - top;
+        let frame_height = budget.min(room).max(rows.floor);
+        let frame = row(top, frame_height);
         if frame.is_positive() {
-            paint_page_frame(&body, frame, scale);
+            paint_page_frame(&body, frame, active_tab, scale);
         }
         let inner = frame.shrink(FRAME_MARGIN * scale);
         if inner.width() > 0.0 && inner.height() > PREV_NEW_H * scale {
@@ -779,9 +844,8 @@ fn rgb01_to_u8(rgb: [f32; 3]) -> [u8; 3] {
 /// The notebook tabs, as the original drew them: the default font, 10 by 6
 /// points of padding, 2 points between tabs, and a 6 point top corner. None
 /// of it scales with the window's zoom, so the tab row keeps its size, and
-/// the tabs start at `origin`, the top of the body. Returns the height of the row.
-fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> f32 {
-    const PAD: Vec2 = Vec2::new(10.0, 6.0);
+/// the tabs start at `origin`, the top of the body. Returns the open tab's rectangle and the height of the row.
+fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> (Rect, f32) {
     const SPACING: f32 = 2.0;
     let mut x = origin.x;
     let tabs = [
@@ -796,7 +860,7 @@ fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> f32 {
             egui::FontId::default(),
             ui.visuals().text_color(),
         );
-        let size = galley.size() + PAD * 2.0;
+        let size = galley.size() + TAB_PAD * 2.0;
         let rect = Rect::from_min_size(Pos2::new(x, origin.y), size);
         let response = ui.interact(
             rect,
@@ -811,6 +875,7 @@ fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> f32 {
     });
     let height = tabs[0].2.rect.height();
 
+    let mut active = Rect::NOTHING;
     let visuals = ui.visuals();
     let mut corners = crate::connected_tabs::TAB_CORNER_RADIUS;
     corners.nw = 6;
@@ -822,6 +887,7 @@ fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> f32 {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
         });
         let (fill, stroke, ink) = if selected {
+            active = rect;
             (
                 visuals.extreme_bg_color,
                 visuals.window_stroke(),
@@ -853,14 +919,27 @@ fn show_tabs(ui: &mut Ui, origin: Pos2, page: &mut PickerTab) -> f32 {
         ui.painter()
             .galley(rect.center() - galley.size() / 2.0, galley, ink);
     }
-    height
+    (active, height)
 }
 
-fn paint_page_frame(ui: &Ui, rect: Rect, scale: f32) {
+/// The page frame, and its top line erased under the open tab, one point
+/// either side, as the original page did. The tab's own seam covers its
+/// bottom edge.
+fn paint_page_frame(ui: &Ui, rect: Rect, active_tab: Rect, scale: f32) {
     ui.painter().rect_stroke(
         rect,
         manager_window::FRAME_RADIUS * scale,
         egui::Stroke::new(1.0, crate::sketch::control_line(ui)),
         egui::StrokeKind::Inside,
     );
+    if active_tab.is_positive() {
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(active_tab.left() + 1.0, rect.top() - 1.0),
+                Pos2::new(active_tab.right() - 1.0, rect.top() + 1.0),
+            ),
+            0.0,
+            ui.visuals().panel_fill,
+        );
+    }
 }

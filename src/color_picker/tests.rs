@@ -623,13 +623,19 @@ fn recent_and_plain_sizes_leave_the_same_pick_area() {
             })
             .expect("picker page outline")
     };
-    assert_eq!(
-        frame(default_size(), false),
-        frame(default_size_with_recent(), true),
+    let (plain, recent) = (frame(default_size(), false), frame(default_size_with_recent(), true));
+    // Window sizes are whole points and the rows are not, so allow a fraction.
+    assert!(
+        (plain.top() - recent.top()).abs() < 0.5
+            && (plain.bottom() - recent.bottom()).abs() < 0.5,
+        "{plain:?} and {recent:?}"
     );
-    assert_eq!(
-        frame(min_window_size(), false),
-        frame(min_window_size_with_recent(), true),
+    let (plain, recent) = (frame(min_window_size(), false), frame(min_window_size_with_recent(), true));
+    // Window sizes are whole points and the rows are not, so allow a fraction.
+    assert!(
+        (plain.top() - recent.top()).abs() < 0.5
+            && (plain.bottom() - recent.bottom()).abs() < 0.5,
+        "{plain:?} and {recent:?}"
     );
 }
 
@@ -978,9 +984,6 @@ fn the_default_full_window_at_125_percent_fits_without_a_scroll() {
     h.frame(Vec::new(), &mut show);
     let output = h.frame(Vec::new(), &mut show);
 
-    let spacing = h.ctx.global_style().spacing.item_spacing.y * 1.25;
-    let content = egui::vec2(width, height - manager_window::FOOTER_HEIGHT * 1.25);
-    assert!(body_fits(content, 1.25, true, spacing), "{content:?}");
 
     for (label, rect) in texts(&output) {
         assert!(
@@ -1060,5 +1063,217 @@ fn the_crayon_name_is_centered_in_its_row_above_the_values() {
         (name.center().y - centre).abs() < 0.5,
         "name centred at {} not {centre}",
         name.center().y
+    );
+}
+
+
+/// Bottoms of every swatch-sized rectangle at `zoom`.
+fn swatch_bottoms(output: &FullOutput, zoom: f32) -> Vec<f32> {
+    let size = crate::swatch::SWATCH_SIZE * zoom;
+    shapes(output)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if (r.rect.size() - size).length() < 0.6 => Some(r.rect.bottom()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// No line is left visible where the open tab joins the page: the tab's
+/// bottom edge and the frame's top edge are each painted over, under the
+/// open tab, at several points across it. Probes that find no later fill
+/// fail the test.
+#[test]
+fn no_line_is_left_at_the_open_tab_join() {
+    let mut h = Harness::new(egui::vec2(480.0, 637.0));
+    let mut picker = ColorPicker::new(SLATE);
+    let mut show = |ui: &mut Ui| {
+        picker.show(ui);
+    };
+    h.frame(Vec::new(), &mut show);
+    let output = h.frame(Vec::new(), &mut show);
+    let tab = text_rect(&output, "RGB");
+    let tab_bottom = tab.center().y + (tab.height() + 12.0) / 2.0;
+    let frame = frame_outline(&output);
+    let fill = h.ctx.global_style().visuals.extreme_bg_color;
+    let all = shapes(&output);
+    let tab_line = all
+        .iter()
+        .position(|s| {
+            matches!(s, Shape::Rect(r) if r.stroke.width > 0.0 && r.fill == fill
+                && (r.rect.bottom() - tab_bottom).abs() < 0.5)
+        })
+        .expect("the open tab's outline");
+    let frame_line = all
+        .iter()
+        .position(|s| matches!(s, Shape::Rect(r) if r.rect == frame && r.stroke.width > 0.0))
+        .expect("the page frame's outline");
+    for x in [tab.left() + 2.0, tab.center().x, tab.right() - 2.0] {
+        for (y, line) in [(tab_bottom + 0.5, tab_line), (frame.top() + 0.5, frame_line)] {
+            let probe = Pos2::new(x, y);
+            let covered = all[line + 1..].iter().any(|s| {
+                matches!(s, Shape::Rect(r) if r.fill.a() > 0 && r.rect.contains(probe))
+            });
+            assert!(covered, "a line is left visible at {probe:?}");
+        }
+    }
+}
+
+/// At every zoom and window in the matrix, every supplied swatch sits above
+/// the footer. A window too short for that scrolls, and scrolling to the end
+/// brings the last row to the footer's top. The default window never scrolls,
+/// and nothing runs past its right edge.
+#[test]
+fn every_swatch_clears_the_footer_or_scrolls_to_it() {
+    let [dw, dh] = DEFAULT_FULL_WINDOW_SIZE;
+    let windows = [
+        ("default", egui::vec2(dw, dh)),
+        ("full minimum", full_min_window_size()),
+        ("plain minimum", min_window_size()),
+    ];
+    let recent = [AZURE; 9];
+    let saved = [SavedColor {
+        color: SLATE,
+        pinned: false,
+    }; 20];
+    for (name, size) in windows {
+        for zoom in [0.8f32, 0.9, 1.0, 1.1, 1.25] {
+            let mut h = Harness::new(size);
+            let mut picker = ColorPicker::new(SLATE);
+            picker.set_zoom(zoom);
+            let options = PickerOptions::default()
+                .status("Linked -- ACI 5")
+                .linked(true)
+                .recent(&recent)
+                .saved(&saved);
+            let mut show = |ui: &mut Ui| {
+                picker.show_with(ui, &options);
+            };
+            h.frame(Vec::new(), &mut show);
+            let output = h.frame(Vec::new(), &mut show);
+            let footer_top = size.y - manager_window::FOOTER_HEIGHT * zoom;
+            let lowest = |output: &FullOutput| {
+                swatch_bottoms(output, zoom)
+                    .into_iter()
+                    .fold(f32::MIN, f32::max)
+            };
+            let before = lowest(&output);
+            let case = format!("{name} at {zoom}");
+            if name == "default" {
+                for (label, rect) in texts(&output) {
+                    assert!(rect.right() <= size.x + 0.5, "{case}: {label:?} at {rect:?}");
+                }
+            }
+            if before <= footer_top + 0.5 {
+                continue;
+            }
+            assert_ne!(name, "default", "{case}: the default window scrolled");
+            // The body must scroll: wheel to the end, then the last row is at the footer.
+            let pointer = Pos2::new(size.x / 2.0, footer_top / 2.0);
+            h.frame(vec![Event::PointerMoved(pointer)], &mut show);
+            for _ in 0..4 {
+                h.frame(
+                    vec![Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -5000.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    &mut show,
+                );
+                for _ in 0..8 {
+                    h.frame(Vec::new(), &mut show);
+                }
+            }
+            let end = h.frame(Vec::new(), &mut show);
+            let last = lowest(&end);
+            assert!(
+                last <= footer_top + 0.5 && footer_top - last < 1.5,
+                "{case}: scrolled to the end, the last row ends at {last}, footer at {footer_top}"
+            );
+        }
+    }
+}
+
+
+
+/// Sends a wheel movement of `delta` over the picker, after a pointer move onto it.
+fn wheel<F: FnMut(&mut Ui)>(h: &mut Harness, show: &mut F, delta: egui::Vec2) {
+    let at = Pos2::new(120.0, 120.0);
+    h.frame(vec![Event::PointerMoved(at)], show);
+    for _ in 0..4 {
+        h.frame(
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: delta * 1000.0,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            }],
+            show,
+        );
+        for _ in 0..8 {
+            h.frame(Vec::new(), show);
+        }
+    }
+}
+
+/// A window narrower than the reflow width measured before any scrollbar
+/// scrolls sideways, and its page reaches the right edge.
+#[test]
+fn a_narrow_window_scrolls_sideways_to_the_right_edge() {
+    let size = egui::vec2(340.0, 560.0);
+    let mut h = Harness::new(size);
+    let mut picker = ColorPicker::new(SLATE);
+    let mut show = |ui: &mut Ui| {
+        picker.show(ui);
+    };
+    h.frame(Vec::new(), &mut show);
+    let before = frame_outline(&h.frame(Vec::new(), &mut show));
+    assert!(before.right() > size.x, "the page should start cut off: {before:?}");
+    wheel(&mut h, &mut show, egui::vec2(-1.0, 0.0));
+    let after = frame_outline(&h.frame(Vec::new(), &mut show));
+    assert!(
+        after.right() <= size.x + 0.5 && after.left() < before.left(),
+        "sideways scroll did not reach the right edge: {before:?} to {after:?}"
+    );
+}
+
+/// The full minimum at 125% fits its width without a scrollbar, so a
+/// sideways wheel movement moves nothing.
+#[test]
+fn the_full_minimum_at_125_percent_has_no_horizontal_bar() {
+    let mut h = Harness::new(full_min_window_size());
+    let mut picker = ColorPicker::new(SLATE);
+    picker.set_zoom(1.25);
+    let recent = [AZURE; 9];
+    let saved = [SavedColor { color: SLATE, pinned: false }; 20];
+    let options = PickerOptions::default()
+        .status("Linked -- ACI 5")
+        .linked(true)
+        .recent(&recent)
+        .saved(&saved);
+    let mut show = |ui: &mut Ui| {
+        picker.show_with(ui, &options);
+    };
+    h.frame(Vec::new(), &mut show);
+    let page = |output: &FullOutput| {
+        shapes(output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(r) if r.rect.width() > 400.0 && r.stroke.width > 0.0 => Some(r.rect),
+                _ => None,
+            })
+            .expect("picker page outline")
+    };
+    let before = page(&h.frame(Vec::new(), &mut show));
+    wheel(&mut h, &mut show, egui::vec2(-1.0, 0.0));
+    let after = page(&h.frame(Vec::new(), &mut show));
+    // Hovering shows the vertical bar, which narrows the page on the right, so
+    // only the left and top edges are compared: a sideways wheel must not move them.
+    assert!(
+        (before.left() - after.left()).abs() < 0.5 && (before.top() - after.top()).abs() < 0.5,
+        "a sideways wheel moved the page: {before:?} to {after:?}"
     );
 }
