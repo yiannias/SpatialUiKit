@@ -73,6 +73,11 @@ fn default_size() -> Vec2 {
     egui::vec2(width, height)
 }
 
+fn default_size_with_recent() -> Vec2 {
+    let [width, height] = DEFAULT_WINDOW_SIZE_WITH_RECENT;
+    egui::vec2(width, height)
+}
+
 fn shapes(output: &FullOutput) -> Vec<&Shape> {
     fn walk<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
         match shape {
@@ -161,6 +166,97 @@ fn apply_returns_the_edited_color() {
     h.frame(vec![Event::Text("#2F78D0".to_owned())], &mut show);
     click_text(&mut h, "Apply", &mut show);
     assert_eq!(results, [PickerResult::Picked(AZURE)]);
+}
+
+#[test]
+fn live_color_matches_apply_and_the_same_picker_can_apply_again() {
+    let mut h = Harness::new(default_size());
+    let start = Color32::from_rgba_unmultiplied(10, 20, 30, 128);
+    let mut picker = ColorPicker::new(start);
+    let hex = picker.id.with("Hex");
+    assert_eq!(picker.color(), start);
+
+    let mut results = Vec::new();
+    let mut show = |ui: &mut Ui| results.extend(picker.show(ui));
+    h.frame(Vec::new(), &mut show);
+    h.frame(Vec::new(), &mut show);
+    let field = h.ctx.read_response(hex).expect("Hex field").rect.center();
+    h.click(field, PointerButton::Primary, &mut show);
+    h.frame(vec![Event::Text("#2F78D0".to_owned())], &mut show);
+    click_text(&mut h, "HSV", &mut show);
+    let edited = Color32::from_rgba_unmultiplied(47, 120, 208, 128);
+    assert_eq!(picker.color(), edited);
+    assert!(results.is_empty());
+
+    let mut show = |ui: &mut Ui| results.extend(picker.show(ui));
+    click_text(&mut h, "Apply", &mut show);
+    let output = h.frame(Vec::new(), &mut show);
+    let previous = filled_rect(&output, rgb_color(color_rgb(start)), 240.0);
+    h.click(previous.center(), PointerButton::Primary, &mut show);
+    click_text(&mut h, "Apply", &mut show);
+
+    assert_eq!(
+        results,
+        [PickerResult::Picked(edited), PickerResult::Picked(start)]
+    );
+}
+
+#[test]
+fn set_start_replaces_both_colors_and_discards_unfinished_values() {
+    for (label, typed) in [("RGB", "47, 120, 208"), ("Hex", "#2F78D0"), ("ACI", "1")] {
+        let mut h = Harness::new(egui::vec2(620.0, 640.0));
+        let mut picker = ColorPicker::new(SLATE);
+        picker.page = Page::Hsv;
+        picker.zoom = 1.25;
+        picker.edit_aci(5);
+        let field = picker.id.with(label);
+        let mut show = |ui: &mut Ui| {
+            picker.show(ui);
+        };
+        h.frame(Vec::new(), &mut show);
+        h.frame(Vec::new(), &mut show);
+        let at = h.ctx.read_response(field).expect("value field").rect.center();
+        h.click(at, PointerButton::Primary, &mut show);
+        h.frame(vec![Event::Text(typed.to_owned())], &mut show);
+        assert!(h.ctx.memory(|memory| memory.has_focus(field)));
+        assert_eq!(picker.color(), Color32::BLUE);
+
+        let start = Color32::from_rgba_unmultiplied(72, 48, 24, 128);
+        picker.set_start(start);
+        assert_eq!(picker.start, start);
+        assert_eq!(picker.color(), start);
+        assert!(picker.page == Page::Hsv);
+        assert_eq!(picker.zoom, 1.25);
+        assert_eq!(picker.aci, None);
+
+        let mut results = Vec::new();
+        let mut show = |ui: &mut Ui| results.extend(picker.show(ui));
+        let output = h.frame(Vec::new(), &mut show);
+        assert!(!h.ctx.memory(|memory| memory.has_focus(field)));
+        text_rect(&output, &fields::hex_text(color_rgb(start)));
+        let swatch_fill = rgb_color(color_rgb(start));
+        assert_eq!(
+            shapes(&output)
+                .into_iter()
+                .filter(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == swatch_fill))
+                .count(),
+            2
+        );
+        click_text(&mut h, "Apply", &mut show);
+        assert_eq!(results, [PickerResult::Picked(start)]);
+    }
+}
+
+#[test]
+fn set_start_uses_the_same_zero_alpha_rule_as_new() {
+    let mut picker = ColorPicker::new(SLATE);
+    let transparent = Color32::TRANSPARENT;
+    picker.set_start(transparent);
+    assert_eq!(picker.start, Color32::BLACK);
+    assert_eq!(picker.color(), ColorPicker::new(transparent).color());
+    assert_eq!(picker.color().a(), 255);
+    picker.edit_rgb(color_rgb(AZURE));
+    assert_eq!(picker.color(), AZURE);
 }
 
 #[test]
@@ -501,6 +597,155 @@ fn the_crayon_pick_is_named_and_applies() {
         &output,
         crayon_box::name_of(*color).expect("the picked crayon has a name"),
     );
+}
+
+#[test]
+fn recent_row_keeps_nine_centered_slots_below_the_values() {
+    let mut h = Harness::new(default_size_with_recent());
+    let mut picker = ColorPicker::new(SLATE);
+    let colors: [Color32; 10] = std::array::from_fn(|index| Color32::from_rgb(20, index as u8, 42));
+    for recent in [&colors[..], &colors[..2], &colors[..0]] {
+        let mut show = |ui: &mut Ui| {
+            picker.show_with_recent(ui, recent);
+        };
+        h.frame(Vec::new(), &mut show);
+        let output = h.frame(Vec::new(), &mut show);
+        let heading = text_rect(&output, "Recent Colors");
+        assert!(text_rect(&output, "Hex").bottom() < heading.top());
+        assert!(texts(&output)
+            .iter()
+            .all(|(text, _)| *text != "Saved Colors"));
+        let slots: Vec<_> = shapes(&output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect)
+                    if rect.stroke.width > 0.0
+                        && rect.rect.size() == crate::swatch::SWATCH_SIZE
+                        && rect.rect.top() >= heading.bottom() =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slots.len(), 9);
+        assert_eq!((slots[0].left() + slots[8].right()) / 2.0, h.size.x / 2.0);
+        assert!(slots[8].bottom() < h.size.y - manager_window::FOOTER_HEIGHT);
+        for (i, rect) in slots.iter().enumerate() {
+            assert_eq!(rect.left() - slots[0].left(), i as f32 * 42.0);
+            assert_eq!(rect.top(), slots[0].top());
+            let fill = recent.get(i).copied().unwrap_or(Color32::TRANSPARENT);
+            assert!(shapes(&output).into_iter().any(|shape| {
+                matches!(shape, Shape::Rect(r) if r.rect == *rect && r.fill == fill)
+            }));
+        }
+    }
+}
+
+#[test]
+fn recent_and_plain_sizes_leave_the_same_pick_area() {
+    let frame = |size, recent| {
+        let mut h = Harness::new(size);
+        let mut picker = ColorPicker::new(SLATE);
+        let mut show = |ui: &mut Ui| {
+            if recent {
+                picker.show_with_recent(ui, &[AZURE]);
+            } else {
+                picker.show(ui);
+            }
+        };
+        h.frame(Vec::new(), &mut show);
+        let output = h.frame(Vec::new(), &mut show);
+        assert_eq!(
+            texts(&output)
+                .iter()
+                .any(|(text, _)| *text == "Recent Colors"),
+            recent
+        );
+        if !recent {
+            assert!(!shapes(&output).into_iter().any(|shape| {
+                matches!(shape, Shape::Rect(rect) if rect.rect.size() == crate::swatch::SWATCH_SIZE)
+            }));
+        }
+        shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(rect)
+                    if rect.rect.width() > 400.0
+                        && rect.corner_radius.nw == manager_window::FRAME_RADIUS as u8
+                        && rect.stroke.width > 0.0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("picker page outline")
+    };
+    assert_eq!(
+        frame(default_size(), false),
+        frame(default_size_with_recent(), true),
+    );
+    assert_eq!(
+        frame(min_window_size(), false),
+        frame(min_window_size_with_recent(), true),
+    );
+}
+
+#[test]
+fn a_recent_click_updates_the_draft_and_only_switches_away_from_aci() {
+    for (page, next) in [(Page::Aci, Page::Rgb), (Page::Hsv, Page::Hsv)] {
+        let mut h = Harness::new(default_size_with_recent());
+        let start = Color32::from_rgba_unmultiplied(10, 20, 30, 128);
+        let mut picker = ColorPicker::new(start);
+        picker.page = page;
+        let recent = [SLATE, AZURE];
+        let mut results = Vec::new();
+        let mut show = |ui: &mut Ui| results.extend(picker.show_with_recent(ui, &recent));
+        h.frame(Vec::new(), &mut show);
+        let output = h.frame(Vec::new(), &mut show);
+        let swatch = filled_rect(&output, AZURE, 34.0);
+        h.click(swatch.center(), PointerButton::Primary, &mut show);
+        let expected = Color32::from_rgba_unmultiplied(47, 120, 208, 128);
+        assert_eq!(picker.color(), expected);
+        assert!(picker.page == next);
+        assert_eq!(picker.start, start);
+        assert!(results.is_empty());
+        assert_eq!(recent, [SLATE, AZURE]);
+
+        let mut show = |ui: &mut Ui| results.extend(picker.show_with_recent(ui, &recent));
+        click_text(&mut h, "Apply", &mut show);
+        assert_eq!(results, [PickerResult::Picked(expected)]);
+    }
+}
+
+#[test]
+fn recent_swatch_has_an_rgb_hint_and_a_copy_only_menu() {
+    let mut h = Harness::new(default_size_with_recent());
+    let mut picker = ColorPicker::new(SLATE);
+    let mut show = |ui: &mut Ui| {
+        picker.show_with_recent(ui, &[AZURE]);
+    };
+    h.frame(Vec::new(), &mut show);
+    let output = h.frame(Vec::new(), &mut show);
+    let swatch = filled_rect(&output, AZURE, 34.0).center();
+    h.frame(vec![Event::PointerMoved(swatch)], &mut show);
+    h.time += f64::from(h.ctx.global_style().interaction.tooltip_delay) + 0.2;
+    h.frame(Vec::new(), &mut show);
+    let hint = h.frame(Vec::new(), &mut show);
+    text_rect(&hint, "47, 120, 208\nRight-click to copy");
+
+    crate::tooltips::set_enabled(&h.ctx, false);
+    h.click(swatch, PointerButton::Secondary, &mut show);
+    let menu = h.frame(Vec::new(), &mut show);
+    text_rect(&menu, "Copy RGB Values");
+    assert!(texts(&menu).iter().all(|(text, _)| {
+        !matches!(*text, "Paste RGB Values" | "Pin Color" | "Unpin Color")
+    }));
+    let copied = click_text(&mut h, "Copy RGB Values", &mut show);
+    assert!(copied.platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text) if text == "47, 120, 208")
+    }));
+    assert_eq!(picker.color(), SLATE);
 }
 
 #[test]

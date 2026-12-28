@@ -1,6 +1,6 @@
 //! Color previews, clipboard menus, and the shared value row.
 
-use egui::{Color32, Id, Rect, Response, RichText, Ui, UiBuilder};
+use egui::{Color32, Id, Rect, Response, RichText, Ui, UiBuilder, Vec2};
 
 use crate::tooltips::ResponseTooltipExt;
 use crate::{menu_rows, swatch, value_field};
@@ -10,12 +10,27 @@ use super::{
 };
 
 const NEW_LABEL: &str = "New";
+const RECENT_SLOTS: usize = 9;
+const RECENT_GAP: f32 = 8.0;
+pub(super) const RECENT_SWATCH_TOP: f32 = 17.0 + 2.0;
 
-pub(super) fn takes_apply_shortcut(picker: Id, focused: Id) -> bool {
-    focused == picker.with(NEW_LABEL)
-        || LABELS
-            .into_iter()
-            .any(|label| focused == picker.with(label))
+pub(super) fn takes_apply_shortcut(picker: Id, values: Id, focused: Id) -> bool {
+    focused == picker.with(NEW_LABEL) || is_value_field(values, focused)
+}
+
+fn is_value_field(values: Id, focused: Id) -> bool {
+    LABELS.into_iter().any(|label| focused == values.with(label))
+}
+
+pub(super) fn restart_values(ui: &Ui, old: Id, fresh: Id) {
+    ui.memory_mut(|memory| {
+        if let Some(id) = memory.focused().filter(|id| is_value_field(old, *id)) {
+            memory.surrender_focus(id);
+        }
+    });
+    for label in LABELS {
+        egui::text_edit::TextEditState::default().store(ui.ctx(), fresh.with(label));
+    }
 }
 
 pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
@@ -113,6 +128,49 @@ fn copy_row(ui: &mut Ui, label: &str, text: &str) {
         ui.ctx().copy_text(text.to_owned());
         ui.close();
     }
+}
+
+fn recent_row_width(swatch_width: f32, gap: f32) -> f32 {
+    RECENT_SLOTS as f32 * swatch_width + (RECENT_SLOTS - 1) as f32 * gap
+}
+
+pub(super) fn recent_strip_size(ui: &Ui, scale: f32) -> Vec2 {
+    let size = swatch::swatch_size(ui);
+    egui::vec2(
+        recent_row_width(size.x, RECENT_GAP * scale),
+        RECENT_SWATCH_TOP * scale + size.y,
+    )
+}
+
+pub(super) fn recent_colors_strip(ui: &mut Ui, recent: &[Color32], scale: f32) -> Option<[u8; 3]> {
+    let area = ui.max_rect();
+    // Match the heading and nine centered slots in ref/color_picker.rs.
+    ui.label(RichText::new("Recent Colors").size(13.7 * scale).weak());
+    let size = swatch::swatch_size(ui);
+    let gap = RECENT_GAP * scale;
+    let left = area.left() + ((area.width() - recent_row_width(size.x, gap)) / 2.0).max(0.0);
+    let top = area.top() + RECENT_SWATCH_TOP * scale;
+    let mut picked = None;
+    for slot in 0..RECENT_SLOTS {
+        let position = egui::pos2(left + slot as f32 * (size.x + gap), top);
+        let rect = Rect::from_min_size(position, size);
+        let Some(&color) = recent.get(slot) else {
+            let radius = f32::from(swatch::SWATCH_RADIUS) * size.y / swatch::SWATCH_SIZE.y;
+            swatch::paint_swatch(ui, rect, Color32::TRANSPARENT, radius);
+            continue;
+        };
+        let rgb = color_rgb(color);
+        let color = rgb_color(rgb);
+        let mut cell = ui.new_child(UiBuilder::new().id_salt((slot, color)).max_rect(rect));
+        let response = swatch::color_swatch(&mut cell, color);
+        let text = swatch::rgb_text(color);
+        let response = response.hover_hint(format!("{text}\nRight-click to copy"));
+        menu(&response, |ui| copy_row(ui, "Copy RGB Values", &text));
+        if response.clicked() {
+            picked = Some(rgb);
+        }
+    }
+    picked
 }
 
 /// Exactly three byte values, such as "47, 120, 208" or "rgb(47,120,208)".

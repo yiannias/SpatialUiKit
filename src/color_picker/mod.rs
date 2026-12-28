@@ -21,6 +21,12 @@ use controls::Hsv;
 
 /// Suggested content size at 100% text scale, in points.
 pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [480.0, 489.0];
+/// Suggested size with Recent Colors at 100% text scale, in points.
+/// The extra height leaves the pick area the same size.
+pub const DEFAULT_WINDOW_SIZE_WITH_RECENT: [f32; 2] = [
+    DEFAULT_WINDOW_SIZE[0],
+    DEFAULT_WINDOW_SIZE[1] + RECENT_EXTRA_HEIGHT,
+];
 const TAB_STRIP_H: f32 = 32.0;
 const FRAME_MARGIN: f32 = 14.0;
 const PREV_NEW_H: f32 = 44.0;
@@ -30,6 +36,7 @@ const PAGE_GAP: f32 = 8.0;
 const NAME_ROW_H: f32 = 20.0;
 const MIN_PICK_AREA_H: f32 = 150.0;
 const ROW_GAP: f32 = 6.0;
+const RECENT_EXTRA_HEIGHT: f32 = ROW_GAP + fields::RECENT_SWATCH_TOP + crate::swatch::SWATCH_SIZE.y;
 // At this width the ACI value can wrap to its own line, and the tabs, page
 // controls, and footer buttons still fit.
 const MIN_REFLOW_WIDTH: f32 = 384.0;
@@ -48,6 +55,12 @@ pub fn min_window_size() -> Vec2 {
         + fields::VALUE_ROW_H
         + manager_window::FOOTER_HEIGHT;
     egui::vec2(DEFAULT_WINDOW_SIZE[0], height)
+}
+
+/// Minimum content size with Recent Colors at 100% text scale, in points.
+/// The host multiplies this size by its text scale when sizing the window.
+pub fn min_window_size_with_recent() -> Vec2 {
+    min_window_size() + egui::vec2(0.0, RECENT_EXTRA_HEIGHT)
 }
 
 /// The result the host receives when the user finishes editing.
@@ -72,6 +85,8 @@ enum Page {
 /// The starting color, draft, and view state for one color editor.
 pub struct ColorPicker {
     id: Id,
+    value_id: Id,
+    reset_values: bool,
     start: Color32,
     page: Page,
     hsv: Hsv,
@@ -84,16 +99,15 @@ impl ColorPicker {
     /// as opaque.
     pub fn new(start: Color32) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-        let start = if start.a() == 0 {
-            rgb_color([start.r(), start.g(), start.b()])
-        } else {
-            start
-        };
+        let id = Id::unique((
+            "spatial_ui_kit_color_picker",
+            NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        ));
+        let start = starting_color(start);
         Self {
-            id: Id::unique((
-                "spatial_ui_kit_color_picker",
-                NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            )),
+            id,
+            value_id: id,
+            reset_values: false,
             start,
             page: Page::Rgb,
             hsv: Hsv::from_rgb(rgb_as_f32(color_rgb(start))),
@@ -102,15 +116,40 @@ impl ColorPicker {
         }
     }
 
+    /// Starts a new edit in this picker, keeping the selected tab and zoom.
+    /// Previous and New both become `start`, with zero alpha treated as opaque.
+    /// Any unfinished value entry is discarded.
+    pub fn set_start(&mut self, start: Color32) {
+        self.start = starting_color(start);
+        self.hsv = Hsv::from_rgb(rgb_as_f32(color_rgb(self.start)));
+        self.aci = None;
+        self.reset_values = true;
+    }
+
     /// Fills the host's available window or panel content area.
     ///
     /// Enter applies with no focused control, or with New, a valid value
     /// field, or Apply focused. An open menu or dropdown gets Escape first.
-    /// Keep this picker between frames and create a new one to start another
-    /// edit.
+    /// The picker stays usable after Apply. Call [`Self::set_start`] to begin
+    /// another edit in the same picker.
     pub fn show(&mut self, ui: &mut Ui) -> Option<PickerResult> {
+        self.show_picker(ui, None)
+    }
+
+    /// Shows Recent Colors below the value fields. Supply the host's colors
+    /// newest first. A swatch sets the draft RGB and keeps the starting alpha.
+    /// A pick on the ACI tab switches to RGB. The host keeps its recent list.
+    pub fn show_with_recent(&mut self, ui: &mut Ui, recent: &[Color32]) -> Option<PickerResult> {
+        self.show_picker(ui, Some(recent))
+    }
+
+    fn show_picker(&mut self, ui: &mut Ui, recent: Option<&[Color32]>) -> Option<PickerResult> {
         let available = ui.available_rect_before_wrap();
-        let [width, height] = DEFAULT_WINDOW_SIZE;
+        let [width, height] = if recent.is_some() {
+            DEFAULT_WINDOW_SIZE_WITH_RECENT
+        } else {
+            DEFAULT_WINDOW_SIZE
+        };
         let finite_or = |value: f32, fallback: f32| {
             if value.is_finite() {
                 value.max(0.0)
@@ -134,9 +173,21 @@ impl ColorPicker {
             .layout(egui::Layout::top_down(egui::Align::Min));
         ui.scope_builder(builder, |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(window));
+            if self.reset_values {
+                // A field skipped for a pass drops its held draft on reuse.
+                // Alternate IDs so repeated starts reuse the same UI storage.
+                let fresh = if self.value_id == self.id {
+                    self.id.with("restart")
+                } else {
+                    self.id
+                };
+                fields::restart_values(ui, self.value_id, fresh);
+                self.value_id = fresh;
+                self.reset_values = false;
+            }
             // Check focus before a value field handles Enter and loses focus.
             let (enter, escape) = self.shortcuts(ui, window);
-            let (output, rejected) = self.show_layout(ui, window);
+            let (output, rejected) = self.show_layout(ui, window, recent);
             if let Some(zoom) = output.zoom {
                 self.zoom = zoom;
                 // The scroll limits depend on the manager's live zoom.
@@ -149,8 +200,7 @@ impl ColorPicker {
             if escape || output.close {
                 Some(PickerResult::Cancelled)
             } else {
-                (output.primary || (enter && !rejected))
-                    .then(|| PickerResult::Picked(self.picked_color()))
+                (output.primary || (enter && !rejected)).then(|| PickerResult::Picked(self.color()))
             }
         })
         .inner
@@ -165,7 +215,7 @@ impl ColorPicker {
         let frame = ctx.cumulative_frame_nr();
         let owner = ui.data(|data| data.get_temp::<(Id, u64)>(key));
         let focused = ui.memory(|memory| memory.focused());
-        let apply_target = |id| fields::takes_apply_shortcut(self.id, id);
+        let apply_target = |id| fields::takes_apply_shortcut(self.id, self.value_id, id);
         let focus_here = focused.is_some_and(|id| {
             apply_target(id)
                 || ctx.read_response(id).is_some_and(|response| {
@@ -213,13 +263,27 @@ impl ColorPicker {
         })
     }
 
-    fn show_layout(&mut self, ui: &mut Ui, window: Rect) -> (ManagerOutput, bool) {
+    fn show_layout(
+        &mut self,
+        ui: &mut Ui,
+        window: Rect,
+        recent: Option<&[Color32]>,
+    ) -> (ManagerOutput, bool) {
         let scale = current_text_scale(ui) * self.zoom;
-        let minimum = min_window_size() * scale;
+        let mut minimum = min_window_size() * scale;
         let size = window.size();
         // At narrower widths the value row can use two lines.
         let wrap_height = fields::VALUE_ROW_H * scale + ui.spacing().item_spacing.y * self.zoom;
-        let min_width = MIN_REFLOW_WIDTH * scale;
+        let mut min_width = MIN_REFLOW_WIDTH * scale;
+        if recent.is_some() {
+            // Measure with the zoom the manager will use for the swatches.
+            let style = ui.style().clone();
+            crate::window_zoom::apply(ui, self.zoom);
+            let strip = fields::recent_strip_size(ui, scale);
+            ui.set_style(style);
+            minimum.y += strip.y + ROW_GAP * scale;
+            min_width = min_width.max(strip.x + 2.0 * manager_window::MARGIN * scale);
+        }
         let min_height = |width| {
             if width < minimum.x {
                 minimum.y + wrap_height
@@ -228,7 +292,7 @@ impl ColorPicker {
             }
         };
         if size.x >= min_width && size.y >= min_height(size.x) {
-            return self.show_contents(ui, window);
+            return self.show_contents(ui, window, recent);
         }
 
         let plain = ui.style().clone();
@@ -246,12 +310,17 @@ impl ColorPicker {
                 let width = viewport.x.max(min_width);
                 let size = egui::vec2(width, viewport.y.max(min_height(width)));
                 let canvas = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
-                self.show_contents(ui, canvas)
+                self.show_contents(ui, canvas, recent)
             })
             .inner
     }
 
-    fn show_contents(&mut self, ui: &mut Ui, canvas: Rect) -> (ManagerOutput, bool) {
+    fn show_contents(
+        &mut self,
+        ui: &mut Ui,
+        canvas: Rect,
+        recent: Option<&[Color32]>,
+    ) -> (ManagerOutput, bool) {
         let mut rejected = false;
         let output = ui
             .scope_builder(UiBuilder::new().max_rect(canvas), |ui| {
@@ -265,7 +334,7 @@ impl ColorPicker {
                     .show(ui, |ui, body| {
                         let content =
                             Rect::from_min_max(canvas.min, body.parts().footer.right_top());
-                        rejected = self.show_body(ui, content);
+                        rejected = self.show_body(ui, content, recent);
                         BodyState {
                             ready: true,
                             ..BodyState::default()
@@ -277,7 +346,7 @@ impl ColorPicker {
     }
 
     // Returns whether a completed value edit was rejected.
-    fn show_body(&mut self, ui: &mut Ui, content: Rect) -> bool {
+    fn show_body(&mut self, ui: &mut Ui, content: Rect, recent: Option<&[Color32]>) -> bool {
         let scale = current_text_scale(ui);
         let margin = manager_window::MARGIN * scale;
         let left = content.left() + margin;
@@ -302,7 +371,13 @@ impl ColorPicker {
         };
         let width = right - left;
         let values = fields::ValueRow::new(&body, width, scale);
-        let value_top = bottom - values.height;
+        let recent_area = recent.map(|colors| {
+            let top = bottom - fields::recent_strip_size(&body, scale).y;
+            let area = Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom));
+            (colors, area)
+        });
+        let value_bottom = recent_area.map_or(bottom, |(_, rect)| rect.top() - ROW_GAP * scale);
+        let value_top = value_bottom - values.height;
         let frame = Rect::from_min_max(
             Pos2::new(left, top + TAB_STRIP_H * scale),
             Pos2::new(right, value_top - name_height - ROW_GAP * scale),
@@ -335,15 +410,21 @@ impl ColorPicker {
         }
         let mut row = body.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
             Pos2::new(left, value_top),
-            Pos2::new(right, bottom),
+            Pos2::new(right, value_bottom),
         )));
-        let edit = values.show(&mut row, self.id, rgb, self.aci_index(rgb));
+        let edit = values.show(&mut row, self.value_id, rgb, self.aci_index(rgb));
         let rejected = matches!(edit, Some(fields::ValueEdit::Rejected));
         if let Some(edit) = edit {
             match edit {
                 fields::ValueEdit::Rgb(rgb) => self.edit_rgb(rgb),
                 fields::ValueEdit::Aci(index) => self.edit_aci(index),
                 fields::ValueEdit::Rejected => {}
+            }
+        }
+        if let Some((colors, area)) = recent_area {
+            let mut strip = body.new_child(UiBuilder::new().max_rect(area));
+            if let Some(rgb) = fields::recent_colors_strip(&mut strip, colors, scale) {
+                self.edit_rgb(rgb);
             }
         }
         if previous != (self.page, self.hsv, self.aci) {
@@ -412,12 +493,22 @@ impl ColorPicker {
             })
     }
 
-    fn picked_color(&self) -> Color32 {
+    /// Returns the current draft for a live preview, with the same alpha and
+    /// rounding as [`PickerResult::Picked`].
+    pub fn color(&self) -> Color32 {
         let rgb = self.rgb();
         if rgb == color_rgb(self.start) {
             return self.start;
         }
         Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], self.start.a())
+    }
+}
+
+fn starting_color(start: Color32) -> Color32 {
+    if start.a() == 0 {
+        rgb_color([start.r(), start.g(), start.b()])
+    } else {
+        start
     }
 }
 
