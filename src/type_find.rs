@@ -62,11 +62,11 @@ impl TypeFind {
         // One repeated letter moves on from the current row; a longer prefix
         // may stay on it.
         let start = match from {
-            Some(f) if cycling => f + 1,
+            Some(f) if cycling => f.wrapping_add(1),
             Some(f) => f,
             None => 0,
         };
-        (0..n).map(|k| (start + k) % n).find(|&i| {
+        (0..n).map(|k| ((start % n) + k) % n).find(|&i| {
             let text: Vec<char> = texts[i].chars().flat_map(|c| c.to_lowercase()).collect();
             !text.is_empty() && text.starts_with(&needle)
         })
@@ -230,7 +230,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "real bug: cycling with from=usize::MAX overflows (f + 1) in debug"]
     fn find_from_usize_max_cycling_overflows() {
         let mut t = TypeFind::default();
         t.feed("b", 1.0); // single char => cycling mode
@@ -239,7 +238,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "real bug: from=usize::MAX overflows (start + k) in debug for non-empty lists"]
     fn find_from_usize_max_non_cycling_overflows() {
         let mut t = TypeFind::default();
         t.feed("b", 1.0);
