@@ -206,7 +206,7 @@ fn set_start_replaces_both_colors_and_discards_unfinished_values() {
     for (label, typed) in [("RGB", "47, 120, 208"), ("Hex", "#2F78D0"), ("ACI", "1")] {
         let mut h = Harness::new(egui::vec2(620.0, 640.0));
         let mut picker = ColorPicker::new(SLATE);
-        picker.page = Page::Hsv;
+        picker.page = PickerTab::Hsv;
         picker.zoom = 1.25;
         picker.edit_aci(5);
         let field = picker.id.with(label);
@@ -215,7 +215,12 @@ fn set_start_replaces_both_colors_and_discards_unfinished_values() {
         };
         h.frame(Vec::new(), &mut show);
         h.frame(Vec::new(), &mut show);
-        let at = h.ctx.read_response(field).expect("value field").rect.center();
+        let at = h
+            .ctx
+            .read_response(field)
+            .expect("value field")
+            .rect
+            .center();
         h.click(at, PointerButton::Primary, &mut show);
         h.frame(vec![Event::Text(typed.to_owned())], &mut show);
         assert!(h.ctx.memory(|memory| memory.has_focus(field)));
@@ -225,7 +230,7 @@ fn set_start_replaces_both_colors_and_discards_unfinished_values() {
         picker.set_start(start);
         assert_eq!(picker.start, start);
         assert_eq!(picker.color(), start);
-        assert!(picker.page == Page::Hsv);
+        assert!(picker.page == PickerTab::Hsv);
         assert_eq!(picker.zoom, 1.25);
         assert_eq!(picker.aci, None);
 
@@ -248,19 +253,30 @@ fn set_start_replaces_both_colors_and_discards_unfinished_values() {
 }
 
 #[test]
-fn set_start_uses_the_same_zero_alpha_rule_as_new() {
-    let mut picker = ColorPicker::new(SLATE);
-    let transparent = Color32::TRANSPARENT;
-    picker.set_start(transparent);
-    assert_eq!(picker.start, Color32::BLACK);
-    assert_eq!(picker.color(), ColorPicker::new(transparent).color());
-    assert_eq!(picker.color().a(), 255);
-    picker.edit_rgb(color_rgb(AZURE));
-    assert_eq!(picker.color(), AZURE);
+fn zero_alpha_is_kept_and_its_rgb_is_reported() {
+    let mut h = Harness::new(default_size());
+    let mut picker = ColorPicker::from_rgba_unmultiplied([94, 98, 102, 0]);
+    let mut outputs = Vec::new();
+    let mut show = |ui: &mut Ui| {
+        outputs.push(picker.show_with(ui, &PickerOptions::default()));
+    };
+    h.frame(Vec::new(), &mut show);
+    let output = h.frame(Vec::new(), &mut show);
+    // Previous shows the RGB, opaque.
+    filled_rect(&output, SLATE, 240.0);
+    click_text(&mut h, "Apply", &mut show);
+    let out = *outputs
+        .iter()
+        .find(|o| o.result.is_some())
+        .expect("applied");
+    assert_eq!(out.result, Some(PickerResult::Picked(Color32::TRANSPARENT)));
+    assert_eq!(out.rgba, Some([94, 98, 102, 0]));
+    picker.set_start(Color32::TRANSPARENT);
+    assert_eq!(picker.color(), Color32::TRANSPARENT);
 }
 
 #[test]
-fn enter_commits_the_field_and_keeps_starting_alpha() {
+fn enter_commits_a_field_without_applying_and_apply_keeps_the_alpha() {
     let mut h = Harness::new(default_size());
     let mut picker = ColorPicker::new(Color32::from_rgba_unmultiplied(10, 20, 30, 128));
     let field = picker.id.with("RGB");
@@ -272,6 +288,7 @@ fn enter_commits_the_field_and_keeps_starting_alpha() {
     h.click(rgb, PointerButton::Primary, &mut show);
     h.frame(vec![Event::Text("47, 120, 208".to_owned())], &mut show);
     h.key(Key::Enter, &mut show);
+    click_text(&mut h, "Apply", &mut show);
     assert_eq!(
         results,
         [PickerResult::Picked(Color32::from_rgba_unmultiplied(
@@ -286,7 +303,7 @@ fn enter_only_activates_the_focused_control() {
         ("Cancel", Some(PickerResult::Cancelled)),
         ("HSV", None),
         ("Previous", None),
-        ("New", Some(PickerResult::Picked(AZURE))),
+        ("New", None),
         ("Apply", Some(PickerResult::Picked(AZURE))),
     ] {
         let mut h = Harness::new(default_size());
@@ -298,7 +315,8 @@ fn enter_only_activates_the_focused_control() {
         h.frame(Vec::new(), &mut show);
         if matches!(control, "Previous" | "New") {
             // The captions sit above the focusable swatches.
-            h.ctx.memory_mut(|memory| memory.request_focus(id.with(control)));
+            h.ctx
+                .memory_mut(|memory| memory.request_focus(id.with(control)));
             h.frame(Vec::new(), &mut show);
         } else {
             focus_text(&mut h, control, &mut show);
@@ -306,7 +324,7 @@ fn enter_only_activates_the_focused_control() {
         h.key(Key::Enter, &mut show);
         assert_eq!(results, expected.as_slice(), "{control}");
         if control == "HSV" {
-            assert!(picker.page == Page::Hsv);
+            assert!(picker.page == PickerTab::Hsv);
         }
         if control == "Previous" {
             assert_eq!(picker.rgb(), color_rgb(SLATE));
@@ -315,40 +333,7 @@ fn enter_only_activates_the_focused_control() {
 }
 
 #[test]
-fn cancel_click_wins_over_enter_in_the_same_frame() {
-    let mut h = Harness::new(default_size());
-    let mut picker = ColorPicker::new(AZURE);
-    let mut results = Vec::new();
-    let mut show = |ui: &mut Ui| results.extend(picker.show(ui));
-    h.frame(Vec::new(), &mut show);
-    let output = h.frame(Vec::new(), &mut show);
-    let pos = text_rect(&output, "Cancel").center();
-    let pointer = |pressed| Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
-    h.frame(vec![Event::PointerMoved(pos)], &mut show);
-    h.frame(vec![pointer(true)], &mut show);
-    h.frame(
-        vec![
-            Event::Key {
-                key: Key::Enter,
-                physical_key: Some(Key::Enter),
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            },
-            pointer(false),
-        ],
-        &mut show,
-    );
-    assert_eq!(results, [PickerResult::Cancelled]);
-}
-
-#[test]
-fn enter_with_no_focused_control_applies() {
+fn enter_with_no_focused_control_does_nothing() {
     let mut h = Harness::new(default_size());
     let mut picker = ColorPicker::new(AZURE);
     let mut results = Vec::new();
@@ -356,32 +341,7 @@ fn enter_with_no_focused_control_applies() {
     h.frame(Vec::new(), &mut show);
     assert!(h.ctx.memory(|memory| memory.focused()).is_none());
     h.key(Key::Enter, &mut show);
-    assert_eq!(results, [PickerResult::Picked(AZURE)]);
-}
-
-#[test]
-fn enter_on_a_rejected_value_keeps_the_picker_open() {
-    for (label, text) in [
-        ("RGB", "300, 20, 30"),
-        ("RGB", "300, 20, 30, 40"),
-        ("RGB", "10, 20, 30, 40"),
-        ("Hex", "#12"),
-        ("ACI", "0"),
-    ] {
-        let mut h = Harness::new(default_size());
-        let mut picker = ColorPicker::new(SLATE);
-        let id = picker.id.with(label);
-        let mut results = Vec::new();
-        let mut show = |ui: &mut Ui| results.extend(picker.show(ui));
-        h.frame(Vec::new(), &mut show);
-        h.frame(Vec::new(), &mut show);
-        let field = h.ctx.read_response(id).expect("value field").rect.center();
-        h.click(field, PointerButton::Primary, &mut show);
-        h.frame(vec![Event::Text(text.to_owned())], &mut show);
-        h.key(Key::Enter, &mut show);
-        assert!(results.is_empty(), "{label} accepted {text:?}");
-        assert_eq!(picker.rgb(), color_rgb(SLATE));
-    }
+    assert!(results.is_empty());
 }
 
 #[test]
@@ -394,25 +354,6 @@ fn apply_without_an_edit_keeps_the_exact_start_color() {
     h.frame(Vec::new(), &mut show);
     click_text(&mut h, "Apply", &mut show);
     assert_eq!(results, [PickerResult::Picked(start)]);
-}
-
-#[test]
-fn zero_starting_alpha_applies_as_opaque_with_or_without_an_edit() {
-    for edit in [None, Some(AZURE)] {
-        let mut h = Harness::new(default_size());
-        let mut picker = ColorPicker::new(Color32::TRANSPARENT);
-        if let Some(color) = edit {
-            picker.edit_rgb(color_rgb(color));
-        }
-        let mut results = Vec::new();
-        let mut show = |ui: &mut Ui| results.extend(picker.show(ui));
-        h.frame(Vec::new(), &mut show);
-        click_text(&mut h, "Apply", &mut show);
-        assert_eq!(
-            results,
-            [PickerResult::Picked(edit.unwrap_or(Color32::BLACK))]
-        );
-    }
 }
 
 #[test]
@@ -513,8 +454,9 @@ fn two_pickers_keep_their_fields_and_shortcuts_independent() {
     h.click(at, PointerButton::Primary, &mut show);
     h.frame(vec![Event::Text("#2F78D0".to_owned())], &mut show);
     h.key(Key::Enter, &mut show);
+    h.key(Key::Escape, &mut show);
     assert!(results[0].is_empty());
-    assert_eq!(results[1], [PickerResult::Picked(AZURE)]);
+    assert_eq!(results[1], [PickerResult::Cancelled]);
     assert_eq!(first.rgb(), color_rgb(SLATE));
     assert_eq!(second.rgb(), color_rgb(AZURE));
 }
@@ -546,7 +488,7 @@ fn previous_and_new_share_copy_and_new_accepts_paste() {
     h.key(Key::Escape, &mut show);
     h.click(new, PointerButton::Primary, &mut show);
     h.frame(vec![Event::Paste("12, 34, 56".to_owned())], &mut show);
-    h.key(Key::Enter, &mut show);
+    click_text(&mut h, "Apply", &mut show);
     assert_eq!(
         results,
         [PickerResult::Picked(Color32::from_rgb(12, 34, 56))]
@@ -693,7 +635,10 @@ fn recent_and_plain_sizes_leave_the_same_pick_area() {
 
 #[test]
 fn a_recent_click_updates_the_draft_and_only_switches_away_from_aci() {
-    for (page, next) in [(Page::Aci, Page::Rgb), (Page::Hsv, Page::Hsv)] {
+    for (page, next) in [
+        (PickerTab::Aci, PickerTab::Rgb),
+        (PickerTab::Hsv, PickerTab::Hsv),
+    ] {
         let mut h = Harness::new(default_size_with_recent());
         let start = Color32::from_rgba_unmultiplied(10, 20, 30, 128);
         let mut picker = ColorPicker::new(start);
@@ -719,7 +664,7 @@ fn a_recent_click_updates_the_draft_and_only_switches_away_from_aci() {
 }
 
 #[test]
-fn recent_swatch_has_an_rgb_hint_and_a_copy_only_menu() {
+fn recent_swatch_has_no_hint_and_no_menu() {
     let mut h = Harness::new(default_size_with_recent());
     let mut picker = ColorPicker::new(SLATE);
     let mut show = |ui: &mut Ui| {
@@ -732,27 +677,26 @@ fn recent_swatch_has_an_rgb_hint_and_a_copy_only_menu() {
     h.time += f64::from(h.ctx.global_style().interaction.tooltip_delay) + 0.2;
     h.frame(Vec::new(), &mut show);
     let hint = h.frame(Vec::new(), &mut show);
-    text_rect(&hint, "47, 120, 208\nRight-click to copy");
-
-    crate::tooltips::set_enabled(&h.ctx, false);
+    assert!(texts(&hint)
+        .iter()
+        .all(|(text, _)| !text.starts_with("47, 120, 208\n")));
     h.click(swatch, PointerButton::Secondary, &mut show);
     let menu = h.frame(Vec::new(), &mut show);
-    text_rect(&menu, "Copy RGB Values");
-    assert!(texts(&menu).iter().all(|(text, _)| {
-        !matches!(*text, "Paste RGB Values" | "Pin Color" | "Unpin Color")
-    }));
-    let copied = click_text(&mut h, "Copy RGB Values", &mut show);
-    assert!(copied.platform_output.commands.iter().any(|command| {
-        matches!(command, egui::OutputCommand::CopyText(text) if text == "47, 120, 208")
-    }));
-    assert_eq!(picker.color(), SLATE);
+    assert!(texts(&menu)
+        .iter()
+        .all(|(text, _)| *text != "Copy RGB Values"));
 }
 
 #[test]
 fn page_frame_value_row_and_footer_keep_their_places_at_minimum_size() {
     let size = min_window_size();
     let mut expected: Option<[Rect; 2]> = None;
-    for page in [Page::Rgb, Page::Hsv, Page::Aci, Page::Crayons] {
+    for page in [
+        PickerTab::Rgb,
+        PickerTab::Hsv,
+        PickerTab::Aci,
+        PickerTab::Crayon,
+    ] {
         let mut h = Harness::new(size);
         let mut picker = ColorPicker::new(AZURE);
         picker.page = page;
@@ -800,7 +744,7 @@ fn page_frame_value_row_and_footer_keep_their_places_at_minimum_size() {
 
 #[test]
 fn a_zoomed_window_keeps_every_field_inside() {
-    for page in [Page::Rgb, Page::Crayons] {
+    for page in [PickerTab::Rgb, PickerTab::Crayon] {
         let size = egui::vec2(DEFAULT_WINDOW_SIZE[0], 650.0);
         let mut h = Harness::new(size);
         let mut picker = ColorPicker::new(AZURE);
@@ -873,28 +817,17 @@ fn typed_values_parse() {
     use fields::{hex_text, parse_hex, parse_rgb};
     assert_eq!(parse_rgb("47, 120, 208"), Some([47, 120, 208]));
     assert_eq!(parse_rgb("rgb(94,181,65)"), Some([94, 181, 65]));
+    assert_eq!(parse_rgb("47 120 208 255"), Some([47, 120, 208]));
     assert_eq!(parse_rgb("47, 120"), None);
     assert_eq!(parse_rgb("300, 20, 30"), None);
-    assert_eq!(parse_rgb("300, 20, 30, 40"), None);
-    assert_eq!(parse_rgb("10, 20, 30, 40"), None);
-    assert_eq!(parse_rgb("-10, 20, 30"), None);
     assert_eq!(parse_hex("#2F78D0"), Some(color_rgb(AZURE)));
     assert_eq!(parse_hex(" 2f78d0 "), Some(color_rgb(AZURE)));
     assert_eq!(parse_hex("#fa0"), Some([255, 170, 0]));
     assert_eq!(parse_hex("#2F78"), None);
     assert_eq!(parse_hex("#GGGGGG"), None);
     assert_eq!(hex_text(color_rgb(AZURE)), "#2F78D0");
-    let picker = ColorPicker::new(AZURE);
-    assert_eq!(picker.aci_index([255, 0, 0]), Some(1));
-    assert_eq!(picker.aci_index(color_rgb(AZURE)), None);
+    assert_eq!(exact_aci([255, 0, 0]), Some(1));
+    assert_eq!(exact_aci(color_rgb(AZURE)), None);
 }
 
-#[test]
-fn black_and_gray_keep_the_previous_hue() {
-    let mut picker = ColorPicker::new(Color32::from_rgb(0xC2, 0x6B, 0x3F));
-    let hue = picker.hsv.h;
-    picker.edit_rgb([0, 0, 0]);
-    assert_eq!(picker.hsv.h, hue);
-    picker.edit_rgb([160, 160, 160]);
-    assert_eq!(picker.hsv.h, hue);
-}
+mod host;

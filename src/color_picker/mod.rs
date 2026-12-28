@@ -1,21 +1,30 @@
 //! A scratch color editor for an egui window or panel.
 //!
-//! The host owns the surface and decides what to do with the result. The
-//! layout and color controls come from the supplied SpatialDrawingBoard picker.
+//! The host owns the surface and its data: it passes plain values in and gets
+//! plain results back. A plain [`ColorPicker::show`] is only the editor. The
+//! parts a drawing app needs (a status line, the rounding question, a footer
+//! action, and the recent and saved color strips) come in through
+//! [`PickerOptions`] and [`ColorPicker::show_with`].
 
 pub mod aci;
 mod clipboard;
 mod controls;
 pub mod crayon_box;
 mod fields;
+mod inline;
+mod options;
+mod strips;
 #[cfg(test)]
 mod tests;
 
+pub use inline::inline_picker;
+pub use options::{Contextual, LinkAnswer, PickerOptions, PickerOutput, PickerTab, SavedColor};
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use egui::{Color32, Id, Key, Pos2, Rect, ScrollArea, Ui, UiBuilder, Vec2};
+use egui::{Color32, Id, Key, Pos2, Rect, RichText, ScrollArea, Ui, UiBuilder, Vec2};
 
-use crate::manager_window::{self, BodyState, Footer, ManagerOutput, ManagerWindow};
+use crate::manager_window::{self, BodyState, Footer, FooterHints, ManagerOutput, ManagerWindow};
 use crate::theme::current_text_scale;
 use controls::Hsv;
 
@@ -27,6 +36,13 @@ pub const DEFAULT_WINDOW_SIZE_WITH_RECENT: [f32; 2] = [
     DEFAULT_WINDOW_SIZE[0],
     DEFAULT_WINDOW_SIZE[1] + RECENT_EXTRA_HEIGHT,
 ];
+/// Suggested size with a status line, Recent Colors, and Saved Colors at 100%
+/// text scale, in points.
+pub const DEFAULT_FULL_WINDOW_SIZE: [f32; 2] = [
+    DEFAULT_WINDOW_SIZE[0],
+    DEFAULT_WINDOW_SIZE_WITH_RECENT[1] + STATUS_ROW_H + SAVED_EXTRA_HEIGHT,
+];
+const STATUS_ROW_H: f32 = 20.0;
 const TAB_STRIP_H: f32 = 32.0;
 const FRAME_MARGIN: f32 = 14.0;
 const PREV_NEW_H: f32 = 44.0;
@@ -36,10 +52,22 @@ const PAGE_GAP: f32 = 8.0;
 const NAME_ROW_H: f32 = 20.0;
 const MIN_PICK_AREA_H: f32 = 150.0;
 const ROW_GAP: f32 = 6.0;
-const RECENT_EXTRA_HEIGHT: f32 = ROW_GAP + fields::RECENT_SWATCH_TOP + crate::swatch::SWATCH_SIZE.y;
+const RECENT_EXTRA_HEIGHT: f32 = ROW_GAP + strips::HEADING_H + crate::swatch::SWATCH_SIZE.y;
+/// Between Recent Colors and Saved Colors.
+const STRIP_GAP: f32 = 10.0;
+const SAVED_EXTRA_HEIGHT: f32 =
+    STRIP_GAP + strips::HEADING_H + 2.0 * crate::swatch::SWATCH_SIZE.y + strips::SAVED_GAP;
+/// The width the footer needs for a contextual action beside Cancel and Apply.
+const CONTEXTUAL_WIDTH: f32 = 3.0 * manager_window::FOOTER_BUTTON.x
+    + 2.0 * manager_window::FOOTER_BUTTON_GAP
+    + 2.0 * manager_window::MARGIN;
 // At this width the ACI value can wrap to its own line, and the tabs, page
 // controls, and footer buttons still fit.
 const MIN_REFLOW_WIDTH: f32 = 384.0;
+const QUESTION: &str =
+    "This color has no exact ACI equivalent -- staying synced rounds to the nearest palette entry.";
+/// What an open question got this frame: `Some(None)` is Back.
+type Answer = Option<Option<LinkAnswer>>;
 
 /// Minimum content size at 100% text scale, in points.
 /// The host multiplies this size by its text scale when sizing the window.
@@ -63,23 +91,22 @@ pub fn min_window_size_with_recent() -> Vec2 {
     min_window_size() + egui::vec2(0.0, RECENT_EXTRA_HEIGHT)
 }
 
+/// Minimum content size with a status line, Recent Colors, and Saved Colors at
+/// 100% text scale, in points.
+pub fn full_min_window_size() -> Vec2 {
+    min_window_size_with_recent() + egui::vec2(0.0, STATUS_ROW_H + SAVED_EXTRA_HEIGHT)
+}
+
 /// The result the host receives when the user finishes editing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PickerResult {
-    /// The edited RGB color. Zero starting alpha is treated as opaque.
-    /// Partial alpha rounds the stored RGB channels during premultiplication.
+    /// The edited color, with the starting alpha. Partial alpha rounds the
+    /// stored RGB channels during premultiplication, and zero alpha loses
+    /// them: [`PickerOutput::rgba`] keeps both exact.
     Picked(Color32),
     /// The user discarded the edit.
     Cancelled,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Rgb,
-    Hsv,
-    Aci,
-    Crayons,
 }
 
 /// The starting color, draft, and view state for one color editor.
@@ -88,64 +115,117 @@ pub struct ColorPicker {
     value_id: Id,
     reset_values: bool,
     start: Color32,
-    page: Page,
+    start_rgb: [u8; 3],
+    alpha: u8,
+    page: PickerTab,
     hsv: Hsv,
+    /// The palette index picked on the grid or typed in the ACI field. Apply
+    /// on the ACI tab sends it, so it is kept apart from the color.
     aci: Option<u8>,
+    /// The color Apply is asking about before it is rounded.
+    pending: Option<[u8; 3]>,
+    /// A pin change from this frame's strip, on its way to the output.
+    pin: Option<SavedColor>,
     zoom: f32,
 }
 
 impl ColorPicker {
-    /// Starts an edit with the RGB and alpha of `start`, treating zero alpha
-    /// as opaque.
+    /// Starts an edit with the RGB and alpha of `start`. The alpha is kept on
+    /// the result, zero included.
     pub fn new(start: Color32) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let id = Id::unique((
             "spatial_ui_kit_color_picker",
             NEXT_ID.fetch_add(1, Ordering::Relaxed),
         ));
-        let start = starting_color(start);
+        let [r, g, b, alpha] = start.to_srgba_unmultiplied();
         Self {
             id,
             value_id: id,
             reset_values: false,
             start,
-            page: Page::Rgb,
-            hsv: Hsv::from_rgb(rgb_as_f32(color_rgb(start))),
+            start_rgb: [r, g, b],
+            alpha,
+            page: PickerTab::Rgb,
+            hsv: Hsv::from_rgb(rgb_as_f32([r, g, b])),
             aci: None,
+            pending: None,
+            pin: None,
             zoom: 1.0,
         }
     }
 
+    /// [`Self::new`] for a host that keeps unmultiplied channels, so the RGB
+    /// survives a low or zero alpha.
+    pub fn from_rgba_unmultiplied([r, g, b, a]: [u8; 4]) -> Self {
+        let mut picker = Self::new(rgb_color([r, g, b]));
+        picker.alpha = a;
+        picker.start = rgba_color([r, g, b], a);
+        picker
+    }
+
     /// Starts a new edit in this picker, keeping the selected tab and zoom.
-    /// Previous and New both become `start`, with zero alpha treated as opaque.
-    /// Any unfinished value entry is discarded.
+    /// Previous and New both become `start`. Any unfinished value entry and
+    /// open question are discarded.
     pub fn set_start(&mut self, start: Color32) {
-        self.start = starting_color(start);
-        self.hsv = Hsv::from_rgb(rgb_as_f32(color_rgb(self.start)));
+        let [r, g, b, alpha] = start.to_srgba_unmultiplied();
+        self.start = start;
+        self.start_rgb = [r, g, b];
+        self.alpha = alpha;
+        self.preset(self.page, start);
+    }
+
+    /// Opens `tab` with `color` as the draft, as if the user had picked it
+    /// there. Previous and the alpha do not change.
+    pub fn preset(&mut self, tab: PickerTab, color: Color32) {
+        self.page = tab;
+        self.hsv = Hsv::from_rgb(rgb_as_f32(color_rgb(color)));
         self.aci = None;
+        self.pending = None;
         self.reset_values = true;
+    }
+
+    /// The window zoom, for the host to save.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Restores a saved window zoom. A value that is not a positive number is
+    /// 100%; anything else is kept inside the zoom range.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let range = crate::window_zoom::RANGE;
+        self.zoom = if zoom > 0.0 {
+            zoom.clamp(*range.start(), *range.end())
+        } else {
+            1.0
+        };
     }
 
     /// Fills the host's available window or panel content area.
     ///
-    /// Enter applies with no focused control, or with New, a valid value
-    /// field, or Apply focused. An open menu or dropdown gets Escape first.
-    /// The picker stays usable after Apply. Call [`Self::set_start`] to begin
-    /// another edit in the same picker.
+    /// Apply gives `Picked`; Cancel or Escape gives `Cancelled`. Escape first
+    /// closes an open menu or dropdown. Enter acts on the focused control
+    /// only. The picker stays usable after Apply. Call [`Self::set_start`] to
+    /// begin another edit in the same picker.
     pub fn show(&mut self, ui: &mut Ui) -> Option<PickerResult> {
-        self.show_picker(ui, None)
+        self.show_with(ui, &PickerOptions::default()).result
     }
 
     /// Shows Recent Colors below the value fields. Supply the host's colors
     /// newest first. A swatch sets the draft RGB and keeps the starting alpha.
     /// A pick on the ACI tab switches to RGB. The host keeps its recent list.
     pub fn show_with_recent(&mut self, ui: &mut Ui, recent: &[Color32]) -> Option<PickerResult> {
-        self.show_picker(ui, Some(recent))
+        self.show_with(ui, &PickerOptions::default().recent(recent))
+            .result
     }
 
-    fn show_picker(&mut self, ui: &mut Ui, recent: Option<&[Color32]>) -> Option<PickerResult> {
+    /// [`Self::show`] with the host's parts, reporting everything the user did.
+    pub fn show_with(&mut self, ui: &mut Ui, options: &PickerOptions<'_>) -> PickerOutput {
+        let mut out = PickerOutput::default();
         let available = ui.available_rect_before_wrap();
-        let [width, height] = if recent.is_some() {
+        let [width, height] = if options.saved.is_some() {
+            DEFAULT_FULL_WINDOW_SIZE
+        } else if options.recent.is_some() {
             DEFAULT_WINDOW_SIZE_WITH_RECENT
         } else {
             DEFAULT_WINDOW_SIZE
@@ -165,7 +245,7 @@ impl ColorPicker {
             ),
         );
         if !window.is_positive() {
-            return None;
+            return out;
         }
         let builder = UiBuilder::new()
             .scope_id(self.id)
@@ -185,39 +265,85 @@ impl ColorPicker {
                 self.value_id = fresh;
                 self.reset_values = false;
             }
-            // Check focus before a value field handles Enter and loses focus.
-            let (enter, escape) = self.shortcuts(ui, window);
-            let (output, rejected) = self.show_layout(ui, window, recent);
+            let escape = self.escape_pressed(ui, window);
+            let asking = self.pending;
+            let (output, answer) = self.show_layout(ui, window, options);
+            out.pin = self.pin.take();
             if let Some(zoom) = output.zoom {
                 self.zoom = zoom;
+                out.zoom = Some(zoom);
                 // The scroll limits depend on the manager's live zoom.
                 ui.ctx().request_repaint();
             }
-            if enter || escape {
-                let key = if escape { Key::Escape } else { Key::Enter };
-                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
-            }
-            if escape || output.close {
-                Some(PickerResult::Cancelled)
+            if escape {
+                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape));
+                self.pending = None;
+                out.result = Some(PickerResult::Cancelled);
+            } else if let Some(rgb) = asking {
+                // The question covers the footer, so nothing under it counts.
+                if let Some(answer) = answer {
+                    self.pending = None;
+                    if let Some(link) = answer {
+                        out.link = Some(link);
+                        self.pick(rgb, &mut out);
+                    }
+                    ui.ctx().request_repaint();
+                }
+            } else if output.close {
+                out.result = Some(PickerResult::Cancelled);
+            } else if output.primary {
+                self.apply(ui, options, &mut out);
             } else {
-                (output.primary || (enter && !rejected)).then(|| PickerResult::Picked(self.color()))
+                out.contextual = output.leading;
             }
-        })
-        .inner
+        });
+        out
     }
 
-    fn shortcuts(&self, ui: &Ui, rect: Rect) -> (bool, bool) {
+    /// The footer's Apply: the palette index on the ACI tab, the color on the
+    /// others, asking first when a linked color would have to be rounded.
+    fn apply(&mut self, ui: &Ui, options: &PickerOptions<'_>, out: &mut PickerOutput) {
+        if self.page == PickerTab::Aci {
+            if let Some((index, (r, g, b))) = self
+                .aci
+                .and_then(|index| Some((index, aci::aci_to_rgb(index)?)))
+            {
+                out.aci = Some(index);
+                self.pick([r, g, b], out);
+            }
+        } else if options.linked && exact_aci(self.rgb()).is_none() {
+            self.pending = Some(self.rgb());
+            ui.ctx().request_repaint();
+        } else {
+            self.pick(self.rgb(), out);
+        }
+    }
+
+    fn pick(&self, rgb: [u8; 3], out: &mut PickerOutput) {
+        let [r, g, b] = rgb;
+        out.rgba = Some([r, g, b, self.alpha]);
+        out.result = Some(PickerResult::Picked(self.with_alpha(rgb)));
+    }
+
+    fn with_alpha(&self, rgb: [u8; 3]) -> Color32 {
+        if rgb == self.start_rgb {
+            return self.start;
+        }
+        rgba_color(rgb, self.alpha)
+    }
+
+    /// Whether Escape is for this picker this frame.
+    fn escape_pressed(&self, ui: &Ui, rect: Rect) -> bool {
         if !ui.is_enabled() {
-            return (false, false);
+            return false;
         }
         let ctx = ui.ctx();
         let key = Id::unique(("color_picker_keyboard_owner", ctx.viewport_id()));
         let frame = ctx.cumulative_frame_nr();
         let owner = ui.data(|data| data.get_temp::<(Id, u64)>(key));
         let focused = ui.memory(|memory| memory.focused());
-        let apply_target = |id| fields::takes_apply_shortcut(self.id, self.value_id, id);
         let focus_here = focused.is_some_and(|id| {
-            apply_target(id)
+            fields::is_value_field(self.value_id, id)
                 || ctx.read_response(id).is_some_and(|response| {
                     response.layer_id == ui.layer_id()
                         && response.interact_rect.is_positive()
@@ -226,63 +352,57 @@ impl ColorPicker {
         });
         let clicked_here = ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed());
         // A viewport can have more than one picker. Use focus or the last
-        // click to route shortcuts, including when Escape has cleared focus.
+        // click to route Escape, including when Escape has cleared focus.
         let owns_keys = focus_here
             || clicked_here
             || (focused.is_none()
                 && owner.is_none_or(|(id, seen)| id == self.id || seen.saturating_add(1) < frame));
         if !owns_keys {
-            return (false, false);
+            return false;
         }
         ui.data_mut(|data| data.insert_temp(key, (self.id, frame)));
         if egui::Popup::is_any_open(ctx)
             || crate::dropdown::dropdown_owns_escape(ctx)
             || crate::popup::popup_owns_escape(ctx)
         {
-            return (false, false);
+            return false;
         }
-        ui.input(|input| {
-            let pressed = |key| {
-                input.events.iter().any(|event| {
-                    matches!(
-                        event,
-                        egui::Event::Key {
-                            key: event_key,
-                            pressed: true,
-                            repeat: false,
-                            modifiers,
-                            ..
-                        } if *event_key == key && *modifiers == egui::Modifiers::NONE
-                    )
-                })
-            };
-            (
-                focused.is_none_or(apply_target) && pressed(Key::Enter),
-                pressed(Key::Escape),
-            )
-        })
+        ui.input(|input| input.key_pressed(Key::Escape))
     }
 
+    /// Draws the window, scrolling it when the room is too small. The second
+    /// value is the answer to an open question: `Some(None)` is Back.
     fn show_layout(
         &mut self,
         ui: &mut Ui,
         window: Rect,
-        recent: Option<&[Color32]>,
-    ) -> (ManagerOutput, bool) {
+        options: &PickerOptions<'_>,
+    ) -> (ManagerOutput, Answer) {
         let scale = current_text_scale(ui) * self.zoom;
         let mut minimum = min_window_size() * scale;
         let size = window.size();
         // At narrower widths the value row can use two lines.
         let wrap_height = fields::VALUE_ROW_H * scale + ui.spacing().item_spacing.y * self.zoom;
         let mut min_width = MIN_REFLOW_WIDTH * scale;
-        if recent.is_some() {
+        if options.reserves_status() {
+            minimum.y += STATUS_ROW_H * scale;
+        }
+        if options.contextual.is_some() {
+            min_width = min_width.max(CONTEXTUAL_WIDTH * scale);
+        }
+        if options.recent.is_some() || options.saved.is_some() {
             // Measure with the zoom the manager will use for the swatches.
             let style = ui.style().clone();
             crate::window_zoom::apply(ui, self.zoom);
-            let strip = fields::recent_strip_size(ui, scale);
+            if options.recent.is_some() {
+                let strip = strips::recent_size(ui, scale);
+                minimum.y += strip.y + ROW_GAP * scale;
+                min_width = min_width.max(strip.x + 2.0 * manager_window::MARGIN * scale);
+            }
+            if options.saved.is_some() {
+                minimum.y += strips::saved_height(ui, scale) + STRIP_GAP * scale;
+            }
             ui.set_style(style);
-            minimum.y += strip.y + ROW_GAP * scale;
-            min_width = min_width.max(strip.x + 2.0 * manager_window::MARGIN * scale);
         }
         let min_height = |width| {
             if width < minimum.x {
@@ -292,7 +412,7 @@ impl ColorPicker {
             }
         };
         if size.x >= min_width && size.y >= min_height(size.x) {
-            return self.show_contents(ui, window, recent);
+            return self.show_contents(ui, window, options);
         }
 
         let plain = ui.style().clone();
@@ -310,7 +430,7 @@ impl ColorPicker {
                 let width = viewport.x.max(min_width);
                 let size = egui::vec2(width, viewport.y.max(min_height(width)));
                 let canvas = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
-                self.show_contents(ui, canvas, recent)
+                self.show_contents(ui, canvas, options)
             })
             .inner
     }
@@ -319,69 +439,143 @@ impl ColorPicker {
         &mut self,
         ui: &mut Ui,
         canvas: Rect,
-        recent: Option<&[Color32]>,
-    ) -> (ManagerOutput, bool) {
-        let mut rejected = false;
-        let output = ui
-            .scope_builder(UiBuilder::new().max_rect(canvas), |ui| {
-                ui.set_clip_rect(ui.clip_rect().intersect(canvas));
-                ManagerWindow::new(self.id, self.zoom)
-                    .footer(Footer {
-                        close: "Cancel",
-                        ask_on_close: false,
-                        ..Footer::default()
-                    })
-                    .show(ui, |ui, body| {
-                        let content =
-                            Rect::from_min_max(canvas.min, body.parts().footer.right_top());
-                        rejected = self.show_body(ui, content, recent);
-                        BodyState {
-                            ready: true,
-                            ..BodyState::default()
-                        }
-                    })
-            })
-            .inner;
-        (output, rejected)
+        options: &PickerOptions<'_>,
+    ) -> (ManagerOutput, Answer) {
+        let asking = self.pending.is_some();
+        ui.scope_builder(UiBuilder::new().max_rect(canvas), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(canvas));
+            let mut footer = Rect::NOTHING;
+            let output = ManagerWindow::new(self.id, self.zoom)
+                .footer(Footer {
+                    leading: options.contextual.map(|action| action.label),
+                    close: "Cancel",
+                    ask_on_close: false,
+                    ..Footer::default()
+                })
+                .footer_hints(FooterHints {
+                    leading: options.contextual.map(|action| action.hint),
+                    ..FooterHints::default()
+                })
+                .show(ui, |ui, body| {
+                    footer = body.parts().footer;
+                    let content = Rect::from_min_max(canvas.min, footer.right_top());
+                    self.show_body(ui, content, options);
+                    BodyState {
+                        ready: !asking,
+                        ..BodyState::default()
+                    }
+                });
+            let answer = asking.then(|| self.question(ui, footer)).flatten();
+            (output, answer)
+        })
+        .inner
     }
 
-    // Returns whether a completed value edit was rejected.
-    fn show_body(&mut self, ui: &mut Ui, content: Rect, recent: Option<&[Color32]>) -> bool {
+    /// The question Apply asked: the color has no exact ACI equivalent while
+    /// the field is linked. It covers the footer, so only its three answers
+    /// can be clicked.
+    fn question(&self, ui: &mut Ui, footer: Rect) -> Answer {
+        let scale = current_text_scale(ui);
+        // Swallows every click under the band. The answers are drawn after
+        // it, so they win where they overlap it.
+        ui.interact(
+            footer,
+            self.id.with("question"),
+            egui::Sense::click_and_drag(),
+        );
+        ui.painter()
+            .rect_filled(footer, 0.0, ui.visuals().panel_fill);
+        ui.painter().hline(
+            footer.x_range(),
+            footer.top(),
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
+        ui.painter().text(
+            footer.min + egui::vec2(24.0, 12.0) * scale,
+            egui::Align2::LEFT_CENTER,
+            QUESTION,
+            egui::FontId::proportional(11.0 * scale),
+            ui.visuals().weak_text_color(),
+        );
+        let row = Rect::from_min_size(
+            footer.min + egui::vec2(24.0, 24.0) * scale,
+            egui::vec2(footer.width() - 48.0 * scale, 22.0 * scale),
+        );
+        let builder = UiBuilder::new()
+            .max_rect(row)
+            .layout(egui::Layout::left_to_right(egui::Align::Center));
+        ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0 * scale;
+            let mut answer = None;
+            if ui.button("Stay Synced (round)").clicked() {
+                answer = Some(Some(LinkAnswer::StaySynced));
+            }
+            if ui.button("Unlink").clicked() {
+                answer = Some(Some(LinkAnswer::Unlink));
+            }
+            if ui.button("Back").clicked() {
+                answer = Some(None);
+            }
+            answer
+        })
+        .inner
+    }
+
+    /// The page between the window margin and the footer: status, tabs, the
+    /// framed tab page, the value row, and the color strips.
+    fn show_body(&mut self, ui: &mut Ui, content: Rect, options: &PickerOptions<'_>) {
         let scale = current_text_scale(ui);
         let margin = manager_window::MARGIN * scale;
-        let left = content.left() + margin;
-        let right = content.right() - margin;
-        let top = content.top() + margin;
-        let bottom = content.bottom() - ROW_GAP * scale;
-        if right <= left || bottom <= top {
-            return false;
+        let area = Rect::from_min_max(
+            content.min + Vec2::splat(margin),
+            Pos2::new(content.right() - margin, content.bottom()),
+        );
+        if !area.is_positive() {
+            return;
         }
-
-        let previous = (self.page, self.hsv, self.aci);
-        let mut body = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
-            Pos2::new(left, top),
-            Pos2::new(right, bottom),
-        )));
+        let before = (self.page, self.hsv, self.aci);
+        let mut body = ui.new_child(UiBuilder::new().max_rect(area));
         body.set_clip_rect(ui.clip_rect().intersect(content));
-        let tabs = show_tabs(&mut body, &mut self.page, scale);
-        let name_height = if self.page == Page::Crayons {
+        let (left, width) = (area.left(), area.width());
+        let row = |top: f32, height: f32| {
+            Rect::from_min_size(Pos2::new(left, top), egui::vec2(width, height))
+        };
+
+        let mut top = area.top();
+        if let Some(status) = options.status {
+            body.label(RichText::new(status).small().weak());
+            top = body.min_rect().bottom() + body.spacing().item_spacing.y;
+        }
+        let mut strip = body.new_child(UiBuilder::new().max_rect(row(top, TAB_STRIP_H * scale)));
+        let tabs = show_tabs(&mut strip, &mut self.page, scale);
+        top += TAB_STRIP_H * scale;
+
+        // Everything under the page has a fixed height, so the value row and
+        // the strips stay put as the tabs switch. Only the Crayon tab has a
+        // name line; on the others the page takes that height too.
+        let values = fields::ValueRow::new(&body, width, scale);
+        let recent_height = options.recent.map(|_| strips::recent_size(&body, scale).y);
+        let saved_height = options.saved.map(|_| strips::saved_height(&body, scale));
+        let strip_gap = |first: bool| if first { ROW_GAP } else { STRIP_GAP } * scale;
+        let mut below = 2.0 * ROW_GAP * scale + values.height;
+        if let Some(height) = recent_height {
+            below += strip_gap(true) + height;
+        }
+        if let Some(height) = saved_height {
+            below += strip_gap(recent_height.is_none()) + height;
+        }
+        let name_height = if self.page == PickerTab::Crayon {
             NAME_ROW_H * scale
         } else {
             0.0
         };
-        let width = right - left;
-        let values = fields::ValueRow::new(&body, width, scale);
-        let recent_area = recent.map(|colors| {
-            let top = bottom - fields::recent_strip_size(&body, scale).y;
-            let area = Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom));
-            (colors, area)
-        });
-        let value_bottom = recent_area.map_or(bottom, |(_, rect)| rect.top() - ROW_GAP * scale);
-        let value_top = value_bottom - values.height;
-        let frame = Rect::from_min_max(
-            Pos2::new(left, top + TAB_STRIP_H * scale),
-            Pos2::new(right, value_top - name_height - ROW_GAP * scale),
-        );
+        let status = if options.reserves_status() {
+            STATUS_ROW_H * scale
+        } else {
+            0.0
+        };
+        let height = area.height() - status - TAB_STRIP_H * scale - below - name_height;
+        let frame = row(top, height.max(0.0));
         if frame.is_positive() {
             paint_page_frame(&body, frame, tabs, scale);
         }
@@ -391,7 +585,7 @@ impl ColorPicker {
             page.set_clip_rect(page.clip_rect().intersect(inner));
             fields::previous_new(&mut page, self, scale);
             page.add_space(
-                if self.page == Page::Crayons {
+                if self.page == PickerTab::Crayon {
                     6.0
                 } else {
                     PAGE_GAP
@@ -399,38 +593,45 @@ impl ColorPicker {
             );
             self.show_controls(&mut page, scale);
         }
+        top = frame.bottom() + ROW_GAP * scale;
 
+        if self.page == PickerTab::Crayon {
+            fields::crayon_name(&mut body, row(top, name_height), rgb_color(self.rgb()));
+            top += name_height;
+        }
         let rgb = self.rgb();
-        if self.page == Page::Crayons {
-            let line = Rect::from_min_size(
-                Pos2::new(left, value_top - name_height),
-                egui::vec2(width, name_height),
-            );
-            fields::crayon_name(&mut body, line, rgb_color(rgb));
+        let index = if self.page == PickerTab::Aci {
+            self.aci
+        } else {
+            exact_aci(rgb)
+        };
+        let mut line = body.new_child(UiBuilder::new().max_rect(row(top, values.height)));
+        top += values.height;
+        match values.show(&mut line, self.value_id, rgb, index) {
+            Some(fields::ValueEdit::Rgb(rgb)) => self.edit_rgb(rgb),
+            Some(fields::ValueEdit::Aci(index)) => self.edit_aci(index),
+            None => {}
         }
-        let mut row = body.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
-            Pos2::new(left, value_top),
-            Pos2::new(right, value_bottom),
-        )));
-        let edit = values.show(&mut row, self.value_id, rgb, self.aci_index(rgb));
-        let rejected = matches!(edit, Some(fields::ValueEdit::Rejected));
-        if let Some(edit) = edit {
-            match edit {
-                fields::ValueEdit::Rgb(rgb) => self.edit_rgb(rgb),
-                fields::ValueEdit::Aci(index) => self.edit_aci(index),
-                fields::ValueEdit::Rejected => {}
-            }
-        }
-        if let Some((colors, area)) = recent_area {
-            let mut strip = body.new_child(UiBuilder::new().max_rect(area));
-            if let Some(rgb) = fields::recent_colors_strip(&mut strip, colors, scale) {
+        if let (Some(colors), Some(height)) = (options.recent, recent_height) {
+            top += strip_gap(true);
+            let mut strip = body.new_child(UiBuilder::new().max_rect(row(top, height)));
+            top += height;
+            if let Some(rgb) = strips::recent(&mut strip, colors, scale) {
                 self.edit_rgb(rgb);
             }
         }
-        if previous != (self.page, self.hsv, self.aci) {
+        if let (Some(colors), Some(height)) = (options.saved, saved_height) {
+            top += strip_gap(recent_height.is_none());
+            let mut strip = body.new_child(UiBuilder::new().max_rect(row(top, height)));
+            let used = strips::saved(&mut strip, colors, self.rgb(), scale);
+            if let Some(rgb) = used.picked {
+                self.edit_rgb(rgb);
+            }
+            self.pin = used.pin;
+        }
+        if before != (self.page, self.hsv, self.aci) {
             ui.ctx().request_repaint();
         }
-        rejected
     }
 
     fn show_controls(&mut self, ui: &mut Ui, scale: f32) {
@@ -439,7 +640,7 @@ impl ColorPicker {
             return;
         }
         match self.page {
-            Page::Rgb => {
+            PickerTab::Rgb => {
                 let gap = 6.0 * scale;
                 let bar = 16.0 * scale;
                 let height = size.y - gap - bar - ui.spacing().item_spacing.y;
@@ -449,14 +650,14 @@ impl ColorPicker {
                     controls::hue_bar(ui, egui::vec2(size.x, bar), &mut self.hsv.h);
                 }
             }
-            Page::Hsv => controls::hsv_main(ui, size, &mut self.hsv),
-            Page::Aci => {
+            PickerTab::Hsv => controls::hsv_main(ui, size, &mut self.hsv),
+            PickerTab::Aci => {
                 let grid = size - egui::vec2(0.0, 2.0 * ui.spacing().item_spacing.y);
-                if let Some(index) = controls::aci_grid(ui, grid, self.aci_index(self.rgb())) {
+                if let Some(index) = controls::aci_grid(ui, grid, self.aci) {
                     self.edit_aci(index);
                 }
             }
-            Page::Crayons => {
+            PickerTab::Crayon => {
                 if let Some(color) = crayon_box::show(ui, size, scale, rgb_color(self.rgb())) {
                     self.edit_rgb(color_rgb(color));
                 }
@@ -465,16 +666,15 @@ impl ColorPicker {
     }
 
     fn edit_rgb(&mut self, rgb: [u8; 3]) {
-        self.hsv = Hsv::from_rgb_after(rgb_as_f32(rgb), self.hsv);
-        self.aci = None;
-        if self.page == Page::Aci {
-            self.page = Page::Rgb;
+        self.hsv = Hsv::from_rgb(rgb_as_f32(rgb));
+        if self.page == PickerTab::Aci {
+            self.page = PickerTab::Rgb;
         }
     }
 
     fn edit_aci(&mut self, index: u8) {
         if let Some((r, g, b)) = aci::aci_to_rgb(index) {
-            self.hsv = Hsv::from_rgb_after(rgb_as_f32([r, g, b]), self.hsv);
+            self.hsv = Hsv::from_rgb(rgb_as_f32([r, g, b]));
             self.aci = Some(index);
         }
     }
@@ -483,33 +683,22 @@ impl ColorPicker {
         rgb01_to_u8(self.hsv.to_rgb())
     }
 
-    fn aci_index(&self, [r, g, b]: [u8; 3]) -> Option<u8> {
-        let rgb = (r, g, b);
-        self.aci
-            .filter(|index| aci::aci_to_rgb(*index) == Some(rgb))
-            .or_else(|| {
-                let nearest = aci::rgb_to_nearest_aci(rgb);
-                (aci::aci_to_rgb(nearest) == Some(rgb)).then_some(nearest)
-            })
-    }
-
     /// Returns the current draft for a live preview, with the same alpha and
     /// rounding as [`PickerResult::Picked`].
     pub fn color(&self) -> Color32 {
-        let rgb = self.rgb();
-        if rgb == color_rgb(self.start) {
-            return self.start;
-        }
-        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], self.start.a())
+        self.with_alpha(self.rgb())
     }
 }
 
-fn starting_color(start: Color32) -> Color32 {
-    if start.a() == 0 {
-        rgb_color([start.r(), start.g(), start.b()])
-    } else {
-        start
-    }
+/// The palette index whose color is exactly `rgb`. A color between palette
+/// entries has none, rather than a rounded neighbor.
+fn exact_aci([r, g, b]: [u8; 3]) -> Option<u8> {
+    let nearest = aci::rgb_to_nearest_aci((r, g, b));
+    (aci::aci_to_rgb(nearest) == Some((r, g, b))).then_some(nearest)
+}
+
+fn rgba_color([r, g, b]: [u8; 3], alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
 }
 
 fn color_rgb(color: Color32) -> [u8; 3] {
@@ -531,14 +720,14 @@ fn rgb01_to_u8(rgb: [f32; 3]) -> [u8; 3] {
 
 /// Fixed notebook tabs use the kit's connected-tab shape. Reserve the full
 /// strip so its lower edge can meet the page, independent of UI spacing.
-fn show_tabs(ui: &mut Ui, page: &mut Page, scale: f32) -> Rect {
+fn show_tabs(ui: &mut Ui, page: &mut PickerTab, scale: f32) -> Rect {
     let origin = ui.min_rect().min;
     let mut x = origin.x;
     let tabs = [
-        (Page::Rgb, "RGB"),
-        (Page::Hsv, "HSV"),
-        (Page::Aci, "ACI"),
-        (Page::Crayons, "Crayon"),
+        (PickerTab::Rgb, "RGB"),
+        (PickerTab::Hsv, "HSV"),
+        (PickerTab::Aci, "ACI"),
+        (PickerTab::Crayon, "Crayon"),
     ]
     .map(|(tab, label)| {
         let galley = ui.painter().layout_no_wrap(

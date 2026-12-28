@@ -1,25 +1,21 @@
 //! Color previews, clipboard menus, and the shared value row.
 
-use egui::{Color32, Id, Rect, Response, RichText, Ui, UiBuilder, Vec2};
+use egui::{Color32, Id, Rect, Response, RichText, Ui, UiBuilder};
 
 use crate::tooltips::ResponseTooltipExt;
 use crate::{menu_rows, swatch, value_field};
 
 use super::{
-    clipboard, color_rgb, crayon_box, rgb_color, ColorPicker, PREV_NEW_BOX_H, PREV_NEW_GAP, PREV_NEW_H,
+    clipboard, color_rgb, crayon_box, rgb_color, ColorPicker, PREV_NEW_BOX_H, PREV_NEW_GAP,
+    PREV_NEW_H,
 };
 
 const NEW_LABEL: &str = "New";
-const RECENT_SLOTS: usize = 9;
-const RECENT_GAP: f32 = 8.0;
-pub(super) const RECENT_SWATCH_TOP: f32 = 17.0 + 2.0;
 
-pub(super) fn takes_apply_shortcut(picker: Id, values: Id, focused: Id) -> bool {
-    focused == picker.with(NEW_LABEL) || is_value_field(values, focused)
-}
-
-fn is_value_field(values: Id, focused: Id) -> bool {
-    LABELS.into_iter().any(|label| focused == values.with(label))
+pub(super) fn is_value_field(values: Id, focused: Id) -> bool {
+    LABELS
+        .into_iter()
+        .any(|label| focused == values.with(label))
 }
 
 pub(super) fn restart_values(ui: &Ui, old: Id, fresh: Id) {
@@ -36,11 +32,11 @@ pub(super) fn restart_values(ui: &Ui, old: Id, fresh: Id) {
 pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
     let width = ui.available_width();
     let gap = PREV_NEW_GAP * scale;
-    let box_width = ((width - gap) * 0.5).max(0.0);
+    let box_width = ((width - gap) * 0.5).max(40.0);
     let (row, _) =
         ui.allocate_exact_size(egui::vec2(width, PREV_NEW_H * scale), egui::Sense::hover());
     let mut edited = None;
-    for (i, (label, rgb)) in [("Previous", color_rgb(picker.start)), (NEW_LABEL, picker.rgb())]
+    for (i, (label, rgb)) in [("Previous", picker.start_rgb), (NEW_LABEL, picker.rgb())]
         .into_iter()
         .enumerate()
     {
@@ -55,7 +51,14 @@ pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
         let color = rgb_color(rgb);
-        swatch::paint_swatch(ui, rect, color, f32::from(swatch::SWATCH_RADIUS) * scale);
+        let corner = egui::CornerRadius::same((5.0 * scale).round() as u8);
+        ui.painter().rect_filled(rect, corner, color);
+        ui.painter().rect_stroke(
+            rect,
+            corner,
+            ui.visuals().window_stroke(),
+            egui::StrokeKind::Outside,
+        );
         let text = swatch::rgb_text(color);
 
         if is_new {
@@ -86,7 +89,7 @@ pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
         let hint = if is_new {
             format!("{text}\nRight-click to copy or paste")
         } else {
-            format!("{text}\nClick to restore, or right-click to copy")
+            format!("{text}\nClick to restore, right-click to copy")
         };
         let response = response.hover_hint(hint);
         menu(&response, |ui| {
@@ -112,7 +115,7 @@ pub(super) fn previous_new(ui: &mut Ui, picker: &mut ColorPicker, scale: f32) {
     }
 }
 
-fn menu(response: &Response, add: impl FnOnce(&mut Ui)) {
+pub(super) fn menu(response: &Response, add: impl FnOnce(&mut Ui)) {
     let ctx = &response.ctx;
     let shown = egui::Popup::context_menu(response)
         .frame(menu_rows::menu_frame(ctx))
@@ -123,77 +126,20 @@ fn menu(response: &Response, add: impl FnOnce(&mut Ui)) {
     }
 }
 
-fn copy_row(ui: &mut Ui, label: &str, text: &str) {
+pub(super) fn copy_row(ui: &mut Ui, label: &str, text: &str) {
     if menu_rows::menu_row(ui, None, label, "").clicked() {
         ui.ctx().copy_text(text.to_owned());
         ui.close();
     }
 }
 
-fn recent_row_width(swatch_width: f32, gap: f32) -> f32 {
-    RECENT_SLOTS as f32 * swatch_width + (RECENT_SLOTS - 1) as f32 * gap
-}
-
-pub(super) fn recent_strip_size(ui: &Ui, scale: f32) -> Vec2 {
-    let size = swatch::swatch_size(ui);
-    egui::vec2(
-        recent_row_width(size.x, RECENT_GAP * scale),
-        RECENT_SWATCH_TOP * scale + size.y,
-    )
-}
-
-pub(super) fn recent_colors_strip(ui: &mut Ui, recent: &[Color32], scale: f32) -> Option<[u8; 3]> {
-    let area = ui.max_rect();
-    // Match the heading and nine centered slots in ref/color_picker.rs.
-    ui.label(RichText::new("Recent Colors").size(13.7 * scale).weak());
-    let size = swatch::swatch_size(ui);
-    let gap = RECENT_GAP * scale;
-    let left = area.left() + ((area.width() - recent_row_width(size.x, gap)) / 2.0).max(0.0);
-    let top = area.top() + RECENT_SWATCH_TOP * scale;
-    let mut picked = None;
-    for slot in 0..RECENT_SLOTS {
-        let position = egui::pos2(left + slot as f32 * (size.x + gap), top);
-        let rect = Rect::from_min_size(position, size);
-        let Some(&color) = recent.get(slot) else {
-            let radius = f32::from(swatch::SWATCH_RADIUS) * size.y / swatch::SWATCH_SIZE.y;
-            swatch::paint_swatch(ui, rect, Color32::TRANSPARENT, radius);
-            continue;
-        };
-        let rgb = color_rgb(color);
-        let color = rgb_color(rgb);
-        let mut cell = ui.new_child(UiBuilder::new().id_salt((slot, color)).max_rect(rect));
-        let response = swatch::color_swatch(&mut cell, color);
-        let text = swatch::rgb_text(color);
-        let response = response.hover_hint(format!("{text}\nRight-click to copy"));
-        menu(&response, |ui| copy_row(ui, "Copy RGB Values", &text));
-        if response.clicked() {
-            picked = Some(rgb);
-        }
-    }
-    picked
-}
-
-/// Exactly three byte values, such as "47, 120, 208" or "rgb(47,120,208)".
+/// The first three whole numbers from 0 to 255 in `text`, so "47, 120, 208",
+/// "47 120 208", and "rgb(47,120,208)" all work.
 pub(super) fn parse_rgb(text: &str) -> Option<[u8; 3]> {
-    let text = text.trim();
-    let channels = match text.split_once('(') {
-        Some((prefix, rest))
-            if prefix.trim().is_empty() || prefix.trim().eq_ignore_ascii_case("rgb") =>
-        {
-            rest.strip_suffix(')')?
-        }
-        Some(_) => return None,
-        None => text,
-    };
-    let mut numbers = channels
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|s| !s.is_empty());
-    let rgb = [
-        numbers.next()?.parse().ok()?,
-        numbers.next()?.parse().ok()?,
-        numbers.next()?.parse().ok()?,
-    ];
-    numbers.next().is_none().then_some(rgb)
+    let mut numbers = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|s| s.parse::<u8>().ok());
+    Some([numbers.next()?, numbers.next()?, numbers.next()?])
 }
 
 pub(super) fn parse_hex(text: &str) -> Option<[u8; 3]> {
@@ -211,7 +157,6 @@ pub(super) fn hex_text([red, green, blue]: [u8; 3]) -> String {
 pub(super) enum ValueEdit {
     Rgb([u8; 3]),
     Aci(u8),
-    Rejected,
 }
 
 pub(super) const VALUE_ROW_H: f32 = 24.0;
@@ -287,12 +232,11 @@ impl ValueRow {
                 &aci_text,
                 self.field_widths[2],
                 index.map(|_| "Copy ACI Number"),
-                "AutoCAD color index, 1 to 255\nTwo dashes indicate a color between palette entries",
+                "AutoCAD color index, 1 to 255\n-- means the color is between palette entries",
             )
-            .map(|typed| match typed.trim().parse::<u8>() {
-                Ok(index @ 1..=255) => ValueEdit::Aci(index),
-                _ => ValueEdit::Rejected,
-            })
+            .and_then(|typed| typed.trim().parse::<u8>().ok())
+            .filter(|index| *index >= 1)
+            .map(ValueEdit::Aci)
         };
         let edit = ui
             .horizontal(|ui| {
@@ -303,10 +247,11 @@ impl ValueRow {
                     &rgb_text,
                     self.field_widths[0],
                     Some("Copy RGB Values"),
-                    "Red, green, and blue, each 0 to 255\nRight-click to copy",
+                    "Red, green, blue, each 0 to 255\nRight-click to copy",
                 )
                 .as_deref()
-                .map(|typed| parse_rgb(typed).map_or(ValueEdit::Rejected, ValueEdit::Rgb));
+                .and_then(parse_rgb)
+                .map(ValueEdit::Rgb);
                 ui.add_space(self.gap);
                 let hex = field(
                     ui,
@@ -315,10 +260,11 @@ impl ValueRow {
                     &hex,
                     self.field_widths[1],
                     Some("Copy Hex Value"),
-                    "The color as a hex code\nRight-click to copy",
+                    "The same color as a hex code\nRight-click to copy",
                 )
                 .as_deref()
-                .map(|typed| parse_hex(typed).map_or(ValueEdit::Rejected, ValueEdit::Rgb));
+                .and_then(parse_hex)
+                .map(ValueEdit::Rgb);
                 let aci = if self.wrap_aci {
                     None
                 } else {

@@ -43,13 +43,15 @@ impl Hsv {
 
     /// `rgb` as HSV, keeping `last`'s hue where `rgb` is gray, and its
     /// saturation too where `rgb` is black: RGB says neither there.
-    pub(super) fn from_rgb_after(rgb: [f32; 3], last: Self) -> Self {
+    pub(super) fn from_rgb_after(rgb: [f32; 3], last: Option<Self>) -> Self {
         let mut hsv = Self::from_rgb(rgb);
-        if hsv.s == 0.0 {
-            hsv.h = last.h;
-        }
-        if hsv.v == 0.0 {
-            hsv.s = last.s;
+        if let Some(last) = last {
+            if hsv.s == 0.0 {
+                hsv.h = last.h;
+            }
+            if hsv.v == 0.0 {
+                hsv.s = last.s;
+            }
         }
         hsv
     }
