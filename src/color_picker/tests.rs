@@ -202,6 +202,24 @@ fn live_color_matches_apply_and_the_same_picker_can_apply_again() {
 }
 
 #[test]
+fn reopening_an_aci_pick_keeps_its_index_and_applies() {
+    let red = Color32::from_rgb(255, 0, 0);
+    let mut h = Harness::new(default_size());
+    let mut picker = ColorPicker::new(SLATE);
+    picker.page = PickerTab::Aci;
+    picker.edit_aci(1);
+    picker.set_start(red);
+    assert_eq!(picker.aci, Some(1), "reopen keeps the ACI index for red");
+
+    let mut results = Vec::new();
+    let mut show = |ui: &mut Ui| results.extend(picker.show(ui));
+    h.frame(Vec::new(), &mut show);
+    h.frame(Vec::new(), &mut show);
+    click_text(&mut h, "Apply", &mut show);
+    assert_eq!(results, [PickerResult::Picked(red)]);
+}
+
+#[test]
 fn set_start_replaces_both_colors_and_discards_unfinished_values() {
     for (label, typed) in [("RGB", "47, 120, 208"), ("Hex", "#2F78D0"), ("ACI", "1")] {
         let mut h = Harness::new(egui::vec2(620.0, 640.0));
@@ -1340,4 +1358,16 @@ fn the_crayon_box_fits_its_page_near_the_pick_floor() {
             "{case}: the lip {lip:?} runs under the footer at {footer_top}"
         );
     }
+}
+
+#[test]
+fn a_color_only_reopen_uses_the_exact_palette_entry_or_none() {
+    let mut picker = ColorPicker::new(SLATE);
+    picker.page = PickerTab::Aci;
+    picker.set_start(Color32::from_rgb(255, 0, 0));
+    assert_eq!(picker.aci, Some(1));
+    picker.set_start(Color32::from_rgb(255, 255, 255));
+    assert_eq!(picker.aci, Some(7), "duplicate white resolves to the lowest index");
+    picker.set_start(AZURE);
+    assert_eq!(picker.aci, None, "a color with no exact palette entry stays unset");
 }

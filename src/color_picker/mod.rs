@@ -255,9 +255,19 @@ impl ColorPicker {
     /// Opens `tab` with `color` as the draft, as if the user had picked it
     /// there. Previous and the alpha do not change.
     pub fn preset(&mut self, tab: PickerTab, color: Color32) {
+        let rgb = color_rgb(color);
+        // On the ACI tab, Apply needs an index. Keep the one this picker last
+        // picked when it still names this color; otherwise use the exact
+        // palette entry, and none for a color the palette does not have.
+        let kept = self
+            .aci
+            .filter(|&index| aci::aci_to_rgb(index) == Some((rgb[0], rgb[1], rgb[2])));
+        self.aci = match tab {
+            PickerTab::Aci => kept.or_else(|| exact_aci(rgb)),
+            _ => None,
+        };
         self.page = tab;
-        self.hsv = Hsv::from_rgb(rgb_as_f32(color_rgb(color)));
-        self.aci = None;
+        self.hsv = Hsv::from_rgb(rgb_as_f32(rgb));
         self.pending = None;
         self.reset_values = true;
     }
