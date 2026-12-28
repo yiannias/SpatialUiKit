@@ -299,8 +299,7 @@ pub fn render_in_panel(ui: &mut egui::Ui, counter: &FpsCounter) -> f32 {
     let scale = crate::theme::current_text_scale(ui);
     // The panel's one text size: nothing in it is smaller than
     // the log.
-    let font =
-        egui::FontId::monospace(crate::theme::COMMAND_STATUS_PANEL_TEXT_SIZE * scale);
+    let font = egui::FontId::monospace(crate::theme::COMMAND_STATUS_PANEL_TEXT_SIZE * scale);
     let colour = egui::Color32::from_rgb(255, 196, 64);
     let frame = format!(
         "{:.0} fps  {:.1} ms  avg {:.1}  worst {:.1}",

@@ -484,9 +484,7 @@ pub fn target_rect(
     } else {
         let outer = vec2(
             p.size.0,
-            frame
-                .measured
-                .map_or(frame.expanded_height, |r| r.height()),
+            frame.measured.map_or(frame.expanded_height, |r| r.height()),
         );
         let placed = place_panel(margins, *p.anchor_bottom, outer, vp, frame.window_floor);
         // The window grows past its fixed width when the content cannot fit,
@@ -569,7 +567,9 @@ fn seek_span(panel: Rect, vp: Rect, card_rects: &[Rect], min_width: f32) -> Opti
         .filter(|(left, right)| right - left >= min_width)
         .map(|(left, right)| {
             let width = panel.width().min(right - left);
-            let x = panel.left().clamp(left, right - width);
+            // Not `clamp`: rounding can put `right - width` a hair under
+            // `left`, which it refuses.
+            let x = panel.left().min(right - width).max(left);
             Rect::from_min_size(pos2(x, panel.top()), vec2(width, panel.height()))
         })
         .min_by(|a, b| {
