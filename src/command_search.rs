@@ -250,7 +250,7 @@ pub fn render_contents_with_opener_hint(
     events
 }
 
-// Match SDB's quiet section role against the active panel fill.
+// The quiet section heading color, kept readable against the panel fill.
 fn heading_ink(ui: &egui::Ui) -> egui::Color32 {
     use crate::os_style::contrast_ratio;
 
