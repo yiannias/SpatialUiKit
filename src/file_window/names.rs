@@ -13,14 +13,20 @@ pub struct FileType {
     pub extensions: String,
 }
 
+// Drawing, backup, interchange, image, and support formats recognized by Save As.
+const SAVE_SUFFIXES: &[&str] = &[
+    "bak", "bmp", "csv", "ctb", "dwg", "dws", "dwt", "dxf", "gif", "jpeg", "jpg", "json", "lin",
+    "pat", "pdf", "png", "sds", "stb", "sv$", "svg", "tif", "tiff", "txt", "webp",
+];
+
 impl FileType {
     /// Opening accepts every extension in the group.
     pub fn filter(&self) -> EntryFilter {
         EntryFilter::new(self.extensions.split(';'))
     }
 
-    /// Saving uses the first suffix. The host supplies recognized endings,
-    /// including backup formats, so revision numbers remain part of the name.
+    /// Saving uses the first suffix. Host endings supplement the standard
+    /// formats and backups. Unrecognized endings such as revisions stay intact.
     pub fn apply_extension(&self, name: &str, known: &[&str]) -> String {
         let first = self.extensions.split(';').next().unwrap_or_default();
         let suffix = first.trim_start_matches('.');
@@ -33,8 +39,9 @@ impl FileType {
             .and_then(|s| s.to_str())
             .is_some_and(|ext| {
                 ext.eq_ignore_ascii_case(suffix)
-                    || known
+                    || SAVE_SUFFIXES
                         .iter()
+                        .chain(known)
                         .any(|k| k.trim_start_matches('.').eq_ignore_ascii_case(ext))
             });
         let mut base = name;

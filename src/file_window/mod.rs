@@ -26,6 +26,7 @@ mod listing;
 mod names;
 mod navigation;
 mod state;
+mod view;
 
 pub use listing::{format_size, DirectoryEntry, EntryFilter, Sort, SortKey};
 pub use names::{decide_save, validate_file_name, FileNameError, FileType, SaveDecision};
@@ -33,6 +34,10 @@ pub use navigation::{
     collapse_segments_by_width, pathbar_segments, Direction, NavHistory, PathSegment,
 };
 pub use state::{Activation, FileWindowState, ListingRequest, Mode, ReadRequest, Selection};
+pub use view::{
+    render_contents, Browser, FileWindowEvent, FileWindowHost, FileWindowOutput, Place, PlaceGroup,
+    Preview, PreviewImage,
+};
 
 #[cfg(test)]
 mod tests;

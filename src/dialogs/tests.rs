@@ -8,9 +8,13 @@ struct Fake {
     frames: RefCell<Vec<Rect>>,
     height: Cell<f32>,
     icons: Cell<usize>,
+    refocus: bool,
 }
 
 impl DialogHost for Fake {
+    fn refocus_name_on_idle(&self) -> bool {
+        self.refocus
+    }
     fn card<R>(
         &self,
         ui: &mut Ui,
@@ -397,5 +401,71 @@ fn prompt_returns_each_button_and_never_discards_by_shortcut() {
         let ctx = Context::default();
         frame(&ctx, vec![], show);
         assert_eq!(frame(&ctx, key(k), show).0, Some(choice));
+    }
+}
+
+#[test]
+fn list_scroll_colors_do_not_reach_cancel_or_the_parent() {
+    let ctx = Context::default();
+    crate::interface_tokens::set_interface_colors(
+        &ctx,
+        crate::theme::ThemePalette::dark().interface_colors(),
+    );
+    let host = Fake::default();
+    let mut fills = vec![];
+    for labels in [vec![], vec!["Plan A".to_string()]] {
+        let (_, out) = frame(&ctx, vec![], |ui| {
+            let before = ui.style().clone();
+            let _ = list_body(&host, ui, "Choose", &labels);
+            assert_eq!(ui.style(), &before);
+        });
+        let rect = button(&out, "Cancel");
+        fills.push(
+            shapes(&out)
+                .into_iter()
+                .find_map(|shape| match shape {
+                    Shape::Rect(r) if r.rect == rect => Some(r.fill),
+                    _ => None,
+                })
+                .unwrap(),
+        );
+    }
+    assert_eq!(fills[0], fills[1]);
+}
+
+#[test]
+fn dialog_scroll_metrics_follow_text_scale() {
+    let ctx = Context::default();
+    for percent in [100, 125, 150] {
+        crate::theme::apply_text_scale(&ctx, crate::theme::TextScale::new(percent));
+        frame(&ctx, vec![], |ui| {
+            Fake::default().scroll_style(ui);
+            let s = &ui.spacing().scroll;
+            let z = percent as f32 / 100.0;
+            assert_eq!(
+                [s.bar_width, s.bar_inner_margin, s.handle_min_length],
+                [7.5 * z, 8.0 * z, 24.0 * z]
+            );
+        });
+    }
+}
+
+#[test]
+fn host_can_reclaim_name_focus_after_tab() {
+    for refocus in [false, true] {
+        let ctx = Context::default();
+        let host = Fake {
+            refocus,
+            ..Default::default()
+        };
+        let mut draft = String::new();
+        let mut show = |ui: &mut Ui| name_on(&host, ui, dialog_id(), "Name", &mut draft);
+        frame(&ctx, vec![], &mut show);
+        let field = dialog_id().with("name");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(field));
+        frame(&ctx, key(Key::Tab), &mut show);
+        frame(&ctx, vec![], &mut show);
+        let focus = ctx.memory(|m| m.focused()).unwrap();
+        assert_eq!(focus == field, refocus);
     }
 }

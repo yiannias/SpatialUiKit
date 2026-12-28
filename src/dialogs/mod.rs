@@ -40,7 +40,13 @@ pub trait DialogHost {
 
     /// Use the same scrollbars as the rest of the owner's lists.
     fn scroll_style(&self, ui: &mut Ui) {
-        crate::manager_window::scroll_style(ui, 1.0);
+        crate::manager_window::scroll_style(ui, crate::theme::current_text_scale(ui));
+    }
+
+    /// Opt in to reclaiming focus on every quiet frame. By default Tab can
+    /// move from the name field to a button and stay there.
+    fn refocus_name_on_idle(&self) -> bool {
+        false
     }
 
     /// Style the lead question in a multi-item prompt.
@@ -227,6 +233,7 @@ pub fn list_body(
     if labels.is_empty() {
         ui.label(host.empty_list_hint());
     } else {
+        let previous = ui.style().clone();
         host.scroll_style(ui);
         egui::ScrollArea::vertical()
             .max_height(list_height(labels))
@@ -238,6 +245,7 @@ pub fn list_body(
                     }
                 }
             });
+        ui.set_style(previous);
     }
     ui.add_space(8.0);
     if ui.add(Button::new("Cancel").min_size(BUTTON)).clicked() {
@@ -275,7 +283,7 @@ pub fn name_on(
                 || input.key_pressed(Key::Enter)
                 || input.key_pressed(Key::Escape))
         });
-        if quiet && !held {
+        if quiet && (!held || host.refocus_name_on_idle()) {
             ui.memory_mut(|memory| memory.request_focus(edit));
         }
         let width = ui.available_width();

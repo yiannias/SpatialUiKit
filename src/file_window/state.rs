@@ -104,9 +104,11 @@ pub struct FileWindowState<K, P = (), T = Vec<u8>> {
 }
 
 impl<K: Ord, P, T> FileWindowState<K, P, T> {
-    /// Open at a host-resolved folder with the default type first.
+    /// Resolve the initial folder without canonicalizing it. Keep the supplied
+    /// path if the current working directory is unavailable.
     /// An empty type list adds no suffix. Save still uses its listing filter.
     pub fn new(folder: PathBuf, mode: Mode, types: Vec<FileType>) -> (Self, ListingRequest) {
+        let folder = std::path::absolute(&folder).unwrap_or(folder);
         let mut state = Self {
             history: NavHistory::new(folder),
             focus_file_name: matches!(mode, Mode::Save(_)),
@@ -155,7 +157,7 @@ impl<K: Ord, P, T> FileWindowState<K, P, T> {
         (!self.is_save()).then(|| self.refresh())
     }
 
-    /// A typed Open name stays literal. Save uses the host's known suffixes.
+    /// A typed Open name stays literal. Save recognizes standard and host suffixes.
     pub fn target(&self, known: &[&str]) -> Result<PathBuf, FileNameError> {
         validate_file_name(&self.file_name)?;
         let folder = self.history.current();
@@ -198,7 +200,8 @@ impl<K: Ord, P, T> FileWindowState<K, P, T> {
         if !self.is_save() {
             return Some(Activation::Open(path));
         }
-        let request = self.visit(path.parent()?.to_owned());
+        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty())?;
+        let request = self.visit(parent.to_owned());
         if let Some(name) = path.file_name() {
             self.file_name = name.to_string_lossy().into_owned();
         }
@@ -309,6 +312,10 @@ impl<K: Ord, P, T> FileWindowState<K, P, T> {
                 None
             },
         }
+    }
+    /// Keep polling while the host has outstanding thumbnail requests.
+    pub fn thumbnails_pending(&self) -> bool {
+        !self.pending.is_empty()
     }
     /// True when the current selection still needs a preview.
     pub fn preview_pending(&self) -> bool {

@@ -4,10 +4,14 @@ use std::time::{Duration, UNIX_EPOCH};
 
 type Browser = FileWindowState<u8, String, Vec<u8>>;
 
+fn plans() -> PathBuf {
+    std::path::absolute("plans").unwrap()
+}
+
 fn row(name: &str) -> DirectoryEntry<u8> {
     DirectoryEntry {
         name: name.into(),
-        path: Path::new("plans").join(name),
+        path: plans().join(name),
         is_dir: false,
         kind: 1,
         modified: None,
@@ -244,7 +248,7 @@ fn open_changes_filter_but_save_changes_only_the_target() {
     let rows = vec![row("A.ONE"), row("B.two"), row("C.bak"), folder("sub")];
     let (mut browser, first) = open();
     assert!(!browser.focus_file_name);
-    assert_eq!(first.folder(), Path::new("plans"));
+    assert_eq!(first.folder(), plans());
     assert_eq!(first.sort(), Sort::default());
     assert!(first.filter().accepts(&rows[0]));
     assert!(browser.finish_listing(&first, Ok(rows.clone())));
@@ -252,7 +256,7 @@ fn open_changes_filter_but_save_changes_only_the_target() {
     browser.file_name = "A.ONE".into();
     assert_eq!(
         browser.target(&["one", "two"]).unwrap(),
-        Path::new("plans").join("A.ONE")
+        plans().join("A.ONE")
     );
     assert!(browser.choose_type(0).is_none());
     assert!(browser.choose_type(2).is_none());
@@ -271,7 +275,7 @@ fn open_changes_filter_but_save_changes_only_the_target() {
     assert_eq!(names(browser.entries()), ["sub", "A.ONE", "B.two"]);
     assert_eq!(
         browser.target(&["one", "two"]).unwrap(),
-        Path::new("plans").join("A.two")
+        plans().join("A.two")
     );
     assert!(!browser.loading());
 }
@@ -410,7 +414,7 @@ fn activating_a_file_in_save_mode_never_submits_the_dialog() {
         browser.activate_row(0),
         Some(Activation::Navigate(_))
     ));
-    assert_eq!(browser.history().current(), Path::new("plans/sub"));
+    assert_eq!(browser.history().current(), plans().join("sub"));
     let star = PathBuf::from("favorites/Draft.two");
     assert!(matches!(
         browser.activate_place(star.clone(), false),
@@ -424,6 +428,45 @@ fn activating_a_file_in_save_mode_never_submits_the_dialog() {
     );
     browser.finish_listing(&listing, Ok(vec![row("A.one")]));
     assert!(
-        matches!(browser.activate_row(0),Some(Activation::Open(path)) if path==Path::new("plans/A.one"))
+        matches!(browser.activate_row(0),Some(Activation::Open(path)) if path==plans().join("A.one"))
+    );
+}
+
+#[test]
+fn save_ignores_a_file_place_with_no_directory() {
+    let (mut state, original) = save();
+    state.file_name = "Draft.one".into();
+    assert!(state.activate_place("plan.sds".into(), false).is_none());
+    assert_eq!(state.history().current(), original.folder());
+    assert_eq!(state.file_name, "Draft.one");
+    assert!(state.finish_listing(&original, Ok(vec![])));
+    assert!(state.navigate(Direction::Back).is_none());
+}
+
+#[test]
+fn dot_start_uses_the_current_directory_and_allows_up() {
+    let (mut state, request) = Browser::new(".".into(), Mode::Open, vec![]);
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(request.folder(), cwd);
+    assert_eq!(state.history().current(), cwd);
+    assert_eq!(
+        state.navigate(Direction::Up).unwrap().folder(),
+        cwd.parent().unwrap()
+    );
+}
+
+#[test]
+fn standard_save_endings_survive_an_incomplete_host_list() {
+    let kind = file_type(".sds");
+    assert_eq!(
+        kind.apply_extension("plan.sds.bak", &["sds", "dwg"]),
+        "plan.sds"
+    );
+    for ext in "sds dwg dxf dws dwt bak sv$ pdf png jpg jpeg tif tiff bmp webp gif svg csv json pat ctb stb lin txt".split_whitespace(){
+        assert_eq!(kind.apply_extension(&format!("plan.{}",ext.to_ascii_uppercase()),&[]),"plan.sds","{ext}");
+    }
+    assert_eq!(
+        kind.apply_extension("plan.2.custom", &[".custom"]),
+        "plan.2.sds"
     );
 }
