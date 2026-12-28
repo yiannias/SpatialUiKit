@@ -145,7 +145,13 @@ const METRIC_PRESETS: &[ScalePreset] = &[
 ];
 
 /// Minimal fake host used to exercise the kit widget without any app crate.
-struct FakeHost;
+struct FakeHost {
+    custom_metric_label: &'static str,
+}
+
+const HOST: FakeHost = FakeHost {
+    custom_metric_label: "1:75",
+};
 
 impl FakeHost {
     fn parse_inches(text: &str) -> Option<f64> {
@@ -204,6 +210,9 @@ impl ScalePickerHost for FakeHost {
 
     fn format_ratio(&self, ratio: f64, imperial: bool) -> String {
         let ratio = ratio.clamp(1e-6, 1e9);
+        if !imperial && ratio == 75.0 {
+            return self.custom_metric_label.to_owned();
+        }
         let presets = if imperial {
             IMPERIAL_PRESETS
         } else {
@@ -515,12 +524,12 @@ fn themes() -> Vec<(&'static str, crate::theme::ThemePalette)> {
 fn each_tab_shows_its_rows_and_fixed_columns() {
     let catalog = ScaleCatalog::default();
     let p = picker(48.0, true, &catalog, true);
-    let face = closed_label(p, &FakeHost);
+    let face = closed_label(p, &HOST);
     let mut harness = Harness::new();
     let mut custom_input = None;
     let mut focus_pending = false;
     let mut show = |ui: &mut egui::Ui| {
-        super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+        super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
     };
     harness.settle(2, &mut show);
     open_popup(&mut harness, &face, &mut show);
@@ -574,14 +583,14 @@ fn picking_a_scale_on_each_tab_returns_its_ratio() {
         ("Metric", "1:50", 50.0),
     ] {
         let p = picker(1.0, true, &catalog, true);
-        let face = closed_label(p, &FakeHost);
+        let face = closed_label(p, &HOST);
         let mut harness = Harness::new();
         let mut custom_input = None;
         let mut focus_pending = false;
         let picked = Cell::new(None);
         let popup_id = Cell::new(None);
         let mut show = |ui: &mut egui::Ui| {
-            let result = super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+            let result = super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
             picked.set(result.selected_ratio.or(picked.get()));
             popup_id.set(Some(egui::Popup::default_response_id(&result.response)));
         };
@@ -604,14 +613,14 @@ fn edit_scales_and_non_editable_states() {
     let catalog = ScaleCatalog::default();
     for open_custom in [false, true] {
         let p = picker(1.0, false, &catalog, true);
-        let face = closed_label(p, &FakeHost);
+        let face = closed_label(p, &HOST);
         let mut harness = Harness::new();
         let mut custom_input = None;
         let mut focus_pending = false;
         let edit_scales = Cell::new(false);
         let popup_id = Cell::new(None);
         let mut show = |ui: &mut egui::Ui| {
-            let result = super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+            let result = super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
             edit_scales.set(edit_scales.get() || result.edit_scales);
             popup_id.set(Some(egui::Popup::default_response_id(&result.response)));
         };
@@ -632,12 +641,12 @@ fn edit_scales_and_non_editable_states() {
 
     let mut p = picker(1.0, false, &catalog, true);
     p.editable = false;
-    let face = closed_label(p, &FakeHost);
+    let face = closed_label(p, &HOST);
     let mut harness = Harness::new();
     let mut custom_input = None;
     let mut focus_pending = false;
     let mut show = |ui: &mut egui::Ui| {
-        super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+        super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
     };
     harness.settle(2, &mut show);
     open_popup(&mut harness, &face, &mut show);
@@ -653,13 +662,13 @@ fn custom_input_valid_invalid_escape_and_focus_pending() {
     let catalog = ScaleCatalog::default();
     for (input, want) in [("1/4\" = 1'-0\"", 48.0), ("1\" = 30'", 360.0), ("2:1", 0.5)] {
         let p = picker(1.0, false, &catalog, true);
-        let face = closed_label(p, &FakeHost);
+        let face = closed_label(p, &HOST);
         let mut harness = Harness::new();
         let mut custom_input = None;
         let mut focus_pending = false;
         let picked = Cell::new(None);
         let mut show = |ui: &mut egui::Ui| {
-            let result = super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+            let result = super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
             picked.set(result.selected_ratio.or(picked.get()));
         };
         harness.settle(2, &mut show);
@@ -676,14 +685,14 @@ fn custom_input_valid_invalid_escape_and_focus_pending() {
     }
 
     let p = picker(1.0, false, &catalog, true);
-    let face = closed_label(p, &FakeHost);
+    let face = closed_label(p, &HOST);
     let mut harness = Harness::new();
     let mut custom_input = None;
     let mut focus_pending = false;
     let picked = Cell::new(None);
     let popup_id = Cell::new(None);
     let mut show = |ui: &mut egui::Ui| {
-        let result = super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+        let result = super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
         picked.set(result.selected_ratio.or(picked.get()));
         popup_id.set(Some(egui::Popup::default_response_id(&result.response)));
     };
@@ -717,8 +726,12 @@ fn custom_input_valid_invalid_escape_and_focus_pending() {
     let mut custom_input = Some("1:75".to_owned());
     let mut focus_pending = true;
     let popup_id = Cell::new(None);
+    let picked = Cell::new(None);
+    let pending = Cell::new(true);
     let mut show = |ui: &mut egui::Ui| {
-        let result = super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+        let result = super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
+        picked.set(result.selected_ratio.or(picked.get()));
+        pending.set(focus_pending);
         popup_id.set(Some(egui::Popup::default_response_id(&result.response)));
     };
     harness.settle(3, &mut show);
@@ -728,10 +741,14 @@ fn custom_input_valid_invalid_escape_and_focus_pending() {
         popup_id.get().expect("popup id")
     ));
     assert!(texts(&frame).iter().any(|t| t == "1:75"));
+    assert!(!pending.get(), "the open field must consume the focus request");
+    assert!(harness.ctx.memory(|mem| mem.has_focus(custom_input_id(
+        popup_id.get().expect("popup id")
+    ))));
     harness.key(Key::Escape, &mut show);
     harness.settle(2, &mut show);
     drop(show);
-    assert!(!focus_pending);
+    assert_eq!(picked.get(), None, "Escape must not choose a scale");
     assert!(custom_input.is_none());
     assert!(!egui::Popup::is_id_open(
         &harness.ctx,
@@ -749,12 +766,12 @@ fn custom_hidden_scales_and_empty_groups() {
     catalog.metric.hidden_custom_ratios = vec![75.0];
     catalog.metric.hidden_builtin_ratios = vec![0.5, 1.0, 2.0, 5.0, 10.0];
     let p = picker(48.0, true, &catalog, true);
-    let face = closed_label(p, &FakeHost);
+    let face = closed_label(p, &HOST);
     let mut harness = Harness::new();
     let mut custom_input = None;
     let mut focus_pending = false;
     let mut show = |ui: &mut egui::Ui| {
-        super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+        super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
     };
     harness.settle(2, &mut show);
     open_popup(&mut harness, &face, &mut show);
@@ -780,14 +797,14 @@ fn custom_hidden_scales_and_empty_groups() {
 fn highlight_follows_picked_tab_and_closed_popup_skips_measurement() {
     let catalog = ScaleCatalog::default();
     let p = picker(1.0, true, &catalog, true);
-    let face = closed_label(p, &FakeHost);
+    let face = closed_label(p, &HOST);
     let mut harness = Harness::new();
     let accent = crate::interface_tokens::interface_colors(&harness.ctx).pill_active;
     let mut custom_input = None;
     let mut focus_pending = false;
     let popup_id = Cell::new(None);
     let mut show = |ui: &mut egui::Ui| {
-        let result = super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+        let result = super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
         popup_id.set(Some(egui::Popup::default_response_id(&result.response)));
     };
     harness.settle(4, &mut show);
@@ -835,7 +852,7 @@ fn fit_label_tiers_and_show_in_truncation() {
     let widths = Cell::new((0.0_f32, 0.0_f32, 0.0_f32));
     let results = RefCell::new((String::new(), String::new(), String::new()));
     let mut show = |ui: &mut egui::Ui| {
-        let font = FakeHost.value_font(ui);
+        let font = HOST.value_font(ui);
         let ink = ui.visuals().text_color();
         let measure = |text: &str| {
             ui.painter()
@@ -848,9 +865,9 @@ fn fit_label_tiers_and_show_in_truncation() {
         let head_w = measure(head);
         widths.set((full_w, tight_w, head_w));
         *results.borrow_mut() = (
-            fit_label(ui, &FakeHost, full, full_w + 28.5),
-            fit_label(ui, &FakeHost, full, tight_w + 28.5),
-            fit_label(ui, &FakeHost, full, head_w + 28.5),
+            fit_label(ui, &HOST, full, full_w + 28.5),
+            fit_label(ui, &HOST, full, tight_w + 28.5),
+            fit_label(ui, &HOST, full, head_w + 28.5),
         );
     };
     harness.settle(2, &mut show);
@@ -868,7 +885,7 @@ fn fit_label_tiers_and_show_in_truncation() {
         super::show_in(
             ui,
             p,
-            &FakeHost,
+            &HOST,
             &mut custom_input,
             &mut focus_pending,
             Some(head_w + 28.5),
@@ -881,13 +898,48 @@ fn fit_label_tiers_and_show_in_truncation() {
 }
 
 #[test]
+fn omitted_card_edge_keeps_inverse_fillet_in_both_directions() {
+    for upward in [false, true] {
+        let mut harness = Harness::new();
+        let tab = Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(100.0, 30.0));
+        let edge = if upward { tab.top() } else { tab.bottom() };
+        let frame = harness.frame(Vec::new(), &mut |ui| {
+            let trim = if upward {
+                crate::menu::tab_trim_above_with
+            } else {
+                crate::menu::tab_trim_with
+            };
+            trim(
+                ui,
+                tab,
+                edge,
+                egui::Color32::BLACK,
+                egui::Color32::WHITE,
+                egui::Stroke::new(1.0, egui::Color32::GRAY),
+                None,
+            );
+        });
+        let mut points = Vec::new();
+        for clipped in &frame.shapes {
+            line_points(&clipped.shape, &mut points);
+        }
+        assert!(
+            points.iter().any(|point| {
+                point.x > tab.right() + 1.0 && (point.y - edge).abs() <= 0.5
+            }),
+            "upward={upward}: missing inverse fillet"
+        );
+    }
+}
+
+#[test]
 fn joined_tab_outline_and_solid_fill_in_dark_and_neutral_white() {
     let catalog = ScaleCatalog::default();
     let behind = egui::Color32::from_rgb(255, 0, 255);
     for (theme, palette) in themes() {
         for opens_upward in [true, false] {
             let p = picker(48.0, true, &catalog, opens_upward);
-            let face = closed_label(p, &FakeHost);
+            let face = closed_label(p, &HOST);
             let mut harness = Harness::new();
             apply_theme(&mut harness, &palette);
             let mut custom_input = None;
@@ -907,7 +959,7 @@ fn joined_tab_outline_and_solid_fill_in_dark_and_neutral_white() {
                         );
                     }
                     let result =
-                        super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+                        super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
                     popup_id.set(Some(egui::Popup::default_response_id(&result.response)));
                     button.set(result.response.rect);
                 });
@@ -943,6 +995,13 @@ fn joined_tab_outline_and_solid_fill_in_dark_and_neutral_white() {
             for clipped in &frame.shapes {
                 line_points(&clipped.shape, &mut points);
             }
+            assert!(
+                points.iter().any(|point| {
+                    (point.x - foot.left()).abs() <= 1.0
+                        && (foot.top() - 1.0..=foot.bottom() + 1.0).contains(&point.y)
+                }),
+                "{theme} upward={opens_upward}: missing tab trim"
+            );
             let outline_right = points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
             assert!(
                 outline_right <= body.right() + 1.0,
@@ -966,12 +1025,12 @@ fn one_size_for_all_tabs_and_tall_popup_stays_on_screen() {
         apply_interface_scale(&harness.ctx, InterfaceScale::new(scale));
         apply_text_scale(&harness.ctx, TextScale::new(scale));
         let p = picker(1.0, false, &catalog, true);
-        let face = closed_label(p, &FakeHost);
+        let face = closed_label(p, &HOST);
         let mut custom_input = None;
         let mut focus_pending = false;
         let popup_id = Cell::new(None);
         let mut show = |ui: &mut egui::Ui| {
-            let result = super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+            let result = super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
             popup_id.set(Some(egui::Popup::default_response_id(&result.response)));
         };
         harness.settle(2, &mut show);
@@ -985,18 +1044,19 @@ fn one_size_for_all_tabs_and_tall_popup_stays_on_screen() {
         }
     }
 
+    catalog.metric.custom_ratios.extend((101..=140).map(f64::from));
     for opens_upward in [true, false] {
         let mut harness = Harness::new();
         harness.set_screen_size(Vec2::new(900.0, 240.0));
         apply_interface_scale(&harness.ctx, InterfaceScale::new(150));
         apply_text_scale(&harness.ctx, TextScale::new(150));
         let p = picker(1.0, false, &catalog, opens_upward);
-        let face = closed_label(p, &FakeHost);
+        let face = closed_label(p, &HOST);
         let mut custom_input = Some("1:75".to_owned());
         let mut focus_pending = false;
         let popup_id = Cell::new(None);
         let mut show = |ui: &mut egui::Ui| {
-            let result = super::show(ui, p, &FakeHost, &mut custom_input, &mut focus_pending);
+            let result = super::show(ui, p, &HOST, &mut custom_input, &mut focus_pending);
             popup_id.set(Some(egui::Popup::default_response_id(&result.response)));
         };
         harness.settle(2, &mut show);
@@ -1007,14 +1067,128 @@ fn one_size_for_all_tabs_and_tall_popup_stays_on_screen() {
             .read_response(popup_id.get().expect("popup id"))
             .expect("popup")
             .rect;
-        assert!(rect.height() > screen.height());
-        if opens_upward {
-            assert!(rect.bottom() <= screen.bottom() + 0.5);
-        } else {
-            assert!(rect.top() >= screen.top() - 0.5);
-        }
-        assert!(rect.left() >= screen.left() - 0.5);
+        assert!(
+            screen.expand(0.5).contains_rect(rect),
+            "upward={opens_upward}: popup {rect:?} exceeds screen {screen:?}"
+        );
+
+        harness.frame(
+            vec![
+                Event::PointerMoved(rect.center()),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -3000.0),
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            &mut show,
+        );
+        harness.settle(12, &mut show);
+        let frame = harness.frame(Vec::new(), &mut show);
+        assert!(
+            frame.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text)
+                    if text.galley.text() == "Edit scales…"
+                        && clipped.clip_rect.expand(0.5).contains_rect(
+                            Rect::from_min_size(text.pos, text.galley.size())
+                        )
+                        && screen.expand(0.5).contains_rect(
+                            Rect::from_min_size(text.pos, text.galley.size())
+                        ))
+            }),
+            "upward={opens_upward}: footer must be reachable by scrolling"
+        );
     }
+}
+
+#[test]
+fn host_preset_labels_survive_classification_and_display() {
+    let catalog = ScaleCatalog::default();
+    let imperial = [
+        ScalePreset {
+            label: "¼″ = 1′-0″",
+            ratio: 48.0,
+        },
+        ScalePreset {
+            label: "1″ = 20′",
+            ratio: 240.0,
+        },
+    ];
+    let metric = [ScalePreset {
+        label: "Planning scale",
+        ratio: 50.0,
+    }];
+    let p = ScalePicker {
+        imperial_presets: &imperial,
+        metric_presets: &metric,
+        ..picker(50.0, false, &catalog, false)
+    };
+
+    for (tab, ratio, chip) in [
+        (ScaleTab::Architectural, 48.0, "¼″"),
+        (ScaleTab::Engineering, 240.0, "20′"),
+        (ScaleTab::Metric, 50.0, "Planning scale"),
+    ] {
+        assert!(groups_for(tab, p, &HOST)
+            .iter()
+            .flat_map(|group| &group.entries)
+            .any(|entry| entry.0 == ratio && entry.1 == chip));
+    }
+    assert_eq!(closed_label(p, &HOST), "Planning scale");
+}
+
+#[test]
+fn popup_measurement_refreshes_when_host_content_changes() {
+    let mut catalog = ScaleCatalog::default();
+    catalog.metric.custom_ratios = vec![75.0];
+    let p = ScalePicker {
+        imperial_presets: &[],
+        metric_presets: &[],
+        ..picker(1.0, false, &catalog, false)
+    };
+    let metric = (1..=40)
+        .map(|ratio| ScalePreset {
+            label: "Metric preset",
+            ratio: f64::from(ratio),
+        })
+        .collect::<Vec<_>>();
+    let mut harness = Harness::new();
+    harness.frame(Vec::new(), &mut |ui| {
+        let id = ui.id().with("popup_measurement");
+        let size_before = measured_popup_size(ui, &HOST, p, id, false);
+        let p = ScalePicker {
+            metric_presets: &metric,
+            ..p
+        };
+        let size_after = measured_popup_size(ui, &HOST, p, id, false);
+        assert!(size_after.y > size_before.y);
+        assert_eq!(
+            size_after,
+            measured_popup_size(ui, &HOST, p, id.with("fresh"), false)
+        );
+        let key = id.with("measured_size");
+        let ctx = ui.ctx().clone();
+        let cached_content = || {
+            ctx
+                .data(|data| data.get_temp::<MeasuredPopupSize>(key))
+                .expect("cached size")
+                .content
+        };
+        let before_caption = cached_content();
+        let p = ScalePicker {
+            custom_label: "Enter a custom drawing scale…",
+            ..p
+        };
+        measured_popup_size(ui, &HOST, p, id, false);
+        let before_format = cached_content();
+        assert_ne!(before_caption, before_format);
+
+        let host = FakeHost {
+            custom_metric_label: "Custom 1:75",
+        };
+        measured_popup_size(ui, &host, p, id, false);
+        assert_ne!(before_format, cached_content());
+    });
 }
 
 #[test]
@@ -1039,15 +1213,15 @@ fn pure_helpers_pin_fractions_labels_tabs_and_groups() {
         ScaleTab::Metric
     );
     assert_eq!(
-        scale_full_label(plain, &FakeHost, 180.0, ScaleTab::Engineering),
+        scale_full_label(plain, &HOST, 180.0, ScaleTab::Engineering),
         "1\" = 15'"
     );
     assert_eq!(
-        scale_full_label(plain, &FakeHost, 0.25, ScaleTab::Metric),
+        scale_full_label(plain, &HOST, 0.25, ScaleTab::Metric),
         "4:1"
     );
 
-    let arch: Vec<(&str, usize)> = groups_for(ScaleTab::Architectural, plain, &FakeHost)
+    let arch: Vec<(&str, usize)> = groups_for(ScaleTab::Architectural, plain, &HOST)
         .into_iter()
         .map(|g| (g.heading, g.entries.len()))
         .collect();

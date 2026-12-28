@@ -20,7 +20,10 @@ const CUSTOM_INPUT_WIDTH: f32 = 140.0;
 /// One named scale entry offered by the picker.
 #[derive(Clone, Copy, Debug)]
 pub struct ScalePreset {
-    /// Human-readable label, such as `1/4" = 1'-0"`, `1" = 20'`, or `1:50`.
+    /// Metric captions are displayed as supplied. Imperial labels are equations:
+    /// use `= 1'-0"` for Architectural or `1" =` for Engineering. Straight
+    /// marks, typographic primes, and curly quote marks are accepted. The
+    /// shared part of each imperial equation is drawn once per row.
     pub label: &'static str,
     /// Model units per paper unit (the `N` in `1:N`).
     pub ratio: f64,
@@ -257,35 +260,56 @@ pub fn show_in(
             let frame = crate::menu::menu_frame(ui.ctx());
             let card_fill = frame.fill;
             let card_stroke = frame.stroke;
+            let max_height =
+                (ui.ctx().content_rect().height() - frame.total_margin().sum().y - 1.0).max(1.0);
+            let mut draw_body = |ui: &mut egui::Ui| {
+                ui.set_min_width(size.x);
+                ui.set_max_width(size.x);
+                ui.set_min_height(size.y);
+                let tab_key = popup_id.with("scale_tab");
+                let picked_key = popup_id.with("scale_picked");
+                let mut tab = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<ScaleTab>(tab_key))
+                    .unwrap_or_else(|| opening_tab(picker));
+                let mut picked = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<ScaleTab>(picked_key))
+                    .unwrap_or(tab);
+                popup_body(
+                    ui,
+                    host,
+                    picker,
+                    popup_id,
+                    false,
+                    &mut tab,
+                    &mut picked,
+                    custom_input,
+                    focus_pending,
+                    &mut selected_ratio,
+                    &mut edit_scales,
+                    Some(size.x),
+                );
+            };
             let body = frame
                 .show(ui, |ui| {
-                    ui.set_min_width(size.x);
-                    ui.set_max_width(size.x);
-                    ui.set_min_height(size.y);
-                    let tab_key = popup_id.with("scale_tab");
-                    let picked_key = popup_id.with("scale_picked");
-                    let mut tab = ui
-                        .ctx()
-                        .data(|data| data.get_temp::<ScaleTab>(tab_key))
-                        .unwrap_or_else(|| opening_tab(picker));
-                    let mut picked = ui
-                        .ctx()
-                        .data(|data| data.get_temp::<ScaleTab>(picked_key))
-                        .unwrap_or(tab);
-                    popup_body(
-                        ui,
-                        host,
-                        picker,
-                        popup_id,
-                        false,
-                        &mut tab,
-                        &mut picked,
-                        custom_input,
-                        focus_pending,
-                        &mut selected_ratio,
-                        &mut edit_scales,
-                        Some(size.x),
-                    );
+                    if size.y > max_height {
+                        // Keep the card on-screen and give all rows and the footer
+                        // a scrollable viewport when the content cannot fit.
+                        crate::manager_window::scroll_style(ui, 1.0);
+                        let scroll = &ui.spacing().scroll;
+                        ui.set_width(size.x + scroll.bar_width + scroll.bar_inner_margin);
+                        egui::ScrollArea::vertical()
+                            .id_salt("scale_picker_scroll")
+                            .max_height(max_height)
+                            .auto_shrink([false, false])
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                            )
+                            .show(ui, draw_body);
+                    } else {
+                        draw_body(ui);
+                    }
                 })
                 .response
                 .rect;
@@ -468,7 +492,11 @@ fn popup_body(
         ui.add_space(remaining);
     }
     ui.separator();
-    let custom_seed = closed_label(picker, host);
+    let custom_seed = if opening_tab(picker) == ScaleTab::Metric {
+        host.format_ratio(picker.ratio, false)
+    } else {
+        closed_label(picker, host)
+    };
     match custom_input {
         None => {
             ui.horizontal(|ui| {
@@ -711,19 +739,19 @@ fn groups_for(
                 "Details",
                 arch_presets(picker).filter(|preset| preset.ratio <= 16.0),
                 &imperial_list.hidden_builtin_ratios,
-                |ratio| arch_short(picker, ratio),
+                |preset| imperial_parts(preset.label).unwrap().0.to_owned(),
             ));
             groups.push(preset_group(
                 "Plans and sections",
                 arch_presets(picker).filter(|preset| preset.ratio > 16.0 && preset.ratio < 384.0),
                 &imperial_list.hidden_builtin_ratios,
-                |ratio| arch_short(picker, ratio),
+                |preset| imperial_parts(preset.label).unwrap().0.to_owned(),
             ));
             groups.push(preset_group(
                 "Site and context",
                 arch_presets(picker).filter(|preset| preset.ratio >= 384.0),
                 &imperial_list.hidden_builtin_ratios,
-                |ratio| arch_short(picker, ratio),
+                |preset| imperial_parts(preset.label).unwrap().0.to_owned(),
             ));
             groups.push(your_scales(
                 picker,
@@ -737,7 +765,7 @@ fn groups_for(
                 "Site and context",
                 eng_presets(picker),
                 &imperial_list.hidden_builtin_ratios,
-                |ratio| eng_short(picker, ratio),
+                |preset| imperial_parts(preset.label).unwrap().1.to_owned(),
             ));
             groups.push(your_scales(
                 picker,
@@ -754,7 +782,7 @@ fn groups_for(
                     .iter()
                     .filter(|preset| preset.ratio <= 10.0),
                 &metric_list.hidden_builtin_ratios,
-                |ratio| metric_short(host, ratio),
+                |preset| preset.label.to_owned(),
             ));
             groups.push(preset_group(
                 "Plans and sections",
@@ -763,7 +791,7 @@ fn groups_for(
                     .iter()
                     .filter(|preset| preset.ratio > 10.0 && preset.ratio < 200.0),
                 &metric_list.hidden_builtin_ratios,
-                |ratio| metric_short(host, ratio),
+                |preset| preset.label.to_owned(),
             ));
             groups.push(preset_group(
                 "Site and context",
@@ -772,7 +800,7 @@ fn groups_for(
                     .iter()
                     .filter(|preset| preset.ratio >= 200.0),
                 &metric_list.hidden_builtin_ratios,
-                |ratio| metric_short(host, ratio),
+                |preset| preset.label.to_owned(),
             ));
             groups.push(your_scales(picker, host, metric_list, ScaleTab::Metric));
         }
@@ -784,11 +812,11 @@ fn preset_group<'a>(
     heading: &'static str,
     presets: impl Iterator<Item = &'a ScalePreset>,
     hidden: &[f64],
-    short: impl Fn(f64) -> String,
+    short: impl Fn(&ScalePreset) -> String,
 ) -> ScaleGroup {
     let entries = presets
         .filter(|preset| !ScaleList::contains_ratio(hidden, preset.ratio))
-        .map(|preset| (preset.ratio, short(preset.ratio)))
+        .map(|preset| (preset.ratio, short(preset)))
         .collect();
     ScaleGroup { heading, entries }
 }
@@ -867,18 +895,37 @@ fn tab_of_ratio(
     }
 }
 
+fn imperial_parts(label: &str) -> Option<(&str, &str)> {
+    let (left, right) = label.split_once('=')?;
+    Some((left.trim(), right.trim()))
+}
+
+// Compare only the shared part of an equation. Keep the host's original
+// punctuation and spacing in the part that becomes a chip.
+fn matches_fixed_part(text: &str, fixed: &str) -> bool {
+    text.chars()
+        .filter(|ch| !ch.is_whitespace())
+        .map(|ch| match ch {
+            '′' | '’' | '‘' => '\'',
+            '″' | '”' | '“' => '"',
+            '–' | '−' => '-',
+            ch => ch,
+        })
+        .eq(fixed.chars())
+}
+
 fn arch_presets<'a>(picker: ScalePicker<'a>) -> impl Iterator<Item = &'a ScalePreset> {
-    picker
-        .imperial_presets
-        .iter()
-        .filter(|preset| preset.label.contains("= 1'-0\""))
+    picker.imperial_presets.iter().filter(|preset| {
+        imperial_parts(preset.label).is_some_and(|(_, right)| matches_fixed_part(right, "1'-0\""))
+    })
 }
 
 fn eng_presets<'a>(picker: ScalePicker<'a>) -> impl Iterator<Item = &'a ScalePreset> {
-    picker
-        .imperial_presets
-        .iter()
-        .filter(|preset| preset.label.starts_with("1\" = ") && !preset.label.contains("1'-0\""))
+    picker.imperial_presets.iter().filter(|preset| {
+        imperial_parts(preset.label).is_some_and(|(left, right)| {
+            matches_fixed_part(left, "1\"") && !matches_fixed_part(right, "1'-0\"")
+        })
+    })
 }
 
 fn same_ratio(a: f64, b: f64) -> bool {
@@ -886,29 +933,23 @@ fn same_ratio(a: f64, b: f64) -> bool {
 }
 
 fn arch_short(picker: ScalePicker<'_>, ratio: f64) -> String {
-    if let Some(preset) = arch_presets(picker).find(|preset| same_ratio(preset.ratio, ratio)) {
-        preset
-            .label
-            .split(" = ")
-            .next()
-            .unwrap_or(preset.label)
-            .to_owned()
-    } else {
-        format!("{}\"", format_fraction(12.0 / ratio))
-    }
+    arch_presets(picker)
+        .find(|preset| same_ratio(preset.ratio, ratio))
+        .and_then(|preset| imperial_parts(preset.label))
+        .map_or_else(
+            || format!("{}\"", format_fraction(12.0 / ratio)),
+            |(left, _)| left.to_owned(),
+        )
 }
 
 fn eng_short(picker: ScalePicker<'_>, ratio: f64) -> String {
-    if let Some(preset) = eng_presets(picker).find(|preset| same_ratio(preset.ratio, ratio)) {
-        preset
-            .label
-            .split(" = ")
-            .nth(1)
-            .unwrap_or(preset.label)
-            .to_owned()
-    } else {
-        format!("{}'", format_fraction(ratio / 12.0))
-    }
+    eng_presets(picker)
+        .find(|preset| same_ratio(preset.ratio, ratio))
+        .and_then(|preset| imperial_parts(preset.label))
+        .map_or_else(
+            || format!("{}'", format_fraction(ratio / 12.0)),
+            |(_, right)| right.to_owned(),
+        )
 }
 
 fn metric_short(host: &dyn ScalePickerHost, ratio: f64) -> String {
@@ -944,7 +985,14 @@ fn scale_full_label(
                 format!("1\" = {}'", format_fraction(ratio / 12.0))
             }
         }
-        ScaleTab::Metric => host.format_ratio(ratio, false),
+        ScaleTab::Metric => picker
+            .metric_presets
+            .iter()
+            .find(|preset| same_ratio(preset.ratio, ratio))
+            .map_or_else(
+                || host.format_ratio(ratio, false),
+                |preset| preset.label.to_owned(),
+            ),
     }
 }
 
@@ -972,11 +1020,8 @@ fn format_fraction(value: f64) -> String {
 /// One cached pop-up measurement and every input it was made from.
 #[derive(Clone)]
 struct MeasuredPopupSize {
-    catalog: ScaleCatalog,
+    content: u64,
     custom_open: bool,
-    editable: bool,
-    imperial: bool,
-    scale_bits: u64,
     zoom_bits: u32,
     pixels_per_point_bits: u32,
     style: egui::Style,
@@ -987,18 +1032,15 @@ struct MeasuredPopupSize {
 impl MeasuredPopupSize {
     fn still_matches(
         &self,
-        picker: ScalePicker<'_>,
+        content: u64,
         custom_open: bool,
         style: &egui::Style,
         fonts: u64,
         zoom_bits: u32,
         pixels_per_point_bits: u32,
     ) -> bool {
-        self.catalog == *picker.catalog
+        self.content == content
             && self.custom_open == custom_open
-            && self.editable == picker.editable
-            && self.imperial == picker.imperial
-            && self.scale_bits == picker.ratio.to_bits()
             && self.zoom_bits == zoom_bits
             && self.pixels_per_point_bits == pixels_per_point_bits
             && self.fonts == fonts
@@ -1026,6 +1068,41 @@ fn font_fingerprint(ctx: &egui::Context) -> u64 {
     })
 }
 
+/// Fingerprint what the host actually gives the layout, including formatted
+/// custom ratios and heading typography that can change outside egui's style.
+fn popup_content_fingerprint(
+    ui: &egui::Ui,
+    host: &dyn ScalePickerHost,
+    picker: ScalePicker<'_>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    picker.editable.hash(&mut hasher);
+    if picker.editable {
+        picker.custom_label.hash(&mut hasher);
+        for tab in ScaleTab::ALL {
+            tab.hash(&mut hasher);
+            for group in groups_for(tab, picker, host) {
+                if group.entries.is_empty() {
+                    continue;
+                }
+                let heading = egui::WidgetText::from(host.heading_text(group.heading)).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                );
+                heading.job.hash(&mut hasher);
+                group.entries.len().hash(&mut hasher);
+                for (_, label) in group.entries {
+                    label.hash(&mut hasher);
+                }
+            }
+        }
+    }
+    hasher.finish()
+}
+
 /// The largest size any tab needs, measured in the real context with its
 /// fonts, zoom, and style. Cached until an input changes.
 fn measured_popup_size(
@@ -1037,6 +1114,7 @@ fn measured_popup_size(
 ) -> egui::Vec2 {
     let ctx = ui.ctx().clone();
     let fonts = font_fingerprint(&ctx);
+    let content = popup_content_fingerprint(ui, host, picker);
     // Read these before entering `data`/`data_mut`: those hold the context lock.
     let zoom_bits = ctx.zoom_factor().to_bits();
     let pixels_per_point_bits = ctx.pixels_per_point().to_bits();
@@ -1044,7 +1122,7 @@ fn measured_popup_size(
     let key = popup_id.with("measured_size");
     if let Some(cached) = ctx.data(|data| data.get_temp::<MeasuredPopupSize>(key)) {
         if cached.still_matches(
-            picker,
+            content,
             custom_open,
             &style,
             fonts,
@@ -1082,11 +1160,8 @@ fn measured_popup_size(
         data.insert_temp(
             key,
             MeasuredPopupSize {
-                catalog: picker.catalog.clone(),
+                content,
                 custom_open,
-                editable: picker.editable,
-                imperial: picker.imperial,
-                scale_bits: picker.ratio.to_bits(),
                 zoom_bits,
                 pixels_per_point_bits,
                 style,

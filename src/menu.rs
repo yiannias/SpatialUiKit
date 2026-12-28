@@ -562,8 +562,8 @@ pub fn tab_trim_with(
     card_right: Option<f32>,
 ) {
     let painter = ui.painter();
+    let flush = card_right.is_some_and(|right| (right - tab.right()).abs() < 1.0);
     let card_right = card_right.unwrap_or(tab.right());
-    let flush = (card_right - tab.right()).abs() < 1.0;
     // Open the seam: hide the card's top stroke under the tab...
     painter.rect_filled(
         egui::Rect::from_min_max(
@@ -619,8 +619,8 @@ pub fn tab_trim_above_with(
     card_right: Option<f32>,
 ) {
     let painter = ui.painter();
+    let flush = card_right.is_some_and(|right| (right - tab.right()).abs() < 1.0);
     let card_right = card_right.unwrap_or(tab.right());
-    let flush = (card_right - tab.right()).abs() < 1.0;
     // Open the seam: hide the card's bottom stroke over the tab...
     painter.rect_filled(
         egui::Rect::from_min_max(
