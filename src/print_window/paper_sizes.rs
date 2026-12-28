@@ -282,6 +282,37 @@ impl PrintDialog {
     }
 }
 
+/// Match the host footer's primary fill and its contrast against the panel.
+fn done_colors(ui: &egui::Ui) -> (egui::Color32, egui::Color32) {
+    let theme = crate::interface_tokens::theme_colors(ui);
+    let fill = theme.map_or(ui.visuals().selection.bg_fill, |c| c.primary);
+    let surface = ui.visuals().panel_fill.to_opaque();
+    let opacity = if ui.is_enabled() {
+        1.0
+    } else {
+        ui.visuals().disabled_alpha()
+    };
+    let seen =
+        |c: egui::Color32| surface.lerp_to_gamma(c.to_opaque(), opacity * f32::from(c.a()) / 255.);
+    let shown = seen(fill);
+    let reads = |ink| crate::os_style::contrast_ratio(seen(ink), shown);
+    let black = shown.gamma_multiply(0.).to_opaque();
+    let white = crate::interface_tokens::InterfaceColors::DARK
+        .text_strong
+        .to_opaque();
+    let preferred = theme.map_or(black, |c| c.text_strong.to_opaque());
+    let floor = if ui.is_enabled() { 4.5 } else { 3.0 };
+    let ink = if reads(preferred) >= floor {
+        preferred
+    } else {
+        [preferred, black, white]
+            .into_iter()
+            .max_by(|a, b| reads(*a).total_cmp(&reads(*b)))
+            .unwrap_or(white)
+    };
+    (fill, ink)
+}
+
 /// Stable settings key for the paper editor's independent zoom.
 pub const PAPER_SIZES_ZOOM_KEY: &str = "paper_sizes";
 
@@ -292,6 +323,27 @@ pub fn render_paper_sizes_window(
     persisted_scale: f32,
     host: &dyn PrintHost,
 ) -> Option<f32> {
+    floating_editor(ctx, dialog, persisted_scale, host, false)
+}
+
+pub(super) fn pointer_over_editor(ui: &egui::Ui) -> bool {
+    let id = egui::Id::unique(("sdb_tab_zoom_rect", PAPER_SIZES_ZOOM_KEY));
+    let previous = ui.data(|d| d.get_temp::<egui::Rect>(id));
+    ui.input(|i| {
+        i.pointer
+            .hover_pos()
+            .zip(previous)
+            .is_some_and(|(p, r)| r.contains(p))
+    })
+}
+
+pub(super) fn floating_editor(
+    ctx: &egui::Context,
+    dialog: &mut PrintDialog,
+    persisted_scale: f32,
+    host: &dyn PrintHost,
+    keyboard_taken: bool,
+) -> Option<f32> {
     let mut changed = None;
     egui::Window::new("Paper Sizes")
         .order(crate::layers::Layer::Floating.order())
@@ -299,7 +351,7 @@ pub fn render_paper_sizes_window(
         .default_pos([20.0, 20.0])
         .fixed_size([720.0, 766.0])
         .show(ctx, |ui| {
-            changed = paper_sizes_contents(ui, dialog, persisted_scale, host, false);
+            changed = editor_contents(ui, dialog, persisted_scale, host, false, keyboard_taken);
         });
     changed
 }
@@ -312,6 +364,17 @@ pub fn paper_sizes_contents(
     persisted_scale: f32,
     host: &dyn PrintHost,
     native: bool,
+) -> Option<f32> {
+    editor_contents(ui, dialog, persisted_scale, host, native, false)
+}
+
+fn editor_contents(
+    ui: &mut egui::Ui,
+    dialog: &mut PrintDialog,
+    persisted_scale: f32,
+    host: &dyn PrintHost,
+    native: bool,
+    keyboard_taken: bool,
 ) -> Option<f32> {
     let mut changed_scale = None;
     let mut close_requested = false;
@@ -367,9 +430,13 @@ pub fn paper_sizes_contents(
             let scale = crate::window_zoom::input_with_ids(
                 ui,
                 previous,
-                saved,
+                saved.clamp(
+                    *crate::window_zoom::RANGE.start(),
+                    *crate::window_zoom::RANGE.end(),
+                ),
                 egui::Id::unique(("sdb_tab_zoom_latest", key)),
                 egui::Id::unique(("sdb_tab_zoom_normal_hold", key)),
+                keyboard_taken || host.paper_sizes_keyboard_taken(ui.ctx()),
             );
             changed_scale = (scale != saved).then_some(scale);
             ui.scope_builder(egui::UiBuilder::new().max_rect(region), |ui| {
@@ -420,7 +487,10 @@ pub fn paper_sizes_contents(
                 {
                     dialog.enabled_standard = default_enabled_names();
                 }
-                if manager::footer_button(ui, done, 1., 1., "Done", true, true).clicked() {
+                let colors = done_colors(ui);
+                if manager::footer_button_with_colors(ui, done, 1., 1., "Done", Some(colors), true)
+                    .clicked()
+                {
                     dialog.editing_sizes = false;
                 }
             });

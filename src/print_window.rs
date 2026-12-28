@@ -626,6 +626,10 @@ mod tests;
 
 /// Host services used by print controls. All lengths cross this boundary in millimeters.
 pub trait PrintHost {
+    /// Include any field claim that survives focus loss in the editor viewport.
+    fn paper_sizes_keyboard_taken(&self, ctx: &egui::Context) -> bool {
+        ctx.egui_wants_keyboard_input()
+    }
     /// Use the document's precision and optional unit suffix for paper dimensions.
     fn length_text(&self, mm: f64, suffix: bool) -> String;
     /// Accept the same unit expressions as the host's length fields.
@@ -646,8 +650,8 @@ pub trait PrintHost {
 
 mod window;
 pub use window::{
-    render_window, render_window_header, AreaOptions, MainPrintHost, PrintOutcome,
-    PRINT_TAB_ZOOM_KEY,
+    render_window, render_window_header, AreaOptions, MainPrintHost, PaperSizesWindow,
+    PrintOutcome, PRINT_TAB_ZOOM_KEY,
 };
 
 fn bold_heading(ui: &egui::Ui, text: &str, font: egui::FontId) -> egui::RichText {

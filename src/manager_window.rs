@@ -334,6 +334,16 @@ impl<'a> ManagerWindow<'a> {
         ui: &mut Ui,
         body: impl FnOnce(&mut Ui, &mut ManagerBody) -> BodyState,
     ) -> ManagerOutput {
+        self.show_with_zoom_region(ui, ui.available_rect_before_wrap(), body)
+    }
+
+    /// Exclude an overlaid editor from the parent window's zoom handling.
+    pub(crate) fn show_with_zoom_region(
+        self,
+        ui: &mut Ui,
+        zoom_region: Rect,
+        body: impl FnOnce(&mut Ui, &mut ManagerBody) -> BodyState,
+    ) -> ManagerOutput {
         let ManagerWindow {
             id,
             saved_zoom,
@@ -345,7 +355,7 @@ impl<'a> ManagerWindow<'a> {
             extra,
         } = self;
         let window = ui.available_rect_before_wrap();
-        let zoom = window_zoom::input(ui, id, window, saved_zoom);
+        let zoom = window_zoom::input(ui, id, zoom_region, saved_zoom);
         let mut out = ManagerOutput {
             zoom: (zoom != saved_zoom).then_some(zoom),
             ..Default::default()
@@ -549,6 +559,28 @@ pub(crate) fn footer_button(
     primary: bool,
     enabled: bool,
 ) -> Response {
+    let c = colors(ui);
+    footer_button_with_colors(
+        ui,
+        rect,
+        zoom,
+        scale,
+        label,
+        primary.then_some((c.primary, c.text_strong)),
+        enabled,
+    )
+}
+
+/// Keep shared geometry for actions that supply their own fill and ink.
+pub(crate) fn footer_button_with_colors(
+    ui: &mut Ui,
+    rect: Rect,
+    zoom: f32,
+    scale: f32,
+    label: &str,
+    primary: Option<(Color32, Color32)>,
+    enabled: bool,
+) -> Response {
     let radius = 6.0 * scale;
     let c = colors(ui);
     // Centred, or a button wider than its caption draws it at the left.
@@ -559,15 +591,15 @@ pub(crate) fn footer_button(
         .scope_builder(builder, |ui| {
             ui.spacing_mut().button_padding = Vec2::ZERO;
             let mut text = RichText::new(label);
-            if primary {
-                text = text.color(c.text_strong);
+            if let Some((_, ink)) = primary {
+                text = text.color(ink);
             }
             let mut button = Button::new(text)
                 .min_size(rect.size())
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(radius.round() as u8));
-            if primary {
-                button = button.fill(c.primary);
+            if let Some((fill, _)) = primary {
+                button = button.fill(fill);
             }
             ui.add_enabled(enabled, button)
         })

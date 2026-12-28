@@ -13,8 +13,31 @@ pub struct AreaOptions {
     pub editable: bool,
 }
 
+/// Result of asking the host to present the modeless paper editor.
+pub enum PaperSizesWindow {
+    /// Let the kit show the floating editor inside Print.
+    Embedded,
+    /// The host owns a separate window and draws [`paper_sizes_contents`] there.
+    Native {
+        /// The native title bar requested closure of the editor alone.
+        closed: bool,
+        /// A new editor zoom for the host to persist.
+        zoom: Option<f32>,
+    },
+}
+
 /// Additional services needed by the main print window, beyond paper editing.
 pub trait MainPrintHost: PrintHost {
+    /// Called each frame while editing. Native hosts open or update their own
+    /// window and report its close request here. Done clears editing_sizes.
+    fn paper_sizes_window(
+        &mut self,
+        _ctx: &egui::Context,
+        _dialog: &mut PrintDialog,
+        _saved: f32,
+    ) -> PaperSizesWindow {
+        PaperSizesWindow::Embedded
+    }
     /// Supply the source's area choices without exposing drawing types.
     fn print_area(&self) -> AreaOptions;
     /// Apply a menu choice to the host's drawing state.
@@ -87,6 +110,13 @@ pub fn render_window(
 
     let mut outcome = PrintOutcome::default();
     let window_id = ui.make_persistent_id("print_manager_window");
+    // A floating editor owns zoom gestures over its region before the
+    // underlying manager gets a chance to consume the same shortcuts.
+    let zoom_region = if dialog.editing_sizes && paper_sizes::pointer_over_editor(ui) {
+        egui::Rect::NOTHING
+    } else {
+        ui.available_rect_before_wrap()
+    };
     let output = ManagerWindow::new(window_id, persisted_scale)
         .footer(Footer {
             close: "Close",
@@ -95,7 +125,7 @@ pub fn render_window(
             message: "",
             ..Default::default()
         })
-        .show(ui, |ui, body| {
+        .show_with_zoom_region(ui, zoom_region, |ui, body| {
             // One height for every field, dropdown, number field and button in
             // the form: the shared row-control height (22 at 100%, taller when
             // the text is), never a private 34.
@@ -853,8 +883,17 @@ fn render_setup_column(
                 host.extra_rows(rows, ui, dialog);
             });
             if dialog.editing_sizes {
-                outcome.paper_sizes_zoom =
-                    render_paper_sizes_window(ui.ctx(), dialog, paper_sizes_scale, host);
+                outcome.paper_sizes_zoom = match host.paper_sizes_window(ui.ctx(), dialog, paper_sizes_scale) {
+                    PaperSizesWindow::Embedded => paper_sizes::floating_editor(
+                        ui.ctx(), dialog, paper_sizes_scale, host, host.keyboard_taken(ui.ctx()),
+                    ),
+                    PaperSizesWindow::Native { closed, zoom } => {
+                        if closed {
+                            dialog.editing_sizes = false;
+                        }
+                        zoom
+                    }
+                };
             }
 
             print_group(ui, "print_colors_group", "Colors", |rows, ui| {

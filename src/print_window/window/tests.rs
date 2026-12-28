@@ -4,6 +4,9 @@ use egui::{vec2, Event, Key, Modifiers, Pos2, Rect, Shape};
 #[derive(Default)]
 struct FakeHost {
     taken: bool,
+    native: Option<egui::Context>,
+    native_close: bool,
+    native_frames: usize,
     preview: Option<Rect>,
     area: usize,
     whole_sheet: bool,
@@ -26,6 +29,40 @@ impl PrintHost for FakeHost {
 }
 
 impl MainPrintHost for FakeHost {
+    fn paper_sizes_window(
+        &mut self,
+        _: &egui::Context,
+        dialog: &mut PrintDialog,
+        saved: f32,
+    ) -> PaperSizesWindow {
+        let Some(ctx) = self.native.clone() else {
+            return PaperSizesWindow::Embedded;
+        };
+        self.native_frames += 1;
+        let mut zoom = None;
+        if !self.native_close {
+            let out = crate::layout_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(760., 820.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    zoom = paper_sizes_contents(ui, dialog, saved, self, true);
+                },
+            ));
+            let has = |label: &str| {
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()==label))
+            };
+            assert!(has("Done"));
+            assert!(!has("Paper Sizes") && !has("×"));
+        }
+        PaperSizesWindow::Native {
+            closed: self.native_close,
+            zoom,
+        }
+    }
     fn draw_preview(
         &mut self,
         ui: &mut egui::Ui,
@@ -132,6 +169,7 @@ struct Harness {
     dialog: PrintDialog,
     time: f64,
     scale: f32,
+    paper_zoom: f32,
     size: egui::Vec2,
     labels: Vec<(String, Rect)>,
 }
@@ -144,6 +182,7 @@ impl Harness {
             host: FakeHost::default(),
             dialog: PrintDialog::seed(&PaperSize::standard_sizes(), &[], &[], true, None),
             scale,
+            paper_zoom: 1.,
             size: vec2(1360., 860.),
             time: 0.,
             labels: vec![],
@@ -173,7 +212,13 @@ impl Harness {
                     ..Default::default()
                 },
                 |ui| {
-                    result = render_window(ui, &mut self.dialog, self.scale, 1., &mut self.host);
+                    result = render_window(
+                        ui,
+                        &mut self.dialog,
+                        self.scale,
+                        self.paper_zoom,
+                        &mut self.host,
+                    );
                 },
             ),
         );
@@ -494,4 +539,56 @@ fn scale_menu_with_five_recents_reaches_both_custom_choices() {
             }
         }
     }
+}
+
+#[test]
+fn paper_zoom_respects_a_field_claim_after_focus_is_lost() {
+    let mut h = Harness::new(1.);
+    h.dialog.editing_sizes = true;
+    h.paper_zoom = 1.25;
+    h.host.taken = true;
+    for _ in 0..4 {
+        h.frame(vec![]);
+    }
+    let pos = h.rect("Search paper sizes").center();
+    h.frame(vec![Event::PointerMoved(pos)]);
+    assert!(!h.ctx.egui_wants_keyboard_input());
+    let reset = |pressed| Event::Key {
+        key: Key::Num0,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    assert_eq!(h.frame(vec![reset(true)]).paper_sizes_zoom, None);
+    h.frame(vec![reset(false)]);
+    h.host.taken = false;
+    assert_eq!(h.frame(vec![reset(true)]).paper_sizes_zoom, Some(1.));
+}
+
+#[test]
+fn native_editor_opens_separately_and_title_bar_close_stays_closed() {
+    let mut h = Harness::new(1.);
+    h.host.native = Some(egui::Context::default());
+    h.paper_zoom = 2.;
+    h.frame(vec![]);
+    let paper = paper_size_label(&h.dialog.sizes[h.dialog.chosen], h.dialog.landscape);
+    h.click(&paper);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    h.scroll_down(h.rect("ARCH D · 36 × 24 in").center());
+    h.click("Edit paper sizes…");
+    assert_eq!(h.frame(vec![]).paper_sizes_zoom, Some(1.5));
+    assert!(h.dialog.editing_sizes && h.host.native_frames > 0);
+    assert!(!h
+        .labels
+        .iter()
+        .any(|(t, _)| t == "Paper Sizes" || t == "Done"));
+    h.host.native_close = true;
+    let out = h.frame(vec![]);
+    assert!(!out.close && !h.dialog.editing_sizes);
+    let count = h.host.native_frames;
+    h.frame(vec![]);
+    assert_eq!(h.host.native_frames, count);
 }
