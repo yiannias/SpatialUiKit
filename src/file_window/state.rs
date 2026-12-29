@@ -1,6 +1,6 @@
 use super::{
     validate_file_name, Direction, DirectoryEntry, EntryFilter, FileNameError, FileType,
-    NavHistory, Sort, SortKey,
+    NavHistory, SaveExtension, Sort, SortKey,
 };
 use std::{
     collections::HashMap,
@@ -159,11 +159,16 @@ impl<K: Ord, P, T> FileWindowState<K, P, T> {
 
     /// A typed Open name stays literal. Save recognizes standard and host suffixes.
     pub fn target(&self, known: &[&str]) -> Result<PathBuf, FileNameError> {
+        self.target_with(SaveExtension::Known(known))
+    }
+
+    /// Propose the typed path using the host's save suffix policy.
+    pub fn target_with(&self, policy: SaveExtension<'_>) -> Result<PathBuf, FileNameError> {
         validate_file_name(&self.file_name)?;
         let folder = self.history.current();
         match (&self.mode, self.types.get(self.type_index)) {
             (Mode::Save(_), Some(kind)) => {
-                Ok(folder.join(kind.apply_extension(&self.file_name, known)))
+                Ok(folder.join(kind.apply_extension_with(&self.file_name, policy)))
             }
             _ => Ok(folder.join(&self.file_name)),
         }

@@ -26,7 +26,10 @@ mod state;
 mod view;
 
 pub use listing::{format_size, DirectoryEntry, EntryFilter, Sort, SortKey};
-pub use names::{decide_save, validate_file_name, FileNameError, FileType, SaveDecision};
+pub use names::{
+    decide_save, decide_save_with, validate_file_name, FileNameError, FileType, SaveDecision,
+    SaveExtension,
+};
 pub use navigation::{
     collapse_segments_by_width, pathbar_segments, Direction, NavHistory, PathSegment,
 };

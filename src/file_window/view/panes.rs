@@ -155,7 +155,11 @@ pub(super) fn places<H: FileWindowHost>(
                         pos2(x - 12.0 * z, y),
                         15.0 * z,
                         icon,
-                        if item.starred { host.accent(ui) } else { dim },
+                        if item.starred {
+                            host.sidebar_star_ink(ui)
+                        } else {
+                            dim
+                        },
                     );
                     let text = label(ui, &response, &item.label, 13.0 * z, header.right() - x);
                     let color = if current {

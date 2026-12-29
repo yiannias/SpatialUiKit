@@ -360,7 +360,7 @@ pub(super) fn footer<H: FileWindowHost>(
     );
     match host.footer_actions(ui, strip, z) {
         Some(FooterAction::Cancel) => out.events.push(FileWindowEvent::Cancel),
-        Some(FooterAction::Primary) => match state.target(host.known_extensions()) {
+        Some(FooterAction::Primary) => match state.target_with(host.save_extension()) {
             Err(error) => state.error = Some(error.to_string()),
             Ok(path) if state.is_save() => out.events.push(FileWindowEvent::Save(path)),
             Ok(path) => out.events.push(FileWindowEvent::Open(path)),

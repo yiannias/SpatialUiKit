@@ -108,6 +108,14 @@ pub trait FileWindowHost: Sized {
     fn known_extensions(&self) -> &[&str] {
         &[]
     }
+    /// Select how the footer normalizes typed names in Save mode.
+    fn save_extension(&self) -> super::SaveExtension<'_> {
+        super::SaveExtension::Known(self.known_extensions())
+    }
+    /// Color the stars in the places sidebar independently of the toolbar.
+    fn sidebar_star_ink(&self, ui: &Ui) -> Color32 {
+        self.accent(ui)
+    }
     /// Human-readable name of a file category.
     fn kind_label(&self, kind: &Self::Kind) -> &str;
     /// Short fallback when a file has no thumbnail.

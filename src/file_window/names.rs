@@ -19,6 +19,15 @@ const SAVE_SUFFIXES: &[&str] = &[
     "pat", "pdf", "png", "sds", "stb", "sv$", "svg", "tif", "tiff", "txt", "webp",
 ];
 
+/// Which final suffix a save picker may replace.
+#[derive(Clone, Copy, Debug)]
+pub enum SaveExtension<'a> {
+    /// Replace standard file suffixes and any additional host suffixes.
+    Known(&'a [&'a str]),
+    /// Replace every final extension. A leading dot alone still names a dotfile.
+    Any,
+}
+
 impl FileType {
     /// Opening accepts every extension in the group.
     pub fn filter(&self) -> EntryFilter {
@@ -28,6 +37,11 @@ impl FileType {
     /// Saving uses the first suffix. Host endings supplement the standard
     /// formats and backups. Unrecognized endings such as revisions stay intact.
     pub fn apply_extension(&self, name: &str, known: &[&str]) -> String {
+        self.apply_extension_with(name, SaveExtension::Known(known))
+    }
+
+    /// Normalize a save name using the selected suffix replacement policy.
+    pub fn apply_extension_with(&self, name: &str, policy: SaveExtension<'_>) -> String {
         let first = self.extensions.split(';').next().unwrap_or_default();
         let suffix = first.trim_start_matches('.');
         if suffix.is_empty() {
@@ -37,12 +51,15 @@ impl FileType {
         let replace = path
             .extension()
             .and_then(|s| s.to_str())
-            .is_some_and(|ext| {
-                ext.eq_ignore_ascii_case(suffix)
-                    || SAVE_SUFFIXES
-                        .iter()
-                        .chain(known)
-                        .any(|k| k.trim_start_matches('.').eq_ignore_ascii_case(ext))
+            .is_some_and(|ext| match policy {
+                SaveExtension::Any => true,
+                SaveExtension::Known(known) => {
+                    ext.eq_ignore_ascii_case(suffix)
+                        || SAVE_SUFFIXES
+                            .iter()
+                            .chain(known)
+                            .any(|k| k.trim_start_matches('.').eq_ignore_ascii_case(ext))
+                }
             });
         let mut base = name;
         if replace {
@@ -156,8 +173,19 @@ pub fn decide_save(
     known: &[&str],
     exists: impl FnOnce(&Path) -> bool,
 ) -> Result<SaveDecision, FileNameError> {
+    decide_save_with(folder, name, kind, SaveExtension::Known(known), exists)
+}
+
+/// Check for an existing file after applying the save picker's suffix policy.
+pub fn decide_save_with(
+    folder: &Path,
+    name: &str,
+    kind: &FileType,
+    policy: SaveExtension<'_>,
+    exists: impl FnOnce(&Path) -> bool,
+) -> Result<SaveDecision, FileNameError> {
     validate_file_name(name)?;
-    let path = folder.join(kind.apply_extension(name, known));
+    let path = folder.join(kind.apply_extension_with(name, policy));
     Ok(if exists(&path) {
         SaveDecision::NeedsReplaceConfirmation(path)
     } else {
