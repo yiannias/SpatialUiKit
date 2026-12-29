@@ -1,7 +1,8 @@
 //! The centered framed message box shown while the bottom panel is folded
 //! (SDB TASK-974, TASK-921). It holds the running command's prompt and newest
-//! line, a fading message, or a long-operation notice. Painted only, never
-//! interacted with, so it takes no clicks from the drawing.
+//! line, a fading message, or a long-operation notice. [`paint`] is painted only,
+//! never interacted with, so it takes no clicks from the drawing. A load with
+//! steps and Cancel is [`loading_notice`].
 //!
 //! The host keeps the folded panel's rect, the cards to keep out of, and the
 //! Escape key (it also dismisses its own notes). The kit keeps the line
@@ -12,6 +13,9 @@ use std::time::Instant;
 
 use crate::command_status_panel::{FeedEntry, FEED_FADE_SECS, FEED_HOLD_SECS};
 use crate::layers::Layer;
+
+mod loading;
+pub use loading::*;
 
 #[cfg(test)]
 mod tests;

@@ -80,6 +80,9 @@ mod pictures {
     mod setting_rows {
         mod tests;
     }
+    mod loading {
+        mod tests;
+    }
 }
 pub mod path_strip;
 mod pod_handle;
