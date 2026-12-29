@@ -34,6 +34,8 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
+use crate::tooltips::ResponseTooltipExt;
+
 mod bottom_line;
 mod collapse_pill;
 mod edges;
@@ -858,6 +860,45 @@ pub fn context_menu_with(
     on_reset: impl FnOnce(),
     on_hide: impl FnOnce(),
 ) {
+    let reset = ResetRow::default();
+    context_menu_with_reset(
+        response,
+        opacity,
+        show_history,
+        rows,
+        reset,
+        on_reset,
+        on_hide,
+    );
+}
+
+/// The words of the menu's reset row, from the app.
+#[derive(Clone, Copy, Debug)]
+pub struct ResetRow<'a> {
+    pub words: &'a str,
+    /// The hover hint, or empty for none.
+    pub hover: &'a str,
+}
+
+impl Default for ResetRow<'_> {
+    fn default() -> Self {
+        Self {
+            words: "Reset position",
+            hover: "",
+        }
+    }
+}
+
+/// [`context_menu_with`] where the app words the reset row.
+pub fn context_menu_with_reset(
+    response: &egui::Response,
+    opacity: &mut f32,
+    show_history: &mut bool,
+    rows: impl FnOnce(&mut egui::Ui),
+    reset: ResetRow<'_>,
+    on_reset: impl FnOnce(),
+    on_hide: impl FnOnce(),
+) {
     response.context_menu(|ui| {
         ui.add(
             egui::Slider::new(opacity, 0.25..=1.0)
@@ -866,7 +907,11 @@ pub fn context_menu_with(
         );
         ui.checkbox(show_history, "Show history");
         rows(ui);
-        if ui.button("Reset position").clicked() {
+        let mut row = ui.button(reset.words);
+        if !reset.hover.is_empty() {
+            row = row.hover_hint(reset.hover);
+        }
+        if row.clicked() {
             on_reset();
             ui.close();
         }
@@ -880,6 +925,87 @@ pub fn context_menu_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Right-clicks a target, then runs `menu` through the frames that follow.
+    /// `at` picks a row's words to move to and click. Returns every text of
+    /// the last frame with its middle.
+    fn open_menu(
+        menu: &dyn Fn(&egui::Response),
+        at: Option<&str>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut run = |events: Vec<egui::Event>| {
+            time += 0.5;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(vp(600.0, 400.0)),
+                events,
+                ..Default::default()
+            };
+            let out = crate::layout_output(ctx.run_ui(input, |ui| {
+                let target = ui.allocate_response(egui::vec2(100.0, 100.0), egui::Sense::click());
+                menu(&target);
+            }));
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        t.visual_bounding_rect().center(),
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let button = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let target = egui::pos2(20.0, 20.0);
+        let secondary = egui::PointerButton::Secondary;
+        run(vec![egui::Event::PointerMoved(target)]);
+        run(vec![button(target, secondary, true)]);
+        run(vec![button(target, secondary, false)]);
+        let shown = run(vec![]);
+        let Some(words) = at else {
+            return shown;
+        };
+        let row = shown.iter().find(|t| t.0 == words).expect("the row").1;
+        run(vec![egui::Event::PointerMoved(row)]);
+        // Held still, so a hover hint shows.
+        run(vec![]);
+        let hovered = run(vec![]);
+        let primary = egui::PointerButton::Primary;
+        run(vec![button(row, primary, true)]);
+        run(vec![button(row, primary, false)]);
+        hovered
+    }
+
+    #[test]
+    fn the_reset_row_keeps_its_words_and_takes_the_apps() {
+        let resets = std::cell::Cell::new(0);
+        let count = || resets.set(resets.get() + 1);
+        let usual = |r: &egui::Response| {
+            context_menu_with(r, &mut 1.0, &mut true, |_| {}, count, || {});
+        };
+        open_menu(&usual, Some("Reset position"));
+        assert_eq!(resets.get(), 1);
+
+        let worded = |r: &egui::Response| {
+            let reset = ResetRow {
+                words: "Put it back",
+                hover: "Back to the corner",
+            };
+            context_menu_with_reset(r, &mut 1.0, &mut true, |_| {}, reset, count, || {});
+        };
+        let shown = open_menu(&worded, Some("Put it back"));
+        assert_eq!(resets.get(), 2);
+        assert!(shown.iter().any(|t| t.0 == "Back to the corner"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t.0 == "Reset position"), "{shown:?}");
+    }
 
     /// WCAG relative luminance of an sRGB color.
     fn luminance(c: egui::Color32) -> f32 {

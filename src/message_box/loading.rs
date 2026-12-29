@@ -1,5 +1,5 @@
 //! The message box's clickable form: what a long load is doing, step by step,
-//! with a Cancel button (SDB and SketchPad TASK-156). It is a quiet notice in
+//! with a Cancel button (TASK-156). It is a quiet notice in
 //! the message box's place, never a window: only Cancel takes clicks, and it
 //! never takes the keyboard. Every word comes from the app.
 
@@ -193,15 +193,13 @@ pub fn loading_notice(
         .fold(MIN_WIDTH * t, f32::max);
     let width = (WIDTH * t).min(area.width() - 2.0 * GAP).max(needed);
     let heading = if notice.name.is_empty() { 0.0 } else { row };
-    // The room under the running step for its line. The last step has it only
-    // with a line, so a step with no total leaves no gap at the box's foot.
+    // The room under the running step for its line, kept with or without a
+    // total, so the box does not change height as a load moves on.
     let rooms: Vec<f32> = notice
         .steps
         .iter()
-        .enumerate()
-        .map(|(i, step)| {
-            let last = i + 1 == notice.steps.len();
-            if step.state == StepState::Now && (!last || step.share.is_some()) {
+        .map(|step| {
+            if step.state == StepState::Now {
                 LINE_ROOM * t
             } else {
                 0.0

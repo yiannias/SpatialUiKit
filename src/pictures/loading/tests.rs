@@ -1,5 +1,5 @@
-//! Offscreen pictures of the loading notice (SketchPad TASK-156, Chris's markup
-//! of 2026-12-28). No window opens: the ignored test writes the triangles and
+//! Offscreen pictures of the loading notice (TASK-156).
+//! No window opens: the ignored test writes the triangles and
 //! the font atlas, and `docs/render/loading-notice-pictures.py` draws them. Run:
 //!
 //! ```text

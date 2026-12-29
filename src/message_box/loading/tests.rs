@@ -240,6 +240,26 @@ fn cancel_stands_on_the_last_steps_line_whether_or_not_it_runs() {
 }
 
 #[test]
+fn the_box_keeps_its_height_with_or_without_a_total() {
+    for now in 0..3 {
+        let rects = |share: Option<f32>| {
+            let mut steps = steps("5 of 10", None);
+            for (i, step) in steps.iter_mut().enumerate() {
+                step.state = match i.cmp(&now) {
+                    std::cmp::Ordering::Less => StepState::Done,
+                    std::cmp::Ordering::Equal => StepState::Now,
+                    std::cmp::Ordering::Greater => StepState::ToCome,
+                };
+                step.share = share.filter(|_| i == now);
+            }
+            let shown = settled(&steps, None).1.notice;
+            (shown.rect, shown.cancel_rect)
+        };
+        assert_eq!(rects(Some(0.5)), rects(None), "step {now}");
+    }
+}
+
+#[test]
 fn counting_moves_neither_the_box_nor_the_right_edge_of_the_count() {
     let right = |count: &str, share: f32| {
         let steps = steps(count, Some(share));
