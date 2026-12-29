@@ -370,7 +370,13 @@ impl PanelState {
             window.ctx.request_discard("Panel grew past its work area");
         }
         if resizing || resize.is_some_and(Response::drag_stopped) {
-            self.with_placement(|p| placement::resized(p, rect, work));
+            self.with_placement(|p| {
+                if collapsed {
+                    resized_folded(p, rect, work);
+                } else {
+                    placement::resized(p, rect, work);
+                }
+            });
         } else if placement::is_body_drag(window.dragged() || window.drag_stopped(), target, rect) {
             let snap = self.with_placement(|p| {
                 placement::moved(
@@ -387,6 +393,27 @@ impl PanelState {
         }
         None
     }
+}
+
+/// Records a folded resize. The stored margins stay the open panel's, so the
+/// open width survives; only the held edge follows the folded frame.
+fn resized_folded(p: &mut PlacementMut<'_>, rect: Rect, work: Rect) {
+    let open_width = p
+        .margins
+        .map_or(p.size.0, |m| (work.width() - m.0 - m.2).max(MIN_SIZE.x));
+    let hold_right = p
+        .hold_right
+        .unwrap_or_else(|| p.margins.is_some_and(placement::holds_right_edge));
+    placement::resized(p, rect, work);
+    if let Some((left, top, right, bottom)) = *p.margins {
+        let other = |held: f32| (work.width() - held - open_width).max(placement::EDGE_MARGIN);
+        *p.margins = Some(if hold_right {
+            (other(right), top, right, bottom)
+        } else {
+            (left, top, other(left), bottom)
+        });
+    }
+    *p.hold_right = Some(hold_right);
 }
 
 fn valid_work(work: Rect) -> bool {

@@ -363,3 +363,20 @@ fn a_resize_floors_the_size_and_can_back_out_of_the_overshoot() {
     rig.settle();
     assert!((rig.rect().width() - (width - 30.0)).abs() <= 1.0);
 }
+
+#[test]
+fn a_folded_resize_keeps_the_open_width() {
+    let mut rig = Rig::new();
+    rig.state.set_collapsed(true);
+    rig.settle();
+    let expanded = rig.state.size();
+    let rect = rig.rect();
+    rig.drag(pos2(rect.right() - 3.0, rect.center().y), vec2(100.0, 0.0));
+    let folded = rig.rect();
+    assert!((folded.width() - (rect.width() + 100.0)).abs() <= 1.0);
+    assert!((folded.left() - rect.left()).abs() <= 1.0);
+    rig.state.set_collapsed(false);
+    rig.settle();
+    assert_eq!(rig.state.size(), expanded);
+    assert!((rig.rect().width() - expanded.x).abs() <= 1.0);
+}

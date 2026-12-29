@@ -204,7 +204,14 @@ pub fn avoid_card_overlap(
         min_width,
     );
     let max_x = (span.1 - panel.width()).max(span.0);
-    let x = panel.left().clamp(span.0, max_x);
+    // A span can be narrower than the panel: it then slides only as far as
+    // the window allows, and the cards yield.
+    let inset = panel_inset(vp);
+    let x = panel
+        .left()
+        .clamp(span.0, max_x)
+        .min(inset.right() - panel.width())
+        .max(inset.left());
     Rect::from_min_size(pos2(x, panel.top()), panel.size())
 }
 

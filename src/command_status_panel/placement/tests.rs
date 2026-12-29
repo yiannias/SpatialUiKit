@@ -189,3 +189,20 @@ fn seeking_passes_a_span_with_no_room_for_the_next_one() {
     let away = target_rect(&mut host.lend(), vp(), &[], None, seek);
     assert_eq!(away.left(), EDGE_MARGIN);
 }
+
+#[test]
+fn a_panel_wider_than_the_gap_stays_inside_the_window() {
+    let vp = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
+    let inset = panel_inset(vp);
+    let panel = Rect::from_min_size(pos2(300.0, 650.0), vec2(560.0, 96.0));
+    // A card on either side leaves a gap that holds the minimum width but not
+    // the panel.
+    for card in [
+        Rect::from_min_max(pos2(inset.left(), 100.0), pos2(687.0, 790.0)),
+        Rect::from_min_max(pos2(513.0, 100.0), pos2(inset.right(), 790.0)),
+    ] {
+        let shown = avoid_card_overlap(panel, vp, &[card], None, MIN.x);
+        assert!(inset.contains_rect(shown), "{card:?}: {shown:?}");
+        assert_eq!(shown.size(), panel.size());
+    }
+}
