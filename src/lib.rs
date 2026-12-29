@@ -99,6 +99,7 @@ pub mod search;
 pub mod selection;
 pub mod setting_rows;
 pub mod settings;
+pub mod shortcuts_editor;
 pub mod sketch;
 pub mod slide_choice;
 pub mod slider;
