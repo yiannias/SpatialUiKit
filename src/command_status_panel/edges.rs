@@ -160,6 +160,85 @@ pub fn resize_edges(
     all.expect("three handles")
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FullGrab {
+    pub(super) size: Vec2,
+    pub(super) outer: Rect,
+    origin: egui::Pos2,
+}
+
+// The signed direction both identifies the handle and converts pointer travel
+// into a size delta. Corners are registered last for priority at shared edges.
+pub(super) fn full_resize(
+    ui: &mut Ui,
+    outer: Rect,
+    size: Vec2,
+    folded: bool,
+    mut drag: impl FnMut(FullGrab, Vec2, Vec2),
+) -> Response {
+    use CursorIcon::{ResizeHorizontal, ResizeNeSw, ResizeNwSe, ResizeVertical};
+    let id = ui.scope_id().with("panel_full_edges");
+    let depth = Vec2::splat(EDGE_DEPTH).min(outer.size() * 0.5);
+    let corner = Vec2::splat(EDGE_CORNER).min(outer.size() * 0.5);
+    let inset = if folded { Vec2::ZERO } else { corner };
+    let handles = [
+        (-1, 0, ResizeHorizontal),
+        (1, 0, ResizeHorizontal),
+        (0, -1, ResizeVertical),
+        (0, 1, ResizeVertical),
+        (-1, -1, ResizeNwSe),
+        (1, -1, ResizeNeSw),
+        (-1, 1, ResizeNeSw),
+        (1, 1, ResizeNwSe),
+    ];
+    let count = if folded { 2 } else { handles.len() };
+    let axis = |low: f32, high: f32, dir: i32, thickness: f32, trim: f32| match dir {
+        -1 => (low, low + thickness),
+        1 => (high - thickness, high),
+        _ => (low + trim, high - trim),
+    };
+    handles[..count]
+        .iter()
+        .map(|&(x, y, cursor)| {
+            let thickness = if x != 0 && y != 0 { corner } else { depth };
+            let (left, right) = axis(outer.left(), outer.right(), x, thickness.x, inset.x);
+            let (top, bottom) = axis(outer.top(), outer.bottom(), y, thickness.y, inset.y);
+            let rect = Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
+            let handle_id = id.with((x, y));
+            let response = ui.interact(rect, handle_id, Sense::drag());
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(cursor);
+            }
+            if response.drag_started() {
+                if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                    ui.data_mut(|d| {
+                        d.insert_temp(
+                            handle_id,
+                            FullGrab {
+                                size,
+                                outer,
+                                origin,
+                            },
+                        )
+                    });
+                }
+            }
+            if response.dragged() {
+                let grab = ui.data(|d| d.get_temp::<FullGrab>(handle_id));
+                let pointer = ui.input(|i| i.pointer.latest_pos());
+                if let (Some(grab), Some(pointer)) = (grab, pointer) {
+                    drag(grab, pointer - grab.origin, egui::vec2(x as f32, y as f32));
+                }
+            }
+            if response.drag_stopped() {
+                ui.data_mut(|d| d.remove::<FullGrab>(handle_id));
+            }
+            response
+        })
+        .reduce(|all, response| all.union(response))
+        .expect("the panel always has side handles")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

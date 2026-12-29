@@ -59,6 +59,36 @@ pub(crate) fn input_with_ids(
     hold_id: Id,
     keyboard_taken: bool,
 ) -> f32 {
+    read_input(ui, region, saved, (last_id, hold_id), keyboard_taken, false)
+}
+
+/// Full-frame panel zoom preserves the wheel detent during a simultaneous key
+/// step, so the key can leave the detent without replaying that wheel event.
+pub(crate) fn input_for_frame(
+    ui: &mut Ui,
+    id: Id,
+    region: Rect,
+    saved: f32,
+    keyboard_taken: bool,
+) -> f32 {
+    read_input(
+        ui,
+        region,
+        saved,
+        (id.with("zoom"), id.with("zoom_hold")),
+        keyboard_taken,
+        true,
+    )
+}
+
+fn read_input(
+    ui: &mut Ui,
+    region: Rect,
+    saved: f32,
+    (last_id, hold_id): (Id, Id),
+    keyboard_taken: bool,
+    whole_frame: bool,
+) -> f32 {
     let saved = if saved > 0.0 { saved } else { 1.0 };
     // The save reaches us a few frames later; build on our own latest until
     // the saved value itself changes.
@@ -70,7 +100,11 @@ pub(crate) fn input_with_ids(
     let over = ui
         .input(|i| i.pointer.hover_pos())
         .is_some_and(|p| region.contains(p));
-    let mut zoom = base;
+    let mut zoom = if whole_frame {
+        next(base, 0, 1.0)
+    } else {
+        base
+    };
     if over {
         let pass = ui.ctx().cumulative_pass_nr();
         ui.data_mut(|d| d.insert_temp(claim_id(), pass));
@@ -87,7 +121,7 @@ pub(crate) fn input_with_ids(
         }
         let (now, mut wheel) = ui.input(|i| (i.time, i.zoom_delta()));
         if let Some(at) = ui.data(|d| d.get_temp::<f64>(hold_id)) {
-            if now - at >= HOLD_SECS || steps != 0 || reset {
+            if now - at >= HOLD_SECS || (!whole_frame && steps != 0) || reset {
                 ui.data_mut(|d| d.remove::<f64>(hold_id));
             } else if wheel != 1.0 {
                 ui.data_mut(|d| d.insert_temp(hold_id, now));
@@ -95,8 +129,10 @@ pub(crate) fn input_with_ids(
             }
         }
         zoom = if reset { 1.0 } else { next(base, steps, wheel) };
-        if zoom == 1.0 && base != 1.0 && wheel != 1.0 {
+        if zoom == 1.0 && base != 1.0 && wheel != 1.0 && !(whole_frame && reset) {
             ui.data_mut(|d| d.insert_temp(hold_id, now));
+        } else if whole_frame && zoom != 1.0 {
+            ui.data_mut(|d| d.remove::<f64>(hold_id));
         }
     }
     ui.data_mut(|d| d.insert_temp(last_id, (saved, zoom)));

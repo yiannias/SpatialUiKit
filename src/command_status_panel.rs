@@ -40,9 +40,11 @@ mod bottom_line;
 mod collapse_pill;
 mod edges;
 pub mod placement;
+mod shell;
 pub use bottom_line::*;
 pub use collapse_pill::*;
 pub use edges::*;
+pub use shell::{PanelSnapshot, PanelState, ShellLayout};
 
 /// What kind of feed entry -- controls the text color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -661,8 +663,22 @@ pub fn panel_window(
     frame: egui::Frame,
     pending_pos: Option<(f32, f32)>,
 ) -> egui::Window<'static> {
+    panel_window_with_id(
+        egui::Id::unique("command_status_panel"),
+        content_size,
+        frame,
+        pending_pos,
+    )
+}
+
+fn panel_window_with_id(
+    id: egui::Id,
+    content_size: egui::Vec2,
+    frame: egui::Frame,
+    pending_pos: Option<(f32, f32)>,
+) -> egui::Window<'static> {
     let mut window = egui::Window::new("command_status_panel")
-        .id(egui::Id::unique("command_status_panel"))
+        .id(id)
         .title_bar(false)
         .resizable(false)
         .movable(true)
