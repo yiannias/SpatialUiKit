@@ -470,3 +470,13 @@ fn standard_save_endings_survive_an_incomplete_host_list() {
         "plan.2.sds"
     );
 }
+
+#[test]
+fn any_policy_replaces_unknown_endings_and_keeps_dotfiles() {
+    let kind = file_type(".sds");
+    let name = |typed| kind.apply_extension_with(typed, SaveExtension::Any);
+    assert_eq!(name("plan.v1"), "plan.sds");
+    assert_eq!(name("plan"), "plan.sds");
+    assert_eq!(name(".plan"), ".plan.sds");
+    assert_eq!(kind.apply_extension("plan.v1", &[]), "plan.v1.sds");
+}
